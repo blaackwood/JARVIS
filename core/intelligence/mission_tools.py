@@ -202,10 +202,16 @@ class MissionTools(TaskTools):
         declarations.append(dict(_VERIFY_DECL))
         declarations.append(dict(_RECOVERY_DECL))
         declarations.append(dict(_MEMORY_SEARCH_DECL))
+        if not self.worker_mode:
+            from core.intelligence.mission_delegation import DELEGATE_DECL
+            declarations.append(dict(DELEGATE_DECL))
         return declarations
 
     def execute(self, name: str, args: dict) -> str:
         args = dict(args or {})
+        if name == "mission_delegate":
+            from core.intelligence.mission_delegation import run_specialist
+            return run_specialist(self.workdir, args, select_context_mode=self._select_context_mode, worker_mode=self.worker_mode)
         if name == "mission_plan":
             return self._plan(args)
         if name == "mission_verify":

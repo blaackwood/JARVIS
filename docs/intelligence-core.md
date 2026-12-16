@@ -145,3 +145,8 @@ Probe errors are visible in each watch's health, including the consecutive
 failure count, and clear after a successful sample. The watch scheduler can be
 stopped and restarted safely. External state values included in watch events
 are marked as untrusted data before being passed to the assistant.
+
+
+## Specialist delegation
+
+An active Mission Commander mission can use `mission_delegate` for a bounded analytical subtask. The selected specialist profile runs in its own subfolder beneath the mission workspace and receives only the TaskTools allowed by that profile. Delegates never receive the Mission Commander's ActionRegistry, desktop controls or Home Assistant controls. Web-capable and private-memory specialists respect the parent mission's mutually exclusive context mode. Specialist reports are untrusted analysis; the Mission Commander must independently verify important outcomes. Delegation is unavailable to a hibernated read-only worker.
