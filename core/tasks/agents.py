@@ -57,6 +57,30 @@ FALLBACK = AgentProfile(
     minutes=10, rounds=40,
     instructions="Carry the task through to the end with your tools, then write a clear result.")
 
+# The mission commander is a built-in profile as well as an editable Markdown
+# profile. This fallback matters on macOS, where user data lives outside the
+# read-only app bundle and an agent file may not have been copied yet.
+MISSION_COMMANDER = AgentProfile(
+    name="mission_commander", title="Mission Commander",
+    description="Plans and executes multi-step objectives using the user's approved JARVIS tools.",
+    tools=[
+        "search_web", "fetch_page", "notes", "write_file", "recall_memory",
+        "open_app", "screen_perception", "file_controller", "code_helper",
+        "home_assistant", "weather_report", "flight_finder", "web_search",
+        "youtube_video", "video_player", "show_visual",
+        "present_visual_lesson", "highlight_screen_target", "inspect_visual",
+        "inspect_screen_marks", "show_screen_marks", "clear_visual",
+        "clear_screen_marks", "edit_visual", "edit_screen_marks",
+    ],
+    minutes=30, rounds=100,
+    instructions=(
+        "Turn the user's requested outcome into an ordered plan. Start with mission_plan(action='set'), "
+        "then update each step before and after execution. Use only the tools provided, verify important "
+        "results, preserve user data, and report anything blocked or unverified. Never send messages, "
+        "make purchases, book, publish, handle credentials or bypass authorization."
+    ),
+)
+
 
 def parse(text: str, file: str = "") -> AgentProfile:
     """Raises ValueError with a readable reason."""
@@ -117,4 +141,5 @@ def load(dirs, log=print) -> dict[str, AgentProfile]:
             out[prof.name] = prof
     if not out:
         out[FALLBACK.name] = FALLBACK
+    out.setdefault(MISSION_COMMANDER.name, MISSION_COMMANDER)
     return out

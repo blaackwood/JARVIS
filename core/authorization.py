@@ -26,6 +26,8 @@ DEFAULT_POLICY = {
     "classes": {
         "read_only": "allow",
         "reversible_change": "allow",
+        "code_execution": "confirm",
+        "physical_device_control": "confirm",
         "persistent_automation": "allow",
         "destructive_change": "confirm",
         "external_commitment": "confirm",
@@ -38,6 +40,8 @@ DEFAULT_POLICY = {
 CLASS_LABELS = {
     "read_only": "Consulta e leitura",
     "reversible_change": "Alteração reversível",
+    "code_execution": "Execução de código",
+    "physical_device_control": "Controle de dispositivo físico",
     "persistent_automation": "Automação recorrente ou persistente",
     "destructive_change": "Ação destrutiva ou irreversível",
     "external_commitment": "Compromisso externo",
@@ -206,6 +210,42 @@ def classify_action(tool_name: str, parameters: dict | None = None) -> str:
         return "security_bypass" if "disable" in action or "security" in action else "unknown_high_impact"
     if name == "background_tasks" and action in {"routine_add", "routine_remove"}:
         return "persistent_automation"
+    if name == "jarvis_intelligence":
+        if action in {"observe", "mission_list", "mission_status", "watch_list", "events"}:
+            return "read_only"
+        if action in {"watch_add", "watch_remove"}:
+            return "persistent_automation"
+        if action in {"mission_start", "mission_pause", "mission_resume",
+                      "mission_finish", "mission_cancel", "mission_steer"}:
+            return "reversible_change"
+        return "unknown_high_impact"
+    if name == "code_helper":
+        code_action = action or "auto"
+        if code_action in {"explain", "review"}:
+            return "read_only"
+        if code_action in {"write", "edit"}:
+            return "reversible_change"
+        if code_action in {"run", "build", "auto"}:
+            return "code_execution"
+        return "unknown_high_impact"
+    if name == "home_assistant":
+        if action in {"status", "list", "get"}:
+            return "read_only"
+        if action == "call":
+            domain = str(params.get("domain") or "").lower()
+            service = str(params.get("service") or "").lower()
+            allowed = {
+                "light": {"turn_on", "turn_off", "toggle"},
+                "switch": {"turn_on", "turn_off", "toggle"},
+                "climate": {"set_temperature"},
+                "media_player": {"media_play", "media_pause", "media_next_track",
+                                 "media_previous_track", "volume_set"},
+                "fan": {"turn_on", "turn_off", "toggle", "set_percentage"},
+            }
+            if service not in allowed.get(domain, set()):
+                return "unknown_high_impact"
+            return "physical_device_control" if domain in {"switch", "climate", "fan"} else "reversible_change"
+        return "unknown_high_impact"
     if name == "computer_settings" and action in {
         "shutdown", "restart", "sleep", "hibernate", "log_out", "logout",
         "wifi_disable", "toggle_wifi", "bluetooth_disable", "display_off",

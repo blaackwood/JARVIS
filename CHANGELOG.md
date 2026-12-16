@@ -2,6 +2,17 @@
 
 All notable changes to JARVIS are documented here.
 
+## [Unreleased]
+
+### Added
+- Unified JARVIS Intelligence Core: persistent Mission Commander plans, policy-gated desktop execution, on-demand perception, opt-in environmental watches and proactive mission triggers.
+- Optional Home Assistant integration with an explicit allow-list for reversible light, switch, climate, media-player and fan services.
+- Automated tests for mission planning, watch persistence/cooldowns, authorization classification and Home Assistant service boundaries.
+
+### Security and privacy
+- Background missions use the existing ActionRegistry authorization and confirmation path; messaging, purchases, bookings and publishing tools are excluded.
+- Screen/camera capture is not continuous. Environmental polling starts only after the user creates a watch.
+- Home Assistant tokens are read from process environment variables and are never written into project configuration.
 ## [0.2.1] - 2026-12-16
 
 ### Added

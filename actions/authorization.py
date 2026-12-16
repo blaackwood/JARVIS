@@ -43,7 +43,7 @@ TOOL = {
     "description": (
         "Manage Jarvis action authorization. action=status shows all policy classes. "
         "action=set changes one class; class must be one of read_only, reversible_change, "
-        "persistent_automation, destructive_change, external_commitment, security_bypass, "
+        "code_execution, physical_device_control, persistent_automation, destructive_change, external_commitment, security_bypass, "
         "credential_exposure, unknown_high_impact. decision must be allow, confirm or deny. "
         "Every policy change requires the human to confirm on the Jarvis HUD; never claim "
         "the change was saved before confirmation."
@@ -52,7 +52,11 @@ TOOL = {
         "type": "OBJECT",
         "properties": {
             "action": {"type": "STRING", "enum": ["status", "set"]},
-            "class": {"type": "STRING"},
+            "class": {"type": "STRING", "enum": [
+                "read_only", "reversible_change", "code_execution",
+                "physical_device_control", "persistent_automation", "destructive_change", "external_commitment",
+                "security_bypass", "credential_exposure", "unknown_high_impact"
+            ]},
             "decision": {"type": "STRING", "enum": ["allow", "confirm", "deny"]},
         },
     },

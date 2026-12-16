@@ -13,7 +13,7 @@
 
 <p align="center"><strong>Um JARVIS de verdade no seu desktop: voz ao vivo, controle do computador e aulas 3D sobre qualquer assunto.</strong></p>
 
-**Windows 10/11 · 64 bits · v0.2.0**
+**Windows 10/11 · 64 bits · v0.2.1**
 
 **[⬇ Baixar instalador do JARVIS](https://github.com/blaackwood/JARVIS/releases/latest/download/JARVIS-Setup.exe)** · [Ver todas as versões](https://github.com/blaackwood/JARVIS/releases) · cerca de 435 MB
 
@@ -130,7 +130,15 @@ configurações do aplicativo.
 - **Memória e organização:** histórico local de conversas, memória semântica,
   contexto de projetos, lembretes, rotinas, sessões de foco e tarefas em
   segundo plano.
-- **Aulas visuais:** cenas holográficas 3D, diagramas, aulas guiadas e três
+- **Missões autônomas:** o Mission Commander transforma um objetivo em etapas,
+  executa tarefas autorizadas, salva checkpoints e informa o que foi verificado
+  ou ficou bloqueado.
+- **Percepção e proatividade:** observação sob demanda do sistema e da tela,
+  além de monitoramentos opt-in de CPU, memória, disco, processos e entidades
+  do Home Assistant. Um alerta pode iniciar uma missão definida pelo usuário.
+- **Casa inteligente:** integração opcional com Home Assistant para consultar
+  estados e controlar um conjunto limitado de luzes, clima, mídia e ventiladores.
+  Comandos para interruptores, climatização e ventiladores exigem confirmação explícita no HUD do JARVIS.- **Aulas visuais:** cenas holográficas 3D, diagramas, aulas guiadas e três
   ferramentas distintas para xadrez: assistente, treinador e professor.
 - **Extensões:** Skills de terceiros com suas próprias licenças, provedores,
   GitHub, Cloudflare, painel remoto e agente desktop.
@@ -138,6 +146,25 @@ configurações do aplicativo.
 A lista completa das ferramentas está em FEATURES.md. A origem e a licença
 de cada Skill estão em SKILLS.md.
 
+## Home Assistant e monitoramento proativo
+
+A integração com Home Assistant é opcional. Crie um token de acesso de longa
+duração no seu próprio perfil do Home Assistant e configure estas variáveis
+de ambiente antes de iniciar o JARVIS:
+
+- JARVIS_HOME_ASSISTANT_URL — endereço local do Home Assistant (por exemplo
+  http://homeassistant.local:8123) ou um endereço HTTPS.
+- JARVIS_HOME_ASSISTANT_TOKEN — token de acesso. Nunca o envie em uma missão,
+  não o inclua no repositório e não o coloque em relatos de erro.
+
+A integração permite apenas serviços reversíveis de luzes, interruptores,
+climatização, reprodutores de mídia e ventiladores. Fechaduras, alarmes,
+portões, persianas e serviços arbitrários não são controláveis. Os
+monitoramentos ambientais ficam desativados até o usuário criá-los. Eles
+consultam somente a métrica, processo ou entidade escolhida; a tela e a câmera
+não são capturadas continuamente.
+
+Consulte docs/intelligence-core.md para exemplos de uso e configuração.
 ## Segurança e privacidade — resumo
 
 - O JARVIS pode interagir com arquivos, aplicativos, mouse, teclado e navegador.

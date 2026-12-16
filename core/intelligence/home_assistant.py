@@ -1,0 +1,200 @@
+"""A deliberately narrow Home Assistant REST adapter.
+
+The token is read from the process environment, never from source files or logs.
+Only reversible, allow-listed home services are exposed. Locks, alarms, covers,
+garage doors, arbitrary services and credential entities are not controllable.
+"""
+from __future__ import annotations
+
+import ipaddress
+import json
+import os
+import re
+import urllib.error
+import urllib.parse
+import urllib.request
+
+
+_ENTITY_RE = re.compile(r"^[a-z_]+\.[a-zA-Z0-9_]+$")
+_SERVICES = {
+    "light": {
+        "turn_on": {"brightness_pct", "color_temp_kelvin", "transition"},
+        "turn_off": {"transition"},
+        "toggle": {"transition"},
+    },
+    "switch": {"turn_on": set(), "turn_off": set(), "toggle": set()},
+    "climate": {"set_temperature": {"temperature", "hvac_mode"}},
+    "media_player": {
+        "media_play": set(), "media_pause": set(), "media_next_track": set(),
+        "media_previous_track": set(), "volume_set": {"volume_level"},
+    },
+    "fan": {
+        "turn_on": set(), "turn_off": set(), "toggle": set(),
+        "set_percentage": {"percentage"},
+    },
+}
+_SERVICE_REQUIRED = {
+    ("climate", "set_temperature"): {"temperature"},
+    ("media_player", "volume_set"): {"volume_level"},
+    ("fan", "set_percentage"): {"percentage"},
+}
+
+
+class HomeAssistantError(RuntimeError):
+    pass
+
+
+def _normalise_url(raw: str) -> str:
+    raw = str(raw or "").strip().rstrip("/")
+    parsed = urllib.parse.urlsplit(raw)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise HomeAssistantError("Home Assistant URL must be an http(s) address.")
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise HomeAssistantError("Home Assistant URL must not contain credentials, query or fragment.")
+    if parsed.scheme == "http":
+        host = parsed.hostname.casefold()
+        local = host == "localhost" or host.endswith(".local")
+        try:
+            address = ipaddress.ip_address(host)
+            local = local or address.is_private or address.is_loopback or address.is_link_local
+        except ValueError:
+            pass
+        if not local:
+            raise HomeAssistantError("Plain HTTP is allowed only for a local Home Assistant host; use HTTPS remotely.")
+    return raw
+
+
+def _validate_service(domain: str, service: str, entity_id: str, data: dict | None = None) -> dict:
+    domain = str(domain or "").strip().lower()
+    service = str(service or "").strip().lower()
+    entity_id = str(entity_id or "").strip()
+    if not _ENTITY_RE.fullmatch(entity_id):
+        raise HomeAssistantError("Provide one valid entity_id, such as light.living_room.")
+    if entity_id.split(".", 1)[0] != domain:
+        raise HomeAssistantError("The entity domain must match the requested service domain.")
+    allowed = _SERVICES.get(domain, {}).get(service)
+    if allowed is None:
+        raise HomeAssistantError("That Home Assistant service is not enabled by JARVIS.")
+    payload = dict(data or {})
+    unexpected = set(payload) - allowed
+    if unexpected:
+        raise HomeAssistantError("Unsupported service fields: " + ", ".join(sorted(unexpected)))
+    required = _SERVICE_REQUIRED.get((domain, service), set())
+    if not required.issubset(payload):
+        raise HomeAssistantError("Missing required service data: " + ", ".join(sorted(required - set(payload))))
+    numeric_ranges = {
+        "brightness_pct": (0, 100), "color_temp_kelvin": (1000, 20000),
+        "transition": (0, 600), "temperature": (5, 35),
+        "volume_level": (0, 1), "percentage": (0, 100),
+    }
+    for key, (low, high) in numeric_ranges.items():
+        if key in payload:
+            try:
+                value = float(payload[key])
+            except (TypeError, ValueError):
+                raise HomeAssistantError(f"{key} must be a number.") from None
+            if not low <= value <= high:
+                raise HomeAssistantError(f"{key} must be between {low} and {high}.")
+            payload[key] = value
+    if "hvac_mode" in payload and str(payload["hvac_mode"]).lower() not in {
+        "heat", "cool", "auto", "off", "dry", "fan_only"
+    }:
+        raise HomeAssistantError("Unsupported HVAC mode.")
+    payload["entity_id"] = entity_id
+    return payload
+
+
+class HomeAssistantClient:
+    def __init__(self, base_url: str | None = None, token: str | None = None,
+                 timeout: float = 6.0, opener=None):
+        raw_url = base_url if base_url is not None else os.environ.get("JARVIS_HOME_ASSISTANT_URL", "")
+        self.base_url = _normalise_url(raw_url) if raw_url else ""
+        self.token = token if token is not None else os.environ.get("JARVIS_HOME_ASSISTANT_TOKEN", "")
+        self.timeout = max(1.0, min(20.0, float(timeout)))
+        self._opener = opener or urllib.request.urlopen
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.base_url and self.token)
+
+    def status(self) -> dict:
+        if not self.configured:
+            return {
+                "configured": False,
+                "message": "Set JARVIS_HOME_ASSISTANT_URL and JARVIS_HOME_ASSISTANT_TOKEN in the environment, then restart JARVIS.",
+            }
+        try:
+            self._request("/api/")
+            return {"configured": True, "connected": True, "base_url": self.base_url}
+        except HomeAssistantError as exc:
+            return {"configured": True, "connected": False, "base_url": self.base_url,
+                    "error": str(exc)}
+
+    def _request(self, path: str, method: str = "GET", payload: dict | None = None):
+        if not self.configured:
+            raise HomeAssistantError("Home Assistant is not configured. Set its URL and token in the environment.")
+        url = self.base_url + path
+        body = json.dumps(payload).encode("utf-8") if payload is not None else None
+        request = urllib.request.Request(
+            url, data=body, method=method,
+            headers={"Authorization": "Bearer " + self.token,
+                     "Content-Type": "application/json", "Accept": "application/json"},
+        )
+        try:
+            with self._opener(request, timeout=self.timeout) as response:
+                raw = response.read(2_000_000)
+            return json.loads(raw.decode("utf-8")) if raw else {}
+        except urllib.error.HTTPError as exc:
+            raise HomeAssistantError(f"Home Assistant returned HTTP {exc.code}.") from None
+        except urllib.error.URLError as exc:
+            reason = getattr(exc, "reason", "connection failed")
+            raise HomeAssistantError(f"Could not reach Home Assistant: {reason}.") from None
+        except (TimeoutError, OSError) as exc:
+            raise HomeAssistantError(f"Could not reach Home Assistant: {type(exc).__name__}.") from None
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise HomeAssistantError("Home Assistant returned an invalid JSON response.") from None
+
+    def list_states(self, domain: str = "", limit: int = 100) -> list[dict]:
+        rows = self._request("/api/states")
+        if not isinstance(rows, list):
+            raise HomeAssistantError("Home Assistant returned an unexpected state list.")
+        domain = str(domain or "").strip().lower()
+        out = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            entity_id = str(row.get("entity_id") or "")
+            if domain and entity_id.split(".", 1)[0] != domain:
+                continue
+            attrs = row.get("attributes") if isinstance(row.get("attributes"), dict) else {}
+            out.append({
+                "entity_id": entity_id,
+                "state": str(row.get("state") or ""),
+                "name": str(attrs.get("friendly_name") or entity_id),
+                "last_changed": str(row.get("last_changed") or ""),
+            })
+            if len(out) >= max(1, min(500, int(limit))):
+                break
+        return out
+
+    def get_state(self, entity_id: str) -> dict:
+        entity_id = str(entity_id or "").strip()
+        if not _ENTITY_RE.fullmatch(entity_id):
+            raise HomeAssistantError("Provide one valid entity_id.")
+        row = self._request("/api/states/" + urllib.parse.quote(entity_id, safe=""))
+        if not isinstance(row, dict):
+            raise HomeAssistantError("Home Assistant returned an unexpected entity state.")
+        attrs = row.get("attributes") if isinstance(row.get("attributes"), dict) else {}
+        return {"entity_id": entity_id, "state": str(row.get("state") or ""),
+                "name": str(attrs.get("friendly_name") or entity_id),
+                "attributes": {k: v for k, v in attrs.items()
+                               if k in {"temperature", "current_temperature", "unit_of_measurement",
+                                        "brightness", "volume_level", "hvac_mode", "battery_level"}},
+                "last_changed": str(row.get("last_changed") or "")}
+
+    def call_service(self, domain: str, service: str, entity_id: str,
+                     data: dict | None = None):
+        payload = _validate_service(domain, service, entity_id, data)
+        return self._request(
+            f"/api/services/{domain}/{service}", method="POST", payload=payload
+        )

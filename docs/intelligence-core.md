@@ -1,0 +1,91 @@
+# JARVIS Intelligence Core
+
+The Intelligence Core joins three capabilities through one runtime:
+
+1. **Mission execution** — Mission Commander turns a user objective into a
+   durable checklist, executes approved steps through ActionRegistry, stores
+   progress and reports verified results.
+2. **Perception** — the assistant can request a fresh system snapshot and,
+   only when explicitly asked, inspect the current accessible screen or
+   Home Assistant entities.
+3. **Proactive events** — user-created watches monitor a selected system
+   metric, process or Home Assistant entity. A watch can announce an event and
+   optionally start a mission whose text the user supplied when creating it.
+
+## Example commands
+
+- "JARVIS, start a mission to review this project, run its tests and summarize
+  what needs fixing."
+- "JARVIS, observe my screen and tell me which application is in front."
+- "JARVIS, alert me if CPU use stays above 85%."
+- "JARVIS, watch whether Spotify.exe stops running."
+- "JARVIS, when binary_sensor.front_door changes to on, start the mission
+  I described in this watch."
+
+The actual tool call carries structured arguments; these are natural-language
+examples, not a requirement to type JSON.
+
+## Mission lifecycle
+
+Each mission is a normal persistent task managed by core/tasks. Its
+mission.json file stores the title, summary, ordered steps and their status
+(pending, in_progress, done or blocked). Task turns, reports and the existing
+engine checkpoints remain in the task's work directory. Use jarvis_intelligence
+with mission_status, mission_pause, mission_resume, mission_steer,
+mission_finish or mission_cancel to manage a mission.
+
+Mission Commander uses a dedicated tool allow-list. It can research, inspect
+the current screen through exact accessibility labels, open applications,
+work with files and code tools, and interact with supported Home Assistant
+services. Desktop calls go through ActionRegistry so authorization decisions
+and confirmation prompts continue to apply. It does not receive messaging,
+email, purchase, booking or publishing tools.
+
+## Perception and privacy
+
+- observe collects system metrics and current task/watch summaries.
+- include_screen=true requests a fresh accessibility snapshot of the
+  foreground application. It is not stored as a continuous recording.
+- include_devices=true reads the configured Home Assistant state list or one
+  specified entity.
+- No camera or microphone stream is started by this module.
+- Watches are opt-in, persisted locally under the application's data folder,
+  and limited to the selected source and target.
+
+## Home Assistant setup
+
+Create a long-lived access token in Home Assistant. Configure these variables
+in the environment of the JARVIS process:
+
+- JARVIS_HOME_ASSISTANT_URL
+- JARVIS_HOME_ASSISTANT_TOKEN
+
+For Windows, add them as user environment variables and restart JARVIS. For
+macOS GUI launches, set them in the launchd environment for the logged-in user
+before opening JARVIS (for example with launchctl setenv in a local terminal).
+For Linux, export them in the environment used to launch the app.
+
+Plain HTTP is accepted only for local/private hosts; use HTTPS for a remote
+Home Assistant instance. The token is read only from the process environment,
+never written to project config or mission plans.
+
+The current service allow-list is intentionally narrow:
+
+- Lights: turn on, turn off and toggle.
+- Switches, climate and fan service calls require a JARVIS HUD confirmation.
+- Climate: set a temperature (5–35 degrees) and supported HVAC mode.
+- Media players: play, pause, next/previous track and volume (0–1).
+- Fans: turn on/off/toggle and set percentage.
+
+Locks, alarms, covers, garage doors, security panels and arbitrary Home
+Assistant services are not controllable in this first version.
+
+## Current boundaries
+
+- Continuous desktop/camera observation is deliberately not enabled.
+- Time-based routines remain in core/routines; the Intelligence watch engine
+  focuses on selected system/process/device state transitions.
+- Home Assistant requires a manually configured URL and token; no setup UI is
+  provided yet.
+- The initial release needs hands-on end-to-end verification with a real
+  Home Assistant instance and real devices before expanding the service list.
