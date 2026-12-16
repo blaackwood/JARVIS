@@ -4,6 +4,7 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import platform
 import sys
 import time
 from pathlib import Path
@@ -13,7 +14,16 @@ from pathlib import Path
 from core.windows_process import install_no_console_policy
 install_no_console_policy()
 
-BASE = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
+if getattr(sys, "frozen", False) and platform.system() == "Darwin":
+    from core.app_paths import app_data_dir
+    BASE = app_data_dir()
+    # This separate frozen process needs the shared Application Support root
+    # on sys.path to load user-installed actions and plugins.
+    _app_root = str(BASE)
+    if _app_root not in sys.path:
+        sys.path.insert(0, _app_root)
+else:
+    BASE = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
 STOP = BASE / "memory" / "task_worker.stop"
 CANCEL = BASE / "memory" / "task_worker.cancel"
 PID = BASE / "memory" / "task_worker.pid"
