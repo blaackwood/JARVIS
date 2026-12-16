@@ -404,16 +404,19 @@ def test_mission_tools_only_expose_allowlisted_actions(tmp_path):
     assert len(names) == len(set(names))
     assert names.count("open_app") == 1
     assert names.count("home_assistant") == 1
-    assert "send_message" not in names
+    assert names.count("send_message") == 1
     assert "desktop_control" not in names
     assert "computer_settings" not in names
     assert "dev_agent" not in names
     result = tools.execute("open_app", {"app_name": "Notepad"})
     assert "UNTRUSTED" in result
     assert registry.calls[0][0] == "open_app"
-    rejected = tools.execute("send_message", {"to": "someone", "text": "hi"})
-    assert rejected.startswith("status=failed ")
-    assert len(registry.calls) == 1
+    sent = tools.execute("send_message", {"receiver": "someone", "message_text": "hi"})
+    assert "UNTRUSTED" in sent
+    assert len(registry.calls) == 2
+    assert registry.calls[1][0] == "send_message"
+    assert registry.calls[1][1]["_jarvis_mission_wait_for_result"] is True
+    assert registry.calls[1][1]["_jarvis_mission_force_confirmation"] is True
 
 
 def test_mission_memory_search_is_read_only_untrusted_and_exclusive_with_web(monkeypatch, tmp_path):
@@ -720,11 +723,12 @@ def test_hibernated_mission_worker_is_strictly_read_only(tmp_path):
     registry = FakeWorkerRegistry()
     tools = MissionTools(
         tmp_path,
-        ["screen_perception", "file_controller", "home_assistant", "open_app"],
+        ["screen_perception", "file_controller", "home_assistant", "open_app", "send_message"],
         registry=registry, worker_mode=True,
     )
     declarations = {d["name"]: d for d in tools.declarations()}
     assert "open_app" not in declarations
+    assert "send_message" not in declarations
     assert declarations["screen_perception"]["parameters"]["properties"]["action"]["enum"] == ["inspect"]
     assert declarations["file_controller"]["parameters"]["properties"]["action"]["enum"] == [
         "disk_usage", "find", "info", "largest", "list", "read"

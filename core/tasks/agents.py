@@ -70,7 +70,7 @@ MISSION_COMMANDER = AgentProfile(
         "youtube_video", "video_player", "show_visual",
         "present_visual_lesson", "highlight_screen_target", "inspect_visual",
         "inspect_screen_marks", "show_screen_marks", "clear_visual",
-        "clear_screen_marks", "edit_visual", "edit_screen_marks", "mission_delegate",
+        "clear_screen_marks", "edit_visual", "edit_screen_marks", "mission_delegate", "send_message",
     ],
     minutes=30, rounds=100,
     instructions=(
@@ -82,8 +82,10 @@ MISSION_COMMANDER = AgentProfile(
         "then update each step before and after execution. Use mission_verify for deterministic checks; "
         "never mark a step done from a tool success message alone. Use mission_recovery after failures, "
         "change strategy instead of repeating identical failed calls, preserve user data, and report "
-        "anything blocked or unverified. Never send messages, "
-        "make purchases, book, publish, handle credentials or bypass authorization."
+        "anything blocked or unverified. Never send a message unless the user explicitly requested it; "
+        "use send_message, which requires a one-time confirmation showing the recipient and exact text. "
+        "Wait for its final result and report unverified delivery honestly. Never buy, book, publish, "
+        "handle credentials or bypass authorization."
     ),
 )
 
