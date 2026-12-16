@@ -5,10 +5,12 @@ import re
 import time
 from pathlib import Path
 
+from core.app_paths import app_data_dir
+
 
 def get_base_dir():
     if getattr(sys, "frozen", False):
-        return Path(sys.executable).parent
+        return app_data_dir()
     return Path(__file__).resolve().parent.parent
 
 BASE_DIR           = get_base_dir()

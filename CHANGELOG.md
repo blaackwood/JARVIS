@@ -2,6 +2,20 @@
 
 All notable changes to JARVIS are documented here.
 
+## [0.2.1] - 2026-12-16
+
+### Added
+- Native macOS disk-image installers for Apple Silicon and Intel.
+- A per-user Application Support data directory so settings, API keys, memory, plugins, tasks and reports survive app upgrades.
+- macOS permission descriptions for microphone, camera, screen capture and Apple Events.
+- GitHub Actions builds and verifies the app bundle and disk image on native macOS runners.
+- The Humanizer skill from blader/humanizer, including its MIT licence and provenance entry.
+
+### Platform notes
+- The macOS build does not include the Windows-only wake-word tray daemon or Windows Stockfish binary. Closing the Mac app ends the desktop session; background tasks can still be handed to the task worker.
+- The existing Windows installer is retained in the release without a rebuild.
+- The initial macOS build is ad-hoc signed and not notarized. Gatekeeper may show a first-open warning.
+
 ## [0.2.0] - 2026-11-23
 
 ### Added

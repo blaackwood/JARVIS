@@ -7,7 +7,7 @@
 <p align="center">
   <a href="https://github.com/blaackwood/JARVIS/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/blaackwood/JARVIS?color=8f76ff"></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-8f76ff"></a>
-  <img alt="Platform: Windows 10/11" src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078d4">
+  <img alt="Platform: Windows + macOS" src="https://img.shields.io/badge/platform-Windows%20%2B%20macOS-0078d4">
   <img alt="Voice: Gemini Live" src="https://img.shields.io/badge/voice-Gemini%20Live-4285f4">
 </p>
 
@@ -82,8 +82,13 @@ A demo video with live voice narration will be added.</em></p>
 - A validated minimum RAM requirement has not yet been established, so we do
   not publish an unsupported number.
 
-The installer is for Windows x64 only. macOS and Linux users can install from
-source using the instructions in INSTALLATION.md.
+The Windows installer remains available for Windows 10/11 x64. macOS 12+
+users can download a native Apple Silicon or Intel disk image from GitHub
+Releases. Linux users can install from source using INSTALLATION.md.
+
+macOS v0.2.1: [Apple Silicon (arm64)](https://github.com/blaackwood/JARVIS/releases/latest/download/JARVIS-0.2.1-macOS-arm64.dmg) Â· [Intel (x86_64)](https://github.com/blaackwood/JARVIS/releases/latest/download/JARVIS-0.2.1-macOS-x86_64.dmg).
+Drag JARVIS.app into Applications. The first launch may require Control-click
+â†’ Open because this initial build is not notarized.
 
 ## Install on Windows
 

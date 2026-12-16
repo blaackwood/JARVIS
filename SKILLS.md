@@ -2,7 +2,7 @@
 
 JARVIS does not claim authorship of any third-party Skill. Each redistributed
 Skill retains the licence of its original source. skills-lock.json records
-the upstream repository and exact commit for 41 locked entries. One additional local Skill folder has no recorded provenance.
+the upstream repository and exact commit for 42 locked entries.
 
 ## Included in this distribution
 
@@ -22,6 +22,7 @@ the upstream repository and exact commit for 41 locked entries. One additional l
 | finishing-a-development-branch | https://github.com/obra/superpowers | 22f0b463e7a5 | MIT |
 | frontend-design | https://github.com/anthropics/skills | e4bb5d960d87 | Apache-2.0 |
 | hallmark | https://github.com/nutlope/hallmark | 04977e1 | MIT |
+| humanizer | https://github.com/blader/humanizer | see skills-lock.json | MIT |
 | internal-comms | https://github.com/anthropics/skills | e4bb5d960d87 | Apache-2.0 |
 | mcp-builder | https://github.com/anthropics/skills | e4bb5d960d87 | Apache-2.0 |
 | pdf | https://github.com/anthropics/skills | e4bb5d960d87 | Apache-2.0 |

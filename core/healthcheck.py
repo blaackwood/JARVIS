@@ -12,9 +12,11 @@ import sqlite3
 import time
 from datetime import datetime
 from pathlib import Path
+
+from core.app_paths import app_data_dir
 from urllib.request import Request, urlopen
 
-BASE_DIR = Path(__file__).resolve().parents[1]
+BASE_DIR = app_data_dir()
 _REQUIRED_AGENTS = {"general", "researcher", "document_analyst", "study_coach", "quality_reviewer"}
 _TERMINAL = {"done", "failed", "cancelled"}
 

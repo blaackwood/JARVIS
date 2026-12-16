@@ -83,12 +83,14 @@ from collections import deque
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from core.app_paths import app_data_dir
+
 # The time rules are shared with the desktop; the names this file has always
 # used stay importable from here.
 from core.routines.rules import ALL_DAYS, describe_rule, next_fire, parse_days, parse_hhmm, rule_from_args
 from core.routines.rules import hhmm as _hhmm
 
-BASE_DIR = Path(__file__).resolve().parent.parent
+BASE_DIR = app_data_dir()
 
 SCHEME = "jarvis-cloud"
 DEFAULT_PORT = 7443

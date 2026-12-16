@@ -41,8 +41,15 @@ page linked above.
   Interactive browser control launches your own installed Chrome, Edge or
   Firefox; browser profiles are not copied into the installer.
 
-macOS/Linux users can install from source; the packaged installer is Windows
-only.
+macOS 12+ also has a native installer. Download the matching disk image:
+
+- [Apple Silicon (arm64) â€” JARVIS-0.2.1-macOS-arm64.dmg](https://github.com/blaackwood/JARVIS/releases/latest/download/JARVIS-0.2.1-macOS-arm64.dmg)
+- [Intel (x86_64) â€” JARVIS-0.2.1-macOS-x86_64.dmg](https://github.com/blaackwood/JARVIS/releases/latest/download/JARVIS-0.2.1-macOS-x86_64.dmg)
+
+Open the DMG and drag JARVIS.app into Applications. The initial build is not
+notarized, so macOS may ask you to Control-click the app and choose Open.
+Grant Accessibility and Screen Recording permissions in System Settings when
+you use desktop-control features. Linux users can install from source below.
 
 ## First-run API configuration
 

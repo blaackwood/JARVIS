@@ -8,6 +8,8 @@ import subprocess
 import platform
 from pathlib import Path
 
+from core.app_paths import app_data_dir
+
 from core.lazyimport import LazyModule, installed
 
 # Imported on first USE, not at launch. This file has eighty-six `pyautogui.`
@@ -37,7 +39,7 @@ else:
 
 def _get_base_dir() -> Path:
     if getattr(sys, "frozen", False):
-        return Path(sys.executable).parent
+        return app_data_dir()
     return Path(__file__).resolve().parent.parent
 
 def _get_api_key() -> str:

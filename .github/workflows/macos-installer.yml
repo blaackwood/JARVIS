@@ -1,0 +1,131 @@
+name: macOS installer
+
+on:
+  push:
+    branches:
+      - main
+      - feature/macos-installer
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to package (without the v prefix)
+        required: true
+        default: "0.2.1"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build macOS (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            arch: arm64
+          - os: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.os }}
+    env:
+      JARVIS_MAC_ARCH: ${{ matrix.arch }}
+      JARVIS_VERSION: ${{ inputs.version || '0.2.1' }}
+    steps:
+      - name: Check out JARVIS
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Select package version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "JARVIS_VERSION=$(printf '%s' "$GITHUB_REF_NAME" | sed 's/^v//')" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install native audio dependency
+        run: brew install portaudio
+
+      - name: Check Python syntax
+        run: |
+          python -m compileall -q main.py ui.py task_worker.py actions core gui memory plugins providers dashboard config visual_novo
+
+      - name: Test macOS data-path handling
+        run: python -m unittest discover -s tests -p "test_macos_app_paths.py" -v
+
+      - name: Build JARVIS app and disk image
+        run: |
+          chmod +x installer_macos/build.sh
+          ./installer_macos/build.sh
+
+      - name: Verify DMG and app bundle
+        shell: bash
+        run: |
+          DMG="$(find installer_macos/release -maxdepth 1 -name '*.dmg' -print -quit)"
+          test -n "$DMG"
+          shasum -a 256 -c "$DMG.sha256"
+          hdiutil verify "$DMG"
+          MOUNT="$(mktemp -d)"
+          hdiutil attach "$DMG" -readonly -nobrowse -mountpoint "$MOUNT"
+          test -d "$MOUNT/JARVIS.app"
+          test -d "$MOUNT/Applications"
+          plutil -lint "$MOUNT/JARVIS.app/Contents/Info.plist"
+          codesign --verify --deep --strict "$MOUNT/JARVIS.app"
+          hdiutil detach "$MOUNT"
+          rmdir "$MOUNT"
+
+      - name: Upload macOS installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: JARVIS-macOS-${{ matrix.arch }}
+          path: |
+            installer_macos/release/*.dmg
+            installer_macos/release/*.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    name: Publish macOS installers
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download both architecture builds
+        uses: actions/download-artifact@v4
+        with:
+          pattern: JARVIS-macOS-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Keep the current Windows installer in the new release
+        shell: bash
+        run: |
+          curl -fL --retry 3 "https://github.com/blaackwood/JARVIS/releases/download/v0.2.0/JARVIS-Setup.exe" -o release-assets/JARVIS-Setup.exe
+          curl -fL --retry 3 "https://github.com/blaackwood/JARVIS/releases/download/v0.2.0/JARVIS-Setup.exe.sha256" -o release-assets/JARVIS-Setup.exe.sha256
+
+      - name: Publish installers to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: JARVIS ${{ github.ref_name }}
+          body: |
+            macOS builds are provided for Apple Silicon and Intel.
+            The Windows installer is carried forward from v0.2.0 and has not been rebuilt.
+            The initial macOS packages are ad-hoc signed, not notarized.
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            release-assets/*.dmg
+            release-assets/*.sha256
+            release-assets/JARVIS-Setup.exe

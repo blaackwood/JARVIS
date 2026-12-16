@@ -24,9 +24,11 @@ import threading
 import time
 from pathlib import Path
 
+from core.app_paths import app_data_dir
+
 import numpy as np
 
-_ROOT = Path(__file__).resolve().parent.parent
+_ROOT = app_data_dir()
 _DATA = _ROOT / "memory" / "chess_assistant"
 _CFG = _DATA / "config.json"
 _TPL = _DATA / "templates.npz"

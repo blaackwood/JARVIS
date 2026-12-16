@@ -97,7 +97,7 @@ pypdfium2>=4.30,<6           # file_processor — bounded rendering for scanned-
 python-docx                  # file_processor — .docx reading
 pynvml                       # system_monitor + the HUD's GPU meter (NVIDIA)
 openwakeword>=0.6,<1          # local Hey JARVIS wake-word listener (CPU)
-ai-edge-litert>=2.3,<3         # lower-footprint TFLite runtime for the wake listener
+ai-edge-litert>=2.3,<3; sys_platform == "win32"  # Windows wake-daemon runtime only
 
 # ── Optional: heavy extras, install only if you want the feature ──────────────
 # Left out on purpose — together they are several hundred megabytes, which is a

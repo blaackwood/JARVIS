@@ -328,6 +328,14 @@
       "skillPath": "skills/hallmark/SKILL.md",
       "computedHash": "25a1ff92d925b2389e8409f42fb8ad7e033fceca8b5d1f07ed4ca4c28da53dc3",
       "installMode": "copy"
+    },
+    "humanizer": {
+      "source": "blader/humanizer",
+      "commit": "a7d8ee075f06e624024beac0d4485b179a5e16ab",
+      "sourceType": "github",
+      "skillPath": ".agents/skills/humanizer/SKILL.md",
+      "computedHash": "27056f29f711f28d4f397cb2d8df448f96fac1fa52d1cf90da4feee17690ff62",
+      "installMode": "copy"
     }
   }
 }

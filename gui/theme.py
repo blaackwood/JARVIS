@@ -14,6 +14,8 @@ import threading
 import time
 from pathlib import Path
 
+from core.app_paths import app_data_dir
+
 import psutil
 
 if platform.system() == "Windows":
@@ -67,7 +69,7 @@ except Exception:      # pragma: no cover — HUD must never die over cosmetics
 
 def _base_dir() -> Path:
     if getattr(sys, "frozen", False):
-        return Path(sys.executable).parent
+        return app_data_dir()
     return Path(__file__).resolve().parent.parent
 
 BASE_DIR   = _base_dir()
@@ -85,7 +87,7 @@ def _read_full_config() -> dict:
 
 # Single source of truth for the release name — the window title, the header
 # badge and the readme must never disagree again.
-APP_VERSION  = "0.1.0"
+APP_VERSION  = "0.2.1"
 APP_PROTOCOL = APP_VERSION.split()[-1]
 
 _DEFAULT_W, _DEFAULT_H = 980, 700

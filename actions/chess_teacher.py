@@ -31,7 +31,9 @@ import threading
 import time
 from pathlib import Path
 
-_ROOT = Path(__file__).resolve().parent.parent
+from core.app_paths import app_data_dir
+
+_ROOT = app_data_dir()
 _DATA = _ROOT / "memory" / "chess_teacher"
 _CA_DATA = _ROOT / "memory" / "chess_assistant"   # calibracao do assistente (somente leitura)
 _CFG = _CA_DATA / "config.json"

@@ -19,6 +19,17 @@
 
 Criado por [blaackwood](https://github.com/blaackwood).
 
+## macOS (v0.2.1)
+
+- [Apple Silicon (arm64) â€” baixar JARVIS-0.2.1-macOS-arm64.dmg](https://github.com/blaackwood/JARVIS/releases/latest/download/JARVIS-0.2.1-macOS-arm64.dmg)
+- [Intel (x86_64) â€” baixar JARVIS-0.2.1-macOS-x86_64.dmg](https://github.com/blaackwood/JARVIS/releases/latest/download/JARVIS-0.2.1-macOS-x86_64.dmg)
+
+Abra o DMG e arraste JARVIS.app para Aplicativos. Na primeira abertura, o
+macOS pode exibir um aviso porque esta versÃ£o ainda nÃ£o foi notarizada.
+Use Control-clique â†’ Abrir. Permita microfone, cÃ¢mera, Acessibilidade e
+GravaÃ§Ã£o da Tela nas ConfiguraÃ§Ãµes do Sistema quando os recursos pedirem.
+
+
 O instalador para Windows já inclui o runtime e as dependências do aplicativo. Você **não precisa instalar Python ou Git** para usar esta versão.
 
 > **O Windows pode exibir um aviso do SmartScreen.** O instalador ainda não é assinado digitalmente.
@@ -82,8 +93,10 @@ Um vídeo de demonstração com narração por voz será adicionado.</em></p>
 - Ainda não há um mínimo de RAM oficialmente validado; não queremos publicar
   um número sem testes de compatibilidade que o sustentem.
 
-O instalador é exclusivo para Windows x64. macOS e Linux podem usar a
-instalação manual a partir do código-fonte, descrita em INSTALLATION.md.
+O instalador para Windows continua disponível para Windows 10/11 x64.
+Para macOS 12 ou superior, use os DMGs para Apple Silicon ou Intel listados
+no início desta página. O Linux continua com instalação pelo código-fonte,
+descrita em INSTALLATION.md.
 
 ## Instalação no Windows
 

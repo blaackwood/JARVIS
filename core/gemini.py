@@ -71,10 +71,12 @@ import sys
 import time
 import threading
 from pathlib import Path
+
+from core.app_paths import app_data_dir
 from typing import Optional
 
 if getattr(sys, "frozen", False):
-    _BASE = Path(sys.executable).parent
+    _BASE = app_data_dir()
 else:
     _BASE = Path(__file__).resolve().parent.parent
 
