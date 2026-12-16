@@ -5,7 +5,7 @@ All notable changes to JARVIS are documented here.
 ## [0.2.1] - 2026-12-16
 
 ### Added
-- Native macOS disk-image installers for Apple Silicon and Intel.
+- Native macOS disk-image installers for Apple Silicon and Intel; macOS 14.4 or newer is required.
 - A per-user Application Support data directory so settings, API keys, memory, plugins, tasks and reports survive app upgrades.
 - macOS permission descriptions for microphone, camera, screen capture and Apple Events.
 - GitHub Actions builds and verifies the app bundle and disk image on native macOS runners.

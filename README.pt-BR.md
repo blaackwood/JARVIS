@@ -7,7 +7,7 @@
 <p align="center">
   <a href="https://github.com/blaackwood/JARVIS/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/blaackwood/JARVIS?color=8f76ff"></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-8f76ff"></a>
-  <img alt="Platform: Windows 10/11" src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078d4">
+  <img alt="Platform: Windows + macOS" src="https://img.shields.io/badge/platform-Windows%20%2B%20macOS-0078d4">
   <img alt="Voice: Gemini Live" src="https://img.shields.io/badge/voice-Gemini%20Live-4285f4">
 </p>
 
@@ -21,13 +21,15 @@ Criado por [blaackwood](https://github.com/blaackwood).
 
 ## macOS (v0.2.1)
 
-- [Apple Silicon (arm64) â€” baixar JARVIS-0.2.1-macOS-arm64.dmg](https://github.com/blaackwood/JARVIS/releases/latest/download/JARVIS-0.2.1-macOS-arm64.dmg)
-- [Intel (x86_64) â€” baixar JARVIS-0.2.1-macOS-x86_64.dmg](https://github.com/blaackwood/JARVIS/releases/latest/download/JARVIS-0.2.1-macOS-x86_64.dmg)
+Para macOS 14.4 ou superior, baixe o instalador correspondente:
 
-Abra o DMG e arraste JARVIS.app para Aplicativos. Na primeira abertura, o
-macOS pode exibir um aviso porque esta versÃ£o ainda nÃ£o foi notarizada.
-Use Control-clique â†’ Abrir. Permita microfone, cÃ¢mera, Acessibilidade e
-GravaÃ§Ã£o da Tela nas ConfiguraÃ§Ãµes do Sistema quando os recursos pedirem.
+- Apple Silicon (arm64): [Baixar JARVIS-0.2.1-macOS-arm64.dmg](https://github.com/blaackwood/JARVIS/releases/latest/download/JARVIS-0.2.1-macOS-arm64.dmg)
+- Intel (x86_64): [Baixar JARVIS-0.2.1-macOS-x86_64.dmg](https://github.com/blaackwood/JARVIS/releases/latest/download/JARVIS-0.2.1-macOS-x86_64.dmg)
+
+Abra o DMG e arraste JARVIS.app para Aplicativos. A versão inicial é assinada ad hoc,
+mas ainda não foi notarizada pela Apple. Na primeira abertura, o macOS pode exibir
+um aviso; use o menu de contexto do aplicativo e escolha Abrir.
+
 
 
 O instalador para Windows já inclui o runtime e as dependências do aplicativo. Você **não precisa instalar Python ou Git** para usar esta versão.
@@ -93,10 +95,7 @@ Um vídeo de demonstração com narração por voz será adicionado.</em></p>
 - Ainda não há um mínimo de RAM oficialmente validado; não queremos publicar
   um número sem testes de compatibilidade que o sustentem.
 
-O instalador para Windows continua disponível para Windows 10/11 x64.
-Para macOS 12 ou superior, use os DMGs para Apple Silicon ou Intel listados
-no início desta página. O Linux continua com instalação pelo código-fonte,
-descrita em INSTALLATION.md.
+O instalador do Windows continua disponível para Windows 10/11 x64. Para macOS 14.4 ou superior, use os DMGs listados acima. O Linux continua com instalação pelo código-fonte, descrita em INSTALLATION.md.
 
 ## Instalação no Windows
 

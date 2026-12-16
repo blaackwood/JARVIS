@@ -112,7 +112,7 @@ set_plist() {
 set_plist CFBundleShortVersionString "$VERSION"
 set_plist CFBundleVersion "$VERSION"
 set_plist CFBundleDisplayName JARVIS
-set_plist LSMinimumSystemVersion 12.0
+set_plist LSMinimumSystemVersion 14.4
 set_plist NSMicrophoneUsageDescription "JARVIS uses the microphone for live voice conversations and speech input."
 set_plist NSCameraUsageDescription "JARVIS uses the camera when you ask it to inspect or stream camera content."
 set_plist NSScreenCaptureUsageDescription "JARVIS captures the screen only when you request screen understanding or desktop assistance."

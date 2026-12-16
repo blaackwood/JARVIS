@@ -1,5 +1,7 @@
 # macOS installer
 
+Requires macOS 14.4 or newer. PyQt6/Qt 6.12 sets that minimum deployment target.
+
 The macOS release is built on native GitHub Actions runners, one build for Apple
 Silicon (arm64) and one for Intel (x86_64). Each build produces a drag-to-
 Applications disk image:
@@ -17,7 +19,7 @@ On a Mac with Xcode Command Line Tools and Homebrew:
 
     brew install portaudio
     python3.13 -m pip install --upgrade pip
-    JARVIS_MAC_ARCH="$(uname -m)" JARVIS_VERSION=0.2.1 GITHUB_RUN_NUMBER=1 ./installer_macos/build.sh
+    JARVIS_MAC_ARCH="$(uname -m)" JARVIS_VERSION=0.2.1 ./installer_macos/build.sh
 
 The DMG is written to installer_macos/release/. The first launch copies the
 application's runtime resources into:

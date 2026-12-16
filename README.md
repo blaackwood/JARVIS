@@ -19,6 +19,20 @@
 
 Created by [blaackwood](https://github.com/blaackwood).
 
+## macOS (v0.2.1)
+
+The Windows installer remains available for Windows 10/11 x64. macOS 14.4+
+users can download a native installer below. Linux users can install from source
+using INSTALLATION.md.
+
+- Apple Silicon (arm64): [Download JARVIS-0.2.1-macOS-arm64.dmg](https://github.com/blaackwood/JARVIS/releases/latest/download/JARVIS-0.2.1-macOS-arm64.dmg)
+- Intel (x86_64): [Download JARVIS-0.2.1-macOS-x86_64.dmg](https://github.com/blaackwood/JARVIS/releases/latest/download/JARVIS-0.2.1-macOS-x86_64.dmg)
+
+Open the DMG and drag JARVIS.app into Applications. The initial build is not
+notarized; macOS may ask you to Control-click the app and choose Open.
+
+
+
 The Windows installer bundles the application runtime and dependencies.
 You **do not need to install Python or Git** to use this release.
 
@@ -82,13 +96,7 @@ A demo video with live voice narration will be added.</em></p>
 - A validated minimum RAM requirement has not yet been established, so we do
   not publish an unsupported number.
 
-The Windows installer remains available for Windows 10/11 x64. macOS 12+
-users can download a native Apple Silicon or Intel disk image from GitHub
-Releases. Linux users can install from source using INSTALLATION.md.
-
-macOS v0.2.1: [Apple Silicon (arm64)](https://github.com/blaackwood/JARVIS/releases/latest/download/JARVIS-0.2.1-macOS-arm64.dmg) Â· [Intel (x86_64)](https://github.com/blaackwood/JARVIS/releases/latest/download/JARVIS-0.2.1-macOS-x86_64.dmg).
-Drag JARVIS.app into Applications. The first launch may require Control-click
-â†’ Open because this initial build is not notarized.
+The Windows installer remains available for Windows 10/11 x64. macOS 14.4+ users can use the native DMGs linked above. Linux users can install from source using INSTALLATION.md.
 
 ## Install on Windows
 
