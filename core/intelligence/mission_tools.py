@@ -32,6 +32,10 @@ _BLOCKED_UI_TARGETS = {
     "send", "send now", "submit", "submit order", "publish", "post",
     "buy", "buy now", "purchase", "checkout", "pay", "pay now",
     "book", "reserve", "place order", "transfer", "unlock",
+    "enviar", "enviar mensagem", "publicar", "postar", "comprar",
+    "finalizar compra", "confirmar compra", "confirmar pedido",
+    "pagar", "reservar", "agendar", "transferir", "desbloquear",
+    "desarmar alarme",
 }
 
 
@@ -108,11 +112,14 @@ class MissionTools(TaskTools):
         if name == "screen_perception":
             ui_action = str(args.get("action") or "inspect").strip().lower()
             target = " ".join(str(args.get("target") or "").casefold().split())
-            words = set(re.findall(r"[a-z]+", target))
-            if ui_action in {"click", "double_click", "right_click", "type"} and (
+            words = set(re.findall(r"[^\W\d_]+", target, flags=re.UNICODE))
+            if ui_action in {"click", "double_click", "right_click", "type", "press"} and (
                 target in _BLOCKED_UI_TARGETS or
                 words.intersection({"send", "submit", "publish", "post", "purchase",
-                                    "checkout", "pay", "book", "reserve", "transfer", "unlock"})
+                                    "checkout", "pay", "book", "reserve", "transfer", "unlock",
+                                    "enviar", "publicar", "postar", "comprar", "finalizar",
+                                    "confirmar", "pagar", "reservar", "agendar", "transferir",
+                                    "desbloquear", "desarmar"})
             ):
                 return outcome.failed(
                     "screen_perception",

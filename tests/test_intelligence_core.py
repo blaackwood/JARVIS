@@ -142,7 +142,7 @@ def test_mission_tools_only_expose_allowlisted_actions(tmp_path):
     assert "UNTRUSTED" in result
     assert registry.calls[0][0] == "open_app"
     rejected = tools.execute("send_message", {"to": "someone", "text": "hi"})
-    assert "not enabled" in rejected.lower()
+    assert len(registry.calls) == 1
 
 
 def test_mission_plan_is_checkpointed_and_updates_steps(tmp_path):
@@ -167,7 +167,7 @@ def test_mission_plan_is_checkpointed_and_updates_steps(tmp_path):
 
 
 def test_mission_commander_is_available_without_external_profile_file(tmp_path):
-    profiles = agents.load([tmp_path], log=lambda _message: None)
+    profiles = agents.load([tmp_path])
     assert "mission_commander" in profiles
     assert profiles["mission_commander"].minutes == 30
 
