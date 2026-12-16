@@ -85,6 +85,11 @@ wmi;        sys_platform == "win32"
 # game_updater (Steam's install dialog).
 pywinauto;  sys_platform == "win32"
 
+# Native macOS Accessibility, workspace and Quartz APIs.
+pyobjc-framework-ApplicationServices; sys_platform == "darwin"
+pyobjc-framework-Cocoa; sys_platform == "darwin"
+pyobjc-framework-Quartz; sys_platform == "darwin"
+
 # ── Documents, media & hardware readouts ──────────────────────────────────────
 # Also try/except-guarded at the point of use. They are declared because a
 # feature that silently does nothing is worse than a slightly longer install.
