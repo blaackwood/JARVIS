@@ -32,6 +32,7 @@ page linked above.
 ## Requirements and hardware
 
 - Windows 10/11, 64-bit, for the packaged installer.
+- macOS 14.4 or newer, for the native disk image.
 - Internet access for Gemini Live, web services and browser automation.
 - A microphone and speakers/headphones for voice conversation.
 - A dedicated GPU is not required for the basic software-rendered holographic
@@ -41,8 +42,14 @@ page linked above.
   Interactive browser control launches your own installed Chrome, Edge or
   Firefox; browser profiles are not copied into the installer.
 
-macOS/Linux users can install from source; the packaged installer is Windows
-only.
+macOS 14.4 or newer is also supported with native disk images:
+
+- Apple Silicon (arm64): [JARVIS-0.2.1-macOS-arm64.dmg](https://github.com/blaackwood/JARVIS/releases/latest/download/JARVIS-0.2.1-macOS-arm64.dmg)
+- Intel (x86_64): [JARVIS-0.2.1-macOS-x86_64.dmg](https://github.com/blaackwood/JARVIS/releases/latest/download/JARVIS-0.2.1-macOS-x86_64.dmg)
+
+Open the DMG and drag JARVIS.app into Applications. This initial build is
+ad-hoc signed and not notarized; macOS may ask you to Control-click and choose
+Open. Linux users can install from source below.
 
 ## First-run API configuration
 

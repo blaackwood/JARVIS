@@ -5,10 +5,11 @@ code authored by blaackwood. It does not relicense third-party content.
 
 ## Agent Skills
 
-- 39 Skills are redistributed with the licences of their original repositories.
+- 40 Skills are redistributed with the licences of their original repositories.
 - Anthropic Skills with per-skill Apache-2.0 files keep those files in each Skill directory.
 - Skills copied from Superpowers, REA and Vercel include the upstream repository's MIT licence in each copied Skill directory.
 - Hallmark retains its own MIT licence and contributor attribution.
+- Humanizer is copied from blader/humanizer; its MIT licence is retained in .agents/skills/humanizer/LICENSE.txt.
 - Two Anthropic entries without an explicit licence at the pinned commit are reference-only; their text is not copied.
 - Full source/commit mapping: SKILLS.md and skills-lock.json.
 
@@ -36,6 +37,10 @@ The chess integrations communicate with Stockfish through the UCI protocol.
 The Stockfish binary and source are not redistributed here. tools/stockfish/
 contains attribution and the GPL-3.0 licence notice for the separately
 downloaded engine. Download it from https://stockfishchess.org/download/.
+
+## macOS audio runtime
+
+- PortAudio is bundled as a shared library for microphone and speaker access. Its MIT licence is included as installer_macos/PORTAUDIO-LICENSE.txt and in the app bundle Resources.
 
 ## Windows installer runtime
 

@@ -1,4 +1,4 @@
-﻿"""OpenCode coding specialist for existing Jarvis projects."""
+"""OpenCode coding specialist for existing Jarvis projects."""
 from __future__ import annotations
 
 import hashlib
@@ -13,6 +13,8 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+
+from core.app_paths import app_data_dir
 
 _MODEL = "omniroute/jarvis-coding-free-v2"  # Cohere first, then tested free fallbacks  # Free-only priority combo  # Explicit OpenRouter :free model; no paid fallback
 _TIMEOUT = 900
@@ -95,8 +97,8 @@ def _project(raw):
              (home / "Projects").resolve()]
     if not any(root.exists() and folder != root and folder.is_relative_to(root) for root in roots):
         return None, "Por seguranÃƒÂ§a, sÃƒÂ³ trabalho em projetos dentro de Documents, Desktop ou Projects."
-    protected = [Path(__file__).resolve().parents[1]]
-    protected_file = Path(__file__).resolve().parents[1] / "config" / "protected_projects.json"
+    protected = [app_data_dir()]
+    protected_file = app_data_dir() / "config" / "protected_projects.json"
     if protected_file.is_file():
         try:
             entries = json.loads(protected_file.read_text(encoding="utf-8-sig"))

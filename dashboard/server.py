@@ -20,6 +20,8 @@ import threading
 import time
 from pathlib import Path
 
+from core.app_paths import app_data_dir
+
 _DEPS_OK = False
 try:
     from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request
@@ -37,7 +39,7 @@ try:
 except Exception:
     pass
 
-BASE_DIR    = Path(__file__).resolve().parent.parent
+BASE_DIR    = app_data_dir()
 STATIC_DIR  = Path(__file__).parent / "static"
 # The port people TYPE, and the port the app actually runs on.
 #

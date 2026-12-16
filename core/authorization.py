@@ -13,7 +13,9 @@ import threading
 import time
 from pathlib import Path
 
-_ROOT = Path(__file__).resolve().parents[1]
+from core.app_paths import app_data_dir
+
+_ROOT = app_data_dir()
 _POLICY_PATH = _ROOT / "memory" / "authorization" / "policy.json"
 _AUDIT_PATH = _ROOT / "memory" / "authorization" / "decisions.jsonl"
 _LOCK = threading.RLock()

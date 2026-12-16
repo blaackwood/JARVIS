@@ -1,5 +1,13 @@
 import platform as _platform
 import subprocess as _subprocess
+import sys as _sys
+
+if _platform.system() == "Darwin" and getattr(_sys, "frozen", False):
+    from core.app_paths import app_data_dir, bootstrap_app_data
+    bootstrap_app_data()
+    _app_data_path = str(app_data_dir())
+    if _app_data_path not in _sys.path:
+        _sys.path.insert(0, _app_data_path)
 
 # Console commands are never allowed to flash a terminal from the desktop app.
 from core.windows_process import install_no_console_policy as _install_no_console_policy
@@ -16,11 +24,12 @@ _install_no_console_policy()
 import sys as _sys
 import os as _os
 from pathlib import Path as _Path
-
+from core.app_paths import app_data_dir
 # Packaged releases carry a private Playwright Chromium runtime beside the app.
 # Keep browser automation independent from Python installs and user cache paths.
 if getattr(_sys, "frozen", False):
-    _bundled_browsers = _Path(_sys.executable).resolve().parent / "ms-playwright"
+    _bundled_browsers = (app_data_dir() / "ms-playwright" if _platform.system() == "Darwin"
+                         else _Path(_sys.executable).resolve().parent / "ms-playwright")
     if _bundled_browsers.is_dir():
         _os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(_bundled_browsers)
 
@@ -114,7 +123,7 @@ WAKE_SLEEP_TIMEOUT = 120.0   # seconds (2 minutes)
 
 def get_base_dir():
     if getattr(sys, "frozen", False):
-        return Path(sys.executable).parent
+        return app_data_dir()
     return Path(__file__).resolve().parent
 
 BASE_DIR        = get_base_dir()
@@ -1085,7 +1094,8 @@ class JarvisLive:
                     json.dumps({"resume_ids": handoff_ids, "scheduled_ids": scheduled_ids}, ensure_ascii=False),
                     encoding="utf-8",
                 )
-                worker = base / ("JARVIS-Tasks.exe" if getattr(_sys, "frozen", False) else "task_worker.py")
+                worker_name = "JARVIS-Tasks.exe" if _platform.system() == "Windows" else ("JARVIS-Tasks" if _platform.system() == "Darwin" and getattr(_sys, "frozen", False) else "task_worker.py")
+                worker = base / worker_name
                 flags = getattr(_subprocess, "CREATE_NO_WINDOW", 0) | getattr(_subprocess, "DETACHED_PROCESS", 0)
                 command = [str(worker), str(os.getpid())] if getattr(_sys, "frozen", False) else [_sys.executable, str(worker), str(os.getpid())]
                 _subprocess.Popen(

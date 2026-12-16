@@ -14,6 +14,8 @@ import threading
 import time
 from pathlib import Path
 
+from core.app_paths import app_data_dir
+
 import psutil
 
 from PyQt6.QtCore import (
@@ -159,7 +161,7 @@ class MainWindow(QMainWindow):
             apply_ui_accent(_ui_color)
 
         self.setWindowTitle(f"{_display} — {APP_VERSION}")
-        _icon_path = Path(__file__).resolve().parents[1] / "config" / "jarvis.ico"
+        _icon_path = app_data_dir() / "config" / "jarvis.ico"
         self._app_icon = QIcon(str(_icon_path)) if _icon_path.is_file() else QIcon()
         # Always prefer the dedicated JARVIS arc-reactor icon. Rebuild it if
         # the file is missing or Qt cannot decode it; never show a generic PC.
@@ -626,6 +628,17 @@ class MainWindow(QMainWindow):
         if detail:
             self._tray.showMessage("JARVIS", detail[:240])
 
+        # macOS has no packaged wake-word tray daemon. Finish the task handoff
+        # and exit the desktop app cleanly.
+        if _OS == "Darwin":
+            self._tray_exit_requested = True
+            self._tray.hide()
+            self.close()
+            app = QApplication.instance()
+            if app is not None:
+                app.quit()
+            return
+
         # A daemon-launched child returns control to its resident parent. The
         # parent owns the tray icon and microphone, so do not start a second one.
         if "--wake-daemon-child" in sys.argv:
@@ -637,7 +650,7 @@ class MainWindow(QMainWindow):
                 app.quit()
             return
         try:
-            base = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[1]
+            base = app_data_dir() if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[1]
             stop_file = base / "memory" / "wake_daemon.stop"
             stop_file.unlink(missing_ok=True)
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
@@ -679,7 +692,7 @@ class MainWindow(QMainWindow):
         # If a hibernation daemon is already waiting, this marker tells it not
         # to resume listening after the main assistant exits.
         try:
-            stop_file = Path(__file__).resolve().parents[1] / "memory" / "wake_daemon.stop"
+            stop_file = app_data_dir() / "memory" / "wake_daemon.stop"
             stop_file.parent.mkdir(parents=True, exist_ok=True)
             stop_file.write_text("stop", encoding="utf-8")
         except Exception:
@@ -1303,12 +1316,12 @@ class MainWindow(QMainWindow):
         Never opens a terminal, console, or PowerShell window on any platform.
         """
         import stat as _stat
-        script  = Path(__file__).resolve().parent.parent / "main.py"
+        script  = app_data_dir() / "main.py" if getattr(sys, "frozen", False) else Path(__file__).resolve().parent.parent / "main.py"
         python  = Path(sys.executable)
         desktop = self._get_desktop_dir()
 
         # Arc-reactor icon (.ico — also exported as .png for Linux/macOS)
-        ico_path = Path(__file__).resolve().parent.parent / "config" / "jarvis.ico"
+        ico_path = app_data_dir() / "config" / "jarvis.ico"
         if not ico_path.exists():
             self._build_jarvis_icon(ico_path)
 
@@ -1326,6 +1339,19 @@ class MainWindow(QMainWindow):
 
             # ── macOS — proper .app bundle (no Terminal window) ───────────────
             elif _os == "Darwin":
+                if getattr(sys, "frozen", False):
+                    bundle = next((p for p in Path(sys.executable).resolve().parents
+                                   if p.suffix == ".app"), None)
+                    if bundle is None:
+                        raise RuntimeError("Could not locate JARVIS.app.")
+                    shortcut = desktop / "J.A.R.V.I.S.app"
+                    if shortcut.is_symlink() or shortcut.is_file():
+                        shortcut.unlink(missing_ok=True)
+                    elif shortcut.exists():
+                        import shutil
+                        shutil.rmtree(shortcut)
+                    shortcut.symlink_to(bundle, target_is_directory=True)
+                    return
                 app     = desktop / "J.A.R.V.I.S.app"
                 mac_dir = app / "Contents" / "MacOS"
                 res_dir = app / "Contents" / "Resources"
@@ -3179,19 +3205,21 @@ class MainWindow(QMainWindow):
                 if currently_on:
                     plist.unlink(missing_ok=True)
                 else:
-                    plist.write_text(
-                        '<?xml version="1.0" encoding="UTF-8"?>\n'
-                        '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
-                        '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
-                        '<plist version="1.0"><dict>\n'
-                        '  <key>Label</key><string>com.jarvis.assistant</string>\n'
-                        '  <key>ProgramArguments</key><array>\n'
-                        f'    <string>{sys.executable}</string>\n'
-                        f'    <string>{script}</string>\n'
-                        '  </array>\n'
-                        '  <key>RunAtLoad</key><true/>\n'
-                        '</dict></plist>\n'
-                    )
+                    import plistlib
+                    if frozen_app:
+                        bundle = next((p for p in Path(sys.executable).resolve().parents
+                                       if p.suffix == ".app"), None)
+                        if bundle is None:
+                            raise RuntimeError("Could not locate JARVIS.app for auto-start.")
+                        arguments = ["/usr/bin/open", "-a", str(bundle)]
+                    else:
+                        arguments = [sys.executable, script]
+                    with plist.open("wb") as stream:
+                        plistlib.dump({
+                            "Label": "com.jarvis.assistant",
+                            "ProgramArguments": arguments,
+                            "RunAtLoad": True,
+                        }, stream)
             else:
                 desk_dir = Path.home() / ".config" / "autostart"
                 desk_dir.mkdir(parents=True, exist_ok=True)

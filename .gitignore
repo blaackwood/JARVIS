@@ -41,6 +41,10 @@ uploads/
 _jarvis_agent_ui/data/
 _jarvis_agent_ui/tavily.key
 
+# macOS app packaging output
+installer_macos/build/
+installer_macos/release/
+
 # Build output and local test artefacts
 node_modules/
 **/node_modules/

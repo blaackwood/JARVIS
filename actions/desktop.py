@@ -7,6 +7,8 @@ import subprocess
 import time
 import platform
 from pathlib import Path
+
+from core.app_paths import app_data_dir
 from datetime import datetime
 
 from core import outcome
@@ -21,7 +23,7 @@ _OS = platform.system()  # "Windows" | "Darwin" | "Linux"
 
 def _get_base_dir() -> Path:
     if getattr(sys, "frozen", False):
-        return Path(sys.executable).parent
+        return app_data_dir()
     return Path(__file__).resolve().parent.parent
 
 def _get_api_key() -> str:

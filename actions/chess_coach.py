@@ -20,6 +20,8 @@ import threading
 import time
 from pathlib import Path
 
+from core.app_paths import app_data_dir
+
 import cv2
 import numpy as np
 
@@ -28,7 +30,7 @@ try:  # python-chess so e usado para as regras; instalado sob demanda
 except ImportError:  # pragma: no cover
     chess = None
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = app_data_dir()
 DATA_DIR = ROOT / "memory" / "chess_coach"
 CONFIG_PATH = DATA_DIR / "config.json"
 

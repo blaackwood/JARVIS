@@ -10,6 +10,8 @@ import xml.etree.ElementTree as ET
 from datetime import datetime
 from html import unescape
 from pathlib import Path
+
+from core.app_paths import app_data_dir
 from urllib.parse import quote_plus
 
 import requests
@@ -85,7 +87,7 @@ def _run_bounded(fn, timeout: float, label: str = "task"):
 
 def _get_base_dir() -> Path:
     if getattr(sys, "frozen", False):
-        return Path(sys.executable).parent
+        return app_data_dir()
     return Path(__file__).resolve().parent.parent
 
 

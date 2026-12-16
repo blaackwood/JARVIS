@@ -7,7 +7,7 @@
 <p align="center">
   <a href="https://github.com/blaackwood/JARVIS/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/blaackwood/JARVIS?color=8f76ff"></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-8f76ff"></a>
-  <img alt="Platform: Windows 10/11" src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078d4">
+  <img alt="Platform: Windows + macOS" src="https://img.shields.io/badge/platform-Windows%20%2B%20macOS-0078d4">
   <img alt="Voice: Gemini Live" src="https://img.shields.io/badge/voice-Gemini%20Live-4285f4">
 </p>
 
@@ -18,6 +18,20 @@
 **[Download the JARVIS Windows installer](https://github.com/blaackwood/JARVIS/releases/latest/download/JARVIS-Setup.exe)** · [All releases](https://github.com/blaackwood/JARVIS/releases) · about 435 MB
 
 Created by [blaackwood](https://github.com/blaackwood).
+
+## macOS (v0.2.1)
+
+The Windows installer remains available for Windows 10/11 x64. macOS 14.4+
+users can download a native installer below. Linux users can install from source
+using INSTALLATION.md.
+
+- Apple Silicon (arm64): [Download JARVIS-0.2.1-macOS-arm64.dmg](https://github.com/blaackwood/JARVIS/releases/latest/download/JARVIS-0.2.1-macOS-arm64.dmg)
+- Intel (x86_64): [Download JARVIS-0.2.1-macOS-x86_64.dmg](https://github.com/blaackwood/JARVIS/releases/latest/download/JARVIS-0.2.1-macOS-x86_64.dmg)
+
+Open the DMG and drag JARVIS.app into Applications. The initial build is not
+notarized; macOS may ask you to Control-click the app and choose Open.
+
+
 
 The Windows installer bundles the application runtime and dependencies.
 You **do not need to install Python or Git** to use this release.
@@ -82,8 +96,7 @@ A demo video with live voice narration will be added.</em></p>
 - A validated minimum RAM requirement has not yet been established, so we do
   not publish an unsupported number.
 
-The installer is for Windows x64 only. macOS and Linux users can install from
-source using the instructions in INSTALLATION.md.
+The Windows installer remains available for Windows 10/11 x64. macOS 14.4+ users can use the native DMGs linked above. Linux users can install from source using INSTALLATION.md.
 
 ## Install on Windows
 

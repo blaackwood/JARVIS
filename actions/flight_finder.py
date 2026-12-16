@@ -6,11 +6,13 @@ import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from core.app_paths import app_data_dir
+
 from config import is_windows, is_mac, is_linux
 
 def _get_base_dir() -> Path:
     if getattr(sys, "frozen", False):
-        return Path(sys.executable).parent
+        return app_data_dir()
     return Path(__file__).resolve().parent.parent
 
 

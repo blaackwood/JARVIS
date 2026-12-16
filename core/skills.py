@@ -4,11 +4,13 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from core.app_paths import app_data_dir
+
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,79}$")
 
 
 def skills_root(base_dir: Path | None = None) -> Path:
-    base = Path(base_dir) if base_dir else Path(__file__).resolve().parent.parent
+    base = Path(base_dir) if base_dir else app_data_dir()
     return base / ".agents" / "skills"
 
 
