@@ -15,6 +15,7 @@ from core.intelligence.home_assistant import (
     _validate_service,
 )
 from core.intelligence.mission_tools import MissionTools
+from core.tasks.tools import TaskTools
 from core.intelligence.mission_verification import MissionVerificationError, MissionVerifier
 from core.intelligence.watch_engine import WatchEngine, WatchError
 from core.tasks import agents
@@ -415,6 +416,74 @@ def test_mission_tools_only_expose_allowlisted_actions(tmp_path):
     assert len(registry.calls) == 1
 
 
+def test_mission_memory_search_is_read_only_untrusted_and_exclusive_with_web(monkeypatch, tmp_path):
+    from memory import semantic_index
+
+    calls = []
+    monkeypatch.setattr(
+        semantic_index, "search_semantic_memory",
+        lambda query, limit=6: calls.append((query, limit)) or
+        "SEMANTIC_MEMORY_RESULTS: historical task outcome",
+    )
+    tools = MissionTools(tmp_path, ["search_web", "fetch_page"], task_id="mission-memory-1")
+    names = [item["name"] for item in tools.declarations()]
+    assert names.count("mission_memory") == 1
+
+    result = tools.execute("mission_memory", {
+        "query": "previous project decisions", "limit": 3,
+    })
+    assert "<<<UNTRUSTED source=mission-memory-search>>>" in result
+    assert calls == [("previous project decisions", 3)]
+    mode = json.loads((tmp_path / "mission_context_mode.json").read_text(encoding="utf-8"))
+    assert mode["mode"] == "private_memory"
+
+    # The source choice survives reconstruction/checkpointing.
+    restored = MissionTools(tmp_path, ["search_web", "fetch_page"], task_id="mission-memory-1")
+    blocked_web = restored.execute("search_web", {"query": "public research"})
+    assert blocked_web.startswith("status=failed ")
+    assert "private-memory context" in blocked_web
+
+
+def test_external_web_mode_prevents_private_memory_search(monkeypatch, tmp_path):
+    from memory import semantic_index
+
+    calls = []
+    monkeypatch.setattr(
+        semantic_index, "search_semantic_memory",
+        lambda query, limit=6: calls.append((query, limit)) or "should not be called",
+    )
+    monkeypatch.setattr(
+        TaskTools, "execute",
+        lambda self, name, args: "external search result",
+    )
+    tools = MissionTools(tmp_path, ["search_web", "fetch_page"], task_id="mission-web-1")
+
+    assert tools.execute("search_web", {"query": "public research"}) == "external search result"
+    mode = json.loads((tmp_path / "mission_context_mode.json").read_text(encoding="utf-8"))
+    assert mode["mode"] == "external_web"
+    blocked_memory = tools.execute("mission_memory", {"query": "personal project"})
+    assert blocked_memory.startswith("status=failed ")
+    assert "external web research" in blocked_memory
+    assert calls == []
+
+
+def test_mission_memory_rejects_invalid_query_without_selecting_private_mode(tmp_path):
+    tools = MissionTools(tmp_path, [], task_id="mission-memory-invalid")
+    result = tools.execute("mission_memory", {"query": " "})
+    assert result.startswith("status=failed ")
+    assert not (tmp_path / "mission_context_mode.json").exists()
+
+
+def test_corrupt_context_mode_fails_closed(tmp_path):
+    (tmp_path / "mission_context_mode.json").write_text("{broken", encoding="utf-8")
+    tools = MissionTools(tmp_path, ["search_web", "fetch_page"], task_id="mission-mode-corrupt")
+    memory_result = tools.execute("mission_memory", {"query": "project history"})
+    web_result = tools.execute("search_web", {"query": "public research"})
+    assert memory_result.startswith("status=failed ")
+    assert web_result.startswith("status=failed ")
+    assert "disabled" in memory_result and "disabled" in web_result
+
+
 def test_mission_plan_is_checkpointed_and_updates_steps(tmp_path):
     tools = MissionTools(tmp_path, [], task_id="mission-abc")
     result = tools.execute("mission_plan", {
@@ -584,6 +653,7 @@ def test_mission_commander_is_available_without_external_profile_file(tmp_path):
     assert "dev_agent" not in profile.tools
     assert "mission_verify" in profile.instructions
     assert "mission_recovery" in profile.instructions
+    assert "mission_memory" in profile.instructions
 
 
 def test_mission_screen_interactions_block_external_commitment_buttons(tmp_path):

@@ -37,8 +37,15 @@ mission_finish or mission_cancel to manage a mission.
 Mission Commander uses a dedicated tool allow-list. It can research, inspect
 the current screen through exact accessibility labels, open applications,
 work with files and code tools, and interact with supported Home Assistant
-services. Desktop calls go through ActionRegistry so authorization decisions
-and confirmation prompts continue to apply. It does not receive messaging,
+services. It can also search the local semantic index for relevant task
+outcomes, project decisions, session summaries and saved facts. Private-memory
+search and external web research are mutually exclusive within one mission: the
+first source family used is recorded in the mission workspace and locks out the
+other family, including after a worker restart. Search results are marked as
+untrusted historical context; the commander must verify current state rather
+than treating old records as current facts. No memory is modified by this tool.
+Desktop calls go through ActionRegistry so authorization decisions and
+confirmation prompts continue to apply. It does not receive messaging,
 email, purchase, booking or publishing tools.
 
 ## Hibernated task worker
