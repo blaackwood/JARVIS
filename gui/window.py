@@ -486,6 +486,10 @@ class MainWindow(QMainWindow):
         self._quiz_hide_sig.connect(self._hide_quiz)
         self._review_sig.connect(self._show_review)
         self._cam_stop = threading.Event()
+        self._cam_frame_callback = None
+        self._cam_frame_callback_interval = 2.0
+        self._cam_frame_callback_last = 0.0
+        self.on_camera_stream_stopped = None
 
         # Camera preview overlay (child of central widget, positioned in resizeEvent)
         self._cam_preview = _CameraPreview(self.centralWidget())
@@ -751,6 +755,12 @@ class MainWindow(QMainWindow):
         else:
             self._hud_cam_stack.setCurrentIndex(0)
             self._cam_live_lbl.clear()
+            callback = self.on_camera_stream_stopped
+            if callable(callback):
+                try:
+                    callback()
+                except Exception as exc:
+                    print(f"[Camera] Stop callback failed: {exc}")
 
     def _on_cam_frame(self, data: bytes) -> None:
         px = QPixmap()
@@ -763,6 +773,12 @@ class MainWindow(QMainWindow):
                               Qt.AspectRatioMode.KeepAspectRatio,
                               Qt.TransformationMode.SmoothTransformation)
                 )
+
+    def set_camera_frame_callback(self, callback, interval_seconds: float = 2.0) -> None:
+        """Opt in to sampled camera frames for the active Live perception stream."""
+        self._cam_frame_callback = callback if callable(callback) else None
+        self._cam_frame_callback_interval = max(2.0, min(10.0, float(interval_seconds)))
+        self._cam_frame_callback_last = 0.0
 
     def start_camera_stream(self) -> None:
         self._cam_stop.clear()
@@ -797,7 +813,17 @@ class MainWindow(QMainWindow):
                 ret, frame = cap.read()
                 if ret and frame is not None:
                     _, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 65])
-                    self._cam_frame_sig.emit(buf.tobytes())
+                    data = buf.tobytes()
+                    self._cam_frame_sig.emit(data)
+                    callback = self._cam_frame_callback
+                    now = time.monotonic()
+                    if (callable(callback)
+                            and now - self._cam_frame_callback_last >= self._cam_frame_callback_interval):
+                        self._cam_frame_callback_last = now
+                        try:
+                            callback(data)
+                        except Exception as callback_exc:
+                            print(f"[Camera] Live perception callback failed: {callback_exc}")
             cap.release()
         except Exception as e:
             print(f"[Camera] Stream error: {e}")
@@ -806,6 +832,7 @@ class MainWindow(QMainWindow):
 
     def stop_camera_stream(self) -> None:
         self._cam_stop.set()
+        self._cam_frame_callback = None
 
     # --- Video in the HUD area ---------------------------------------------
     #
