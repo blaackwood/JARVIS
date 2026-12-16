@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from copy import deepcopy
 import time
 from pathlib import Path
 
@@ -24,6 +25,13 @@ MISSION_ACTIONS = {
     "present_visual_lesson", "highlight_screen_target", "inspect_visual",
     "inspect_screen_marks", "show_screen_marks", "clear_visual",
     "clear_screen_marks", "edit_visual", "edit_screen_marks",
+}
+# The detached task worker runs while the HUD is hibernated and cannot show
+# human confirmation prompts. It therefore receives read-only tools only.
+WORKER_ACTIONS = {
+    "screen_perception": {"inspect"},
+    "file_controller": {"list", "read", "find", "largest", "disk_usage", "info"},
+    "home_assistant": {"status", "list", "get"},
 }
 _BASE_TOOLS = set(BASE_TOOL_NAMES)
 _STEP_STATES = {"pending", "in_progress", "done", "blocked"}
@@ -67,7 +75,7 @@ class MissionTools(TaskTools):
     mission_mode = True
 
     def __init__(self, workdir: Path, wanted, registry=None, player=None,
-                 task_id: str = "", log=print):
+                 task_id: str = "", log=print, worker_mode: bool = False):
         wanted = list(dict.fromkeys(str(x) for x in (wanted or [])))
         # File processing is intentionally routed through ActionRegistry (or
         # omitted), never through TaskTools' direct handler path, which is
@@ -77,12 +85,14 @@ class MissionTools(TaskTools):
         super().__init__(workdir, base_wanted, log=log)
         self._base_names = set(self.names)
         self._base_declarations = super().declarations()
+        self.worker_mode = bool(worker_mode)
         self.registry = registry
         self.player = player
         self.task_id = str(task_id or "")
+        action_allowlist = set(WORKER_ACTIONS) if self.worker_mode else MISSION_ACTIONS
         self.action_names = {
             name for name in wanted
-            if name in MISSION_ACTIONS and name not in _BASE_TOOLS
+            if name in action_allowlist and name not in _BASE_TOOLS
             and registry is not None and registry.has(name)
         }
         self.names = list(dict.fromkeys([*self.names, *sorted(self.action_names), "mission_plan"]))
@@ -100,8 +110,20 @@ class MissionTools(TaskTools):
         declarations = [dict(item) for item in self._base_declarations]
         if self.registry is not None:
             for decl in self.registry.get_tool_declarations():
-                if isinstance(decl, dict) and decl.get("name") in self.action_names:
-                    declarations.append(dict(decl))
+                if not isinstance(decl, dict) or decl.get("name") not in self.action_names:
+                    continue
+                item = dict(decl)
+                if self.worker_mode:
+                    item["parameters"] = deepcopy(item.get("parameters") or {})
+                    properties = item["parameters"].setdefault("properties", {})
+                    action_schema = properties.setdefault("action", {"type": "STRING"})
+                    action_schema["enum"] = sorted(WORKER_ACTIONS[item["name"]])
+                    item["description"] = (
+                        str(item.get("description") or "") +
+                        " HIBERNATED WORKER LIMIT: strictly read-only; only the listed read actions "
+                        "are available while the main JARVIS interface is hibernated."
+                    )
+                declarations.append(item)
         declarations.append(dict(_PLAN_DECL))
         return declarations
 
@@ -113,6 +135,14 @@ class MissionTools(TaskTools):
             return super().execute(name, args)
         if name not in self.action_names or self.registry is None:
             return outcome.failed(name, "this action is not enabled for background missions")
+        if self.worker_mode:
+            allowed = WORKER_ACTIONS.get(name, set())
+            action = str(args.get("action") or "").strip().lower()
+            if action not in allowed:
+                return outcome.failed(
+                    name,
+                    "the hibernated task worker is read-only; resume the JARVIS interface for interactive actions",
+                )
         if name == "screen_perception":
             ui_action = str(args.get("action") or "inspect").strip().lower()
             target = " ".join(str(args.get("target") or "").casefold().split())

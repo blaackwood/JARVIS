@@ -67,7 +67,7 @@ Write-Host "Building isolated wake-word/tray process..."
 if ($LASTEXITCODE -ne 0) { throw "Wake daemon build failed ($LASTEXITCODE)" }
 
 Write-Host "Building isolated background-task process..."
-& $Py -m PyInstaller --noconfirm --clean --onefile --windowed --name JARVIS-Tasks --distpath "$D\tasks" --workpath "$W\tasks" --specpath $B --collect-submodules core.tasks --collect-submodules core.routines --collect-all google.genai --hidden-import httpx task_worker.py
+& $Py -m PyInstaller --noconfirm --clean --onefile --windowed --name JARVIS-Tasks --distpath "$D\tasks" --workpath "$W\tasks" --specpath $B --collect-submodules core.tasks --collect-submodules core.intelligence --collect-submodules core.routines --collect-submodules actions --collect-all google.genai --hidden-import httpx task_worker.py
 if ($LASTEXITCODE -ne 0) { throw "Task worker build failed ($LASTEXITCODE)" }
 
 Copy-Item "$D\main\JARVIS\*" $Out -Recurse -Force
