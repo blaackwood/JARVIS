@@ -74,8 +74,13 @@ _MISSION_WORKER_RULES = """
 [MISSION EXECUTION]
 - The user gave you an outcome, not just a question. Start by creating a concise,
   ordered plan with mission_plan(action='set'); keep it to 2-8 meaningful steps.
-- Mark each step in_progress before starting it, then done or blocked with a
-  concrete result. Read the plan after a checkpoint and continue from its state.
+- Mark each step in_progress before starting it. Never mark a step done from a tool's
+  success message alone: call mission_verify with a deterministic check or fresh tool_result receipt, then mark it
+  done only after that check passes. Use blocked only for a real obstacle.
+- After any failed tool call, read mission_recovery, diagnose the cause, inspect the
+  post-state before retrying, and change strategy. Identical failed calls are capped.
+- Before finishing, read mission_plan and ensure every step is verified done or explicitly
+  blocked. The task engine independently enforces this completion gate.
 - Use only the mission tools offered in this session. Desktop actions go through
   JARVIS authorization and confirmation; never bypass or work around either.
 - Do not purchase, check out, book, publish, send messages, send email, transfer
@@ -603,6 +608,7 @@ class TaskEngine:
         rounds = int(task["used"]["rounds"])
         seen: dict[str, str] = {}
         last_text = ""
+        mission_completion_nudges = 0
         while True:
             round_began = self._clock()
             if flags["halt"]:
@@ -668,6 +674,50 @@ class TaskEngine:
                 used_s += self._clock() - round_began
                 self._account(tid, used_s, rounds + (0 if final else 1))
                 result = (reply.get("text") or last_text or "").strip()
+                if getattr(tools, "mission_mode", False):
+                    check_fn = getattr(tools, "completion_check", None)
+                    if callable(check_fn):
+                        check = check_fn()
+                        if not check.get("ready") and not final and mission_completion_nudges < 3:
+                            mission_completion_nudges += 1
+                            incomplete = check.get("incomplete_steps") or []
+                            details = "; ".join(
+                                f"{item.get('id')}: {item.get('title')} ({item.get('status')})"
+                                for item in incomplete
+                            ) or str(check.get("reason") or "mission plan incomplete")
+                            turns.append({"role": "user", "text": (
+                                "[MISSION COMPLETION GATE] Your mission is not ready to finish. "
+                                f"Unfinished or unverified steps: {details}. "
+                                "Continue the work. Verify objective results with mission_verify; "
+                                "mark genuinely impossible steps blocked with the exact obstacle. "
+                                "Do not write the final report yet."
+                            )})
+                            rounds += 1
+                            self.store.save_turns(tid, turns)
+                            self._account(tid, used_s, rounds)
+                            continue
+                        status_lines = []
+                        if not check.get("ready"):
+                            incomplete = check.get("incomplete_steps") or []
+                            details = "; ".join(
+                                f"{item.get('id')}: {item.get('title')} ({item.get('status')})"
+                                for item in incomplete
+                            ) or str(check.get("reason") or "mission plan incomplete")
+                            status_lines.append(
+                                "PARTIAL: these steps were not completed and verified: " + details
+                            )
+                        blocked = check.get("blocked_steps") or []
+                        if blocked:
+                            details = "; ".join(
+                                f"{item.get('id')}: {item.get('title')}" for item in blocked
+                            )
+                            status_lines.append("BLOCKED: " + details)
+                        failures = check.get("unresolved_failures") or []
+                        if failures:
+                            ids = ", ".join(str(item.get("id")) for item in failures)
+                            status_lines.append("UNRESOLVED TOOL FAILURES: " + ids)
+                        if status_lines:
+                            result += "\n\nAUTOMATED MISSION STATUS\n" + "\n".join(status_lines)
                 self._complete(tid, result or "The task ended without a written result.")
                 return
 
