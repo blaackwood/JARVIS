@@ -26,7 +26,7 @@ class FakeRegistry:
         self.calls = []
 
     def has(self, name):
-        return name in {"open_app", "home_assistant", "send_message"}
+        return name in {"open_app", "home_assistant", "send_message", "calendar"}
 
     def get_tool_declarations(self):
         return [
@@ -36,6 +36,8 @@ class FakeRegistry:
              "parameters": {"type": "OBJECT", "properties": {}}},
             {"name": "send_message", "description": "Send a message.",
              "parameters": {"type": "OBJECT", "properties": {}}},
+            {"name": "calendar", "description": "Read calendar events.",
+             "parameters": {"type": "OBJECT", "properties": {"action": {"type": "STRING"}}}},
         ]
 
     def run(self, name, args, context):
@@ -396,7 +398,7 @@ def test_mission_tools_only_expose_allowlisted_actions(tmp_path):
     registry = FakeRegistry()
     tools = MissionTools(
         tmp_path, ["search_web", "fetch_page", "notes", "write_file",
-                   "open_app", "home_assistant", "send_message", "desktop_control",
+                   "open_app", "home_assistant", "send_message", "calendar", "desktop_control",
                    "computer_settings", "dev_agent"],
         registry=registry, task_id="mission-123",
     )
@@ -405,6 +407,7 @@ def test_mission_tools_only_expose_allowlisted_actions(tmp_path):
     assert names.count("open_app") == 1
     assert names.count("home_assistant") == 1
     assert names.count("send_message") == 1
+    assert names.count("calendar") == 1
     assert "desktop_control" not in names
     assert "computer_settings" not in names
     assert "dev_agent" not in names
@@ -699,12 +702,13 @@ def test_physical_home_controls_require_hud_confirmation():
     assert classify_action("home_assistant", {
         "action": "call", "domain": "light", "service": "turn_on",
     }) == "reversible_change"
+    assert classify_action("calendar", {"action": "events"}) == "read_only"
 
 
 
 class FakeWorkerRegistry(FakeRegistry):
     def has(self, name):
-        return name in {"screen_perception", "file_controller", "home_assistant", "open_app"}
+        return name in {"screen_perception", "file_controller", "home_assistant", "open_app", "calendar"}
 
     def get_tool_declarations(self):
         return [
@@ -713,6 +717,8 @@ class FakeWorkerRegistry(FakeRegistry):
             {"name": "file_controller", "description": "Manage files.",
              "parameters": {"type": "OBJECT", "properties": {"action": {"type": "STRING"}}}},
             {"name": "home_assistant", "description": "Read or control home devices.",
+             "parameters": {"type": "OBJECT", "properties": {"action": {"type": "STRING"}}}},
+            {"name": "calendar", "description": "Read the calendar.",
              "parameters": {"type": "OBJECT", "properties": {"action": {"type": "STRING"}}}},
             {"name": "open_app", "description": "Open an application.",
              "parameters": {"type": "OBJECT", "properties": {}}},
@@ -723,12 +729,13 @@ def test_hibernated_mission_worker_is_strictly_read_only(tmp_path):
     registry = FakeWorkerRegistry()
     tools = MissionTools(
         tmp_path,
-        ["screen_perception", "file_controller", "home_assistant", "open_app", "send_message"],
+        ["screen_perception", "file_controller", "home_assistant", "calendar", "open_app", "send_message"],
         registry=registry, worker_mode=True,
     )
     declarations = {d["name"]: d for d in tools.declarations()}
     assert "open_app" not in declarations
     assert "send_message" not in declarations
+    assert declarations["calendar"]["parameters"]["properties"]["action"]["enum"] == ["events", "status"]
     assert declarations["screen_perception"]["parameters"]["properties"]["action"]["enum"] == ["inspect"]
     assert declarations["file_controller"]["parameters"]["properties"]["action"]["enum"] == [
         "disk_usage", "find", "info", "largest", "list", "read"
@@ -740,6 +747,7 @@ def test_hibernated_mission_worker_is_strictly_read_only(tmp_path):
     assert tools.execute("screen_perception", {"action": "inspect"}).startswith("<<<UNTRUSTED")
     assert tools.execute("file_controller", {"action": "list"}).startswith("<<<UNTRUSTED")
     assert tools.execute("home_assistant", {"action": "status"}).startswith("<<<UNTRUSTED")
+    assert tools.execute("calendar", {"action": "status"}).startswith("<<<UNTRUSTED")
 
     assert tools.execute("screen_perception", {"action": "click", "target": "Send"}).startswith("status=failed ")
     assert tools.execute("file_controller", {"action": "delete", "name": "important.txt"}).startswith("status=failed ")
@@ -747,7 +755,7 @@ def test_hibernated_mission_worker_is_strictly_read_only(tmp_path):
                                             "service": "turn_off", "entity_id": "light.office"}).startswith("status=failed ")
     assert tools.execute("open_app", {"app_name": "Browser"}).startswith("status=failed ")
     assert [name for name, _, _ in registry.calls] == [
-        "screen_perception", "file_controller", "home_assistant"
+        "screen_perception", "file_controller", "home_assistant", "calendar"
     ]
 
 def test_authorization_classifies_missions_conservatively():

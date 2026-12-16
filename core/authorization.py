@@ -307,7 +307,7 @@ def classify_action(tool_name: str, parameters: dict | None = None) -> str:
     if name in {"send_email", "send_message", "publish_post", "purchase",
                 "book_reservation", "game_updater"}:
         return "external_commitment"
-    if name in {"web_search", "weather_report", "flight_finder",
+    if name in {"web_search", "weather_report", "flight_finder", "calendar",
                 "youtube_video", "system_status", "background_monitor", "screen_process",
                 "jarvis_health", "use_skill"}:
         return "read_only"
