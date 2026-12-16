@@ -138,7 +138,7 @@ configurações do aplicativo.
   do Home Assistant. Um alerta pode iniciar uma missão definida pelo usuário.
 - **Casa inteligente:** integração opcional com Home Assistant para consultar
   estados e controlar um conjunto limitado de luzes, clima, mídia e ventiladores.
-  Comandos para interruptores exigem confirmação explícita no HUD do JARVIS.- **Aulas visuais:** cenas holográficas 3D, diagramas, aulas guiadas e três
+  Comandos para interruptores, climatização e ventiladores exigem confirmação explícita no HUD do JARVIS.- **Aulas visuais:** cenas holográficas 3D, diagramas, aulas guiadas e três
   ferramentas distintas para xadrez: assistente, treinador e professor.
 - **Extensões:** Skills de terceiros com suas próprias licenças, provedores,
   GitHub, Cloudflare, painel remoto e agente desktop.

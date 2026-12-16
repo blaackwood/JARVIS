@@ -139,7 +139,7 @@ with Windows. Those options remain under the user's control in app settings.
   Watches can start a user-defined mission when a condition is met.
 - **Smart home:** optional Home Assistant integration for state inspection and
   a narrow set of reversible light, climate, media-player and fan services.
-  Home Assistant switch commands require explicit approval in the JARVIS HUD.- **Teach visually:** holographic 3D scenes, annotated diagrams, guided visual
+  Home Assistant switch, climate and fan commands require explicit approval in the JARVIS HUD.- **Teach visually:** holographic 3D scenes, annotated diagrams, guided visual
   lessons, and dedicated chess assistant, coach, and teacher tools.
 - **Extend the assistant:** 39 third-party Skills are redistributed with their
   original licences; optional provider, GitHub, Cloudflare, dashboard, and

@@ -182,7 +182,7 @@ Controls YouTube. Use for: playing videos, summarizing a video's content, gettin
 Optional Home Assistant REST integration. action=status checks configuration;
 list/get read entity states; call supports only reversible allow-listed services:
 light.turn_on/off/toggle, switch.turn_on/off/toggle, climate.set_temperature,
-selected media_player controls, and fan controls. Requires
+selected media_player controls, and fan controls. Switch, climate and fan commands require JARVIS HUD confirmation. Requires
 JARVIS_HOME_ASSISTANT_URL and JARVIS_HOME_ASSISTANT_TOKEN in the process
 environment. Locks, alarms, covers, garage doors and arbitrary services are
 not exposed.

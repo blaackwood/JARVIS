@@ -42,9 +42,12 @@ unless a specific feature genuinely requires it.
 - The adapter does not write the token to config/api_keys.json, memory,
   mission plans or logs. Configure it in the operating system's environment
   settings and never commit it.
-- Only reversible services for lights, switches, climate, media players and
-  fans are allow-listed. Locks, alarms, covers, garage doors and arbitrary
-  service calls are intentionally unavailable.
+- Only allow-listed light, switch, climate, media-player and fan services are
+  exposed. Switch, climate and fan commands require a per-action JARVIS HUD
+  confirmation. Locks, alarms, covers, garage doors and arbitrary services are
+  intentionally unavailable.
+- Background code execution through code_helper is a separate authorization
+  class and requires a JARVIS HUD confirmation.
 - Environmental watches are opt-in. They poll only the selected metric,
   process or Home Assistant entity. Screen and camera content are not
   continuously captured by the Intelligence Core.

@@ -72,7 +72,7 @@ never written to project config or mission plans.
 The current service allow-list is intentionally narrow:
 
 - Lights: turn on, turn off and toggle.
-- Switches: turn on, turn off and toggle only after a JARVIS HUD confirmation.
+- Switches, climate and fan service calls require a JARVIS HUD confirmation.
 - Climate: set a temperature (5–35 degrees) and supported HVAC mode.
 - Media players: play, pause, next/previous track and volume (0–1).
 - Fans: turn on/off/toggle and set percentage.

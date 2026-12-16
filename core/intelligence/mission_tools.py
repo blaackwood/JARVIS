@@ -18,8 +18,7 @@ from core.tasks.tools import KNOWN as BASE_TOOL_NAMES, TaskTools
 
 
 MISSION_ACTIONS = {
-    "open_app", "screen_perception", "computer_settings",
-    "file_controller", "code_helper", "dev_agent",
+    "open_app", "screen_perception", "file_controller", "code_helper",
     "home_assistant", "weather_report", "flight_finder", "web_search",
     "youtube_video", "video_player", "show_visual",
     "present_visual_lesson", "highlight_screen_target", "inspect_visual",
@@ -77,6 +76,7 @@ class MissionTools(TaskTools):
                        if name in _BASE_TOOLS and name != "file_processor"]
         super().__init__(workdir, base_wanted, log=log)
         self._base_names = set(self.names)
+        self._base_declarations = super().declarations()
         self.registry = registry
         self.player = player
         self.task_id = str(task_id or "")
@@ -93,7 +93,11 @@ class MissionTools(TaskTools):
         return super().has_web or "web_search" in self.action_names
 
     def declarations(self) -> list[dict]:
-        declarations = super().declarations()
+        # TaskTools.declarations reads self.names dynamically. Cache its output
+        # before mission-only actions are merged into self.names, otherwise the
+        # subclass would import those actions once via TaskTools and append them
+        # a second time from ActionRegistry.
+        declarations = [dict(item) for item in self._base_declarations]
         if self.registry is not None:
             for decl in self.registry.get_tool_declarations():
                 if isinstance(decl, dict) and decl.get("name") in self.action_names:

@@ -38,7 +38,8 @@ TOOL = {
         "Connect to the user's configured Home Assistant instance. action=status checks setup; "
         "list shows entities, optionally filtered by domain; get reads one entity state; "
         "call controls only allow-listed reversible services on lights, switches, climate, "
-        "media players and fans. Locks, alarms, covers, garage doors and arbitrary services "
+        "media players and fans. Switch, climate and fan service calls require a per-action "
+        "JARVIS HUD confirmation. Locks, alarms, covers, garage doors and arbitrary services "
         "are not exposed. Requires JARVIS_HOME_ASSISTANT_URL and JARVIS_HOME_ASSISTANT_TOKEN."
     ),
     "parameters": {

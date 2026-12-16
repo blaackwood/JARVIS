@@ -65,8 +65,7 @@ MISSION_COMMANDER = AgentProfile(
     description="Plans and executes multi-step objectives using the user's approved JARVIS tools.",
     tools=[
         "search_web", "fetch_page", "notes", "write_file", "recall_memory",
-        "open_app", "screen_perception", "computer_settings",
-        "file_controller", "code_helper", "dev_agent",
+        "open_app", "screen_perception", "file_controller", "code_helper",
         "home_assistant", "weather_report", "flight_finder", "web_search",
         "youtube_video", "video_player", "show_visual",
         "present_visual_lesson", "highlight_screen_target", "inspect_visual",

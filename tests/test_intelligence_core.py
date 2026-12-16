@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from core.authorization import classify_action
+from core.authorization import DEFAULT_POLICY, classify_action
 from core.intelligence.home_assistant import (
     HomeAssistantClient,
     HomeAssistantError,
@@ -106,15 +106,15 @@ def test_watch_engine_persists_events_and_respects_cooldown(tmp_path):
     assert len(started) == 1
 
     now[0] += 20
-    assert engine.poll_once() == []  # same condition, cooldown not elapsed
+    assert engine.poll_once() == []
 
     values["cpu"] = 22
     now[0] += 20
-    assert engine.poll_once() == []  # condition clears and re-arms the watch
+    assert engine.poll_once() == []
 
     values["cpu"] = 91
     now[0] += 20
-    assert len(engine.poll_once()) == 1  # next rising edge fires immediately
+    assert len(engine.poll_once()) == 1
 
     saved = json.loads((tmp_path / "watches.json").read_text(encoding="utf-8"))
     events = json.loads((tmp_path / "events.json").read_text(encoding="utf-8"))
@@ -138,14 +138,18 @@ def test_mission_tools_only_expose_allowlisted_actions(tmp_path):
     registry = FakeRegistry()
     tools = MissionTools(
         tmp_path, ["search_web", "fetch_page", "notes", "write_file",
-                   "open_app", "home_assistant", "send_message", "desktop_control"],
+                   "open_app", "home_assistant", "send_message", "desktop_control",
+                   "computer_settings", "dev_agent"],
         registry=registry, task_id="mission-123",
     )
     names = [decl["name"] for decl in tools.declarations()]
+    assert len(names) == len(set(names))
     assert names.count("open_app") == 1
     assert names.count("home_assistant") == 1
     assert "send_message" not in names
     assert "desktop_control" not in names
+    assert "computer_settings" not in names
+    assert "dev_agent" not in names
     result = tools.execute("open_app", {"app_name": "Notepad"})
     assert "UNTRUSTED" in result
     assert registry.calls[0][0] == "open_app"
@@ -178,7 +182,11 @@ def test_mission_plan_is_checkpointed_and_updates_steps(tmp_path):
 def test_mission_commander_is_available_without_external_profile_file(tmp_path):
     profiles = agents.load([tmp_path])
     assert "mission_commander" in profiles
-    assert profiles["mission_commander"].minutes == 30
+    profile = profiles["mission_commander"]
+    assert profile.minutes == 30
+    assert "computer_settings" not in profile.tools
+    assert "desktop_control" not in profile.tools
+    assert "dev_agent" not in profile.tools
 
 
 def test_mission_screen_interactions_block_external_commitment_buttons(tmp_path):
@@ -192,7 +200,7 @@ def test_mission_screen_interactions_block_external_commitment_buttons(tmp_path)
         assert result.startswith("status=failed ")
     assert registry.calls == []
 
-    for shortcut in ("enter", "return", "ctrl+enter", "cmd+enter"):
+    for shortcut in ("enter", "return", "ctrl+enter", "cmd+enter", "alt+s"):
         result = tools.execute("screen_perception", {
             "action": "press", "key": shortcut,
         })
@@ -200,15 +208,32 @@ def test_mission_screen_interactions_block_external_commitment_buttons(tmp_path)
     assert registry.calls == []
 
 
-def test_authorization_classifies_missions_and_home_devices_conservatively():
+def test_code_execution_requires_hud_confirmation():
+    assert DEFAULT_POLICY["classes"]["code_execution"] == "confirm"
+    assert classify_action("code_helper", {"action": "run"}) == "code_execution"
+    assert classify_action("code_helper", {"action": "build"}) == "code_execution"
+    assert classify_action("code_helper", {"action": "auto"}) == "code_execution"
+    assert classify_action("code_helper", {"action": "explain"}) == "read_only"
+
+
+def test_physical_home_controls_require_hud_confirmation():
+    assert DEFAULT_POLICY["classes"]["physical_device_control"] == "confirm"
+    for domain, service in (
+        ("switch", "turn_on"),
+        ("climate", "set_temperature"),
+        ("fan", "turn_on"),
+    ):
+        assert classify_action("home_assistant", {
+            "action": "call", "domain": domain, "service": service,
+        }) == "physical_device_control"
+    assert classify_action("home_assistant", {
+        "action": "call", "domain": "light", "service": "turn_on",
+    }) == "reversible_change"
+
+
+def test_authorization_classifies_missions_conservatively():
     assert classify_action("jarvis_intelligence", {"action": "watch_add"}) == "persistent_automation"
     assert classify_action("jarvis_intelligence", {"action": "observe"}) == "read_only"
-    assert classify_action("home_assistant", {
-        "action": "call", "domain": "light", "service": "turn_on"
-    }) == "reversible_change"
-    assert classify_action("home_assistant", {
-        "action": "call", "domain": "switch", "service": "turn_on"
-    }) == "physical_device_control"
     assert classify_action("home_assistant", {
         "action": "call", "domain": "lock", "service": "unlock"
     }) == "unknown_high_impact"

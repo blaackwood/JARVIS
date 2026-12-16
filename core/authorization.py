@@ -26,6 +26,7 @@ DEFAULT_POLICY = {
     "classes": {
         "read_only": "allow",
         "reversible_change": "allow",
+        "code_execution": "confirm",
         "physical_device_control": "confirm",
         "persistent_automation": "allow",
         "destructive_change": "confirm",
@@ -39,6 +40,7 @@ DEFAULT_POLICY = {
 CLASS_LABELS = {
     "read_only": "Consulta e leitura",
     "reversible_change": "Alteração reversível",
+    "code_execution": "Execução de código",
     "physical_device_control": "Controle de dispositivo físico",
     "persistent_automation": "Automação recorrente ou persistente",
     "destructive_change": "Ação destrutiva ou irreversível",
@@ -217,6 +219,15 @@ def classify_action(tool_name: str, parameters: dict | None = None) -> str:
                       "mission_finish", "mission_cancel", "mission_steer"}:
             return "reversible_change"
         return "unknown_high_impact"
+    if name == "code_helper":
+        code_action = action or "auto"
+        if code_action in {"explain", "review"}:
+            return "read_only"
+        if code_action in {"write", "edit"}:
+            return "reversible_change"
+        if code_action in {"run", "build", "auto"}:
+            return "code_execution"
+        return "unknown_high_impact"
     if name == "home_assistant":
         if action in {"status", "list", "get"}:
             return "read_only"
@@ -233,7 +244,7 @@ def classify_action(tool_name: str, parameters: dict | None = None) -> str:
             }
             if service not in allowed.get(domain, set()):
                 return "unknown_high_impact"
-            return "physical_device_control" if domain == "switch" else "reversible_change"
+            return "physical_device_control" if domain in {"switch", "climate", "fan"} else "reversible_change"
         return "unknown_high_impact"
     if name == "computer_settings" and action in {
         "shutdown", "restart", "sleep", "hibernate", "log_out", "logout",
