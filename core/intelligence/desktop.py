@@ -31,6 +31,8 @@ class IntelligenceRuntime:
 
     def _on_event(self, event: dict):
         message = str(event.get("message") or "An environmental watch was triggered.")
+        from core import outcome
+        safe_message = outcome.untrusted("watch-event", message)
         try:
             if self.player is not None:
                 log = getattr(self.player, "write_log", None)
@@ -40,16 +42,20 @@ class IntelligenceRuntime:
             pass
         self.notify(
             "[JARVIS INTELLIGENCE EVENT — triggered by a watch the user configured]\n"
-            + message + "\n"
+            + safe_message + "\n"
             "Inform the user briefly and accurately. Do not claim an action was taken. "
             "Do not call tools unless the user asks."
         )
 
     def _start_mission(self, task: str, event: dict):
+        from core import outcome
+        safe_event_message = outcome.untrusted(
+            "watch-event", str(event.get("message") or "")
+        )
         objective = (
             "The user explicitly configured this watch to start the following mission when its "
             "condition is met:\n" + str(task).strip() + "\n\n"
-            "The watch event was: " + str(event.get("message") or "") +
+            "The watch event was: " + safe_event_message +
             "\nCarry out only that mission, using the normal mission safety and approval rules."
         )
         return self.tasks.start(

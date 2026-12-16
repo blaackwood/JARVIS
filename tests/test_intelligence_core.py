@@ -682,3 +682,141 @@ def test_authorization_classifies_missions_conservatively():
     assert classify_action("home_assistant", {
         "action": "call", "domain": "lock", "service": "unlock"
     }) == "unknown_high_impact"
+
+
+def test_watch_sustained_condition_ignores_short_spikes(tmp_path):
+    now = [1_000.0]
+    values = {"cpu": 95.0}
+    notified = []
+    engine = WatchEngine(
+        tmp_path / "watches.json", notify=notified.append,
+        probe=lambda watch: values[watch["target"]],
+        clock=lambda: now[0], autostart=False,
+    )
+    engine.add(
+        source="system", target="cpu", condition="above", value=85,
+        interval_seconds=10, cooldown_seconds=60, for_seconds=20,
+    )
+
+    assert engine.poll_once() == []
+    now[0] += 10
+    values["cpu"] = 30.0
+    assert engine.poll_once() == []  # A short spike must reset the dwell timer.
+
+    now[0] += 10
+    values["cpu"] = 95.0
+    assert engine.poll_once() == []
+    now[0] += 10
+    assert engine.poll_once() == []
+    now[0] += 10
+    events = engine.poll_once()
+    assert len(events) == 1
+    assert events[0]["match_duration_seconds"] == 20
+    assert len(notified) == 1
+    engine.shutdown()
+
+
+def test_watch_notification_outbox_retries_and_tracks_mission_failure(tmp_path):
+    now = [2_000.0]
+    attempts = []
+    mission_attempts = []
+
+    def notify(event):
+        attempts.append(event["id"])
+        if len(attempts) < 3:
+            raise RuntimeError("temporary notification outage")
+
+    def start_mission(_task, _event):
+        mission_attempts.append("attempted")
+        raise RuntimeError("mission service unavailable")
+
+    engine = WatchEngine(
+        tmp_path / "watches.json", notify=notify,
+        mission_start=start_mission, probe=lambda _watch: 98.0,
+        clock=lambda: now[0], autostart=False,
+    )
+    engine.add(
+        source="system", target="cpu", condition="above", value=90,
+        interval_seconds=10, cooldown_seconds=60,
+        mission="Investigate high CPU usage.",
+    )
+
+    first = engine.poll_once()
+    assert len(first) == 1
+    assert len(attempts) == 1
+    saved = engine.recent_events(1)[0]
+    assert saved["notification_status"] == "pending"
+    assert saved["notification_attempts"] == 1
+    assert saved["mission_status"] == "failed"
+    assert len(mission_attempts) == 1
+
+    now[0] += 15
+    engine.poll_once()
+    assert len(attempts) == 2
+    assert len(mission_attempts) == 1  # Failed mission starts are never duplicated.
+
+    now[0] += 29
+    engine.poll_once()
+    assert len(attempts) == 2  # Backoff is respected.
+    now[0] += 1
+    engine.poll_once()
+    assert len(attempts) == 3
+    saved = engine.recent_events(1)[0]
+    assert saved["notification_status"] == "sent"
+    assert saved["notification_attempts"] == 3
+    assert engine.status()["pending_notifications"] == 0
+
+    reloaded = WatchEngine(
+        tmp_path / "watches.json", probe=lambda _watch: 98.0,
+        clock=lambda: now[0], autostart=False,
+    )
+    assert reloaded.recent_events(1)[0]["notification_status"] == "sent"
+    reloaded.shutdown()
+    engine.shutdown()
+
+
+def test_watch_status_reports_probe_errors_and_recovers(tmp_path):
+    now = [3_000.0]
+    fail = [True]
+    engine = WatchEngine(
+        tmp_path / "watches.json",
+        probe=lambda _watch: (_ for _ in ()).throw(RuntimeError("probe unavailable"))
+        if fail[0] else 10.0,
+        clock=lambda: now[0], autostart=False,
+    )
+    engine.add(
+        source="system", target="cpu", condition="above", value=80,
+        interval_seconds=10,
+    )
+
+    engine.poll_once()
+    watch = engine.list_watches()[0]
+    assert watch["health"] == "error"
+    assert watch["consecutive_errors"] == 1
+
+    now[0] += 10
+    fail[0] = False
+    engine.poll_once()
+    watch = engine.list_watches()[0]
+    assert watch["health"] == "watching"
+    assert watch["consecutive_errors"] == 0
+    assert engine.status()["enabled_watches"] == 1
+    engine.shutdown()
+
+
+def test_watch_for_seconds_is_bounded(tmp_path):
+    engine = WatchEngine(tmp_path / "watches.json", autostart=False)
+    with pytest.raises(WatchError):
+        engine.add("system", "cpu", "above", 80, for_seconds=-1)
+    with pytest.raises(WatchError):
+        engine.add("system", "cpu", "above", 80, for_seconds=3601)
+    engine.shutdown()
+
+
+def test_watch_scheduler_can_restart_after_shutdown(tmp_path):
+    engine = WatchEngine(tmp_path / "watches.json", tick=2, autostart=False)
+    assert engine.start() is True
+    assert engine.start() is False
+    assert engine.shutdown() is True
+    assert engine.start() is True
+    assert engine.shutdown() is True

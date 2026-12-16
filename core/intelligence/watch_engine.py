@@ -23,15 +23,27 @@ def _read_json(path: Path, default):
 
 def _write_json(path: Path, value) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_suffix(path.suffix + ".tmp")
-    temp.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(temp, path)
+    temp = path.with_name(f"{path.name}.{threading.get_ident()}.tmp")
+    try:
+        with temp.open("w", encoding="utf-8", newline="\n") as handle:
+            json.dump(value, handle, ensure_ascii=False, indent=2)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, path)
+    finally:
+        try:
+            temp.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 class WatchEngine:
     """Poll only user-created watches; screen and camera are not watch sources."""
 
     SOURCES = {"system", "process", "home_assistant"}
+    MAX_EVENTS = 200
+    MAX_NOTIFICATION_ATTEMPTS = 5
+    INITIAL_RETRY_SECONDS = 15
 
     def __init__(self, path, notify=None, mission_start=None, probe=None,
                  clock=time.time, tick: float = 10.0, autostart: bool = True):
@@ -45,33 +57,134 @@ class WatchEngine:
         self._lock = threading.RLock()
         self._stop = threading.Event()
         self._thread = None
-        self._watches = _read_json(self.path, [])
-        self._events = _read_json(self.events_path, [])
+        self._watches = [row for row in _read_json(self.path, []) if isinstance(row, dict)]
+        self._events = [row for row in _read_json(self.events_path, []) if isinstance(row, dict)]
+        migrated = False
+        for watch in self._watches:
+            if "for_seconds" not in watch:
+                watch["for_seconds"] = 0
+                migrated = True
+            if "last_match_triggered" not in watch:
+                watch["last_match_triggered"] = bool(watch.get("last_match"))
+                migrated = True
+            if "last_match_since" not in watch:
+                watch["last_match_since"] = (
+                    watch.get("last_trigger") if watch.get("last_match") else None
+                )
+                migrated = True
+        self._last_poll_at = 0.0
+        self._loop_errors = 0
+        self._last_loop_error = ""
+
+        # A notification interrupted mid-callback is retried after restart.
+        # This is intentionally at-least-once: a crash after delivery but before
+        # the success checkpoint can result in one duplicate notification.
+        recovered = False
+        for event in self._events:
+            if event.get("notification_status") == "sending":
+                event["notification_status"] = (
+                    "failed" if int(event.get("notification_attempts") or 0)
+                    >= self.MAX_NOTIFICATION_ATTEMPTS else "pending"
+                )
+                event["notification_next_attempt"] = 0.0
+                event["notification_error"] = "Previous notification was interrupted; retrying."
+                recovered = True
+            if event.get("mission_status") == "attempting":
+                # Starting a mission is not retried automatically because the
+                # task may have been created just before the process crashed.
+                event["mission_status"] = "unknown"
+                event["mission_error"] = "Interrupted during dispatch; not retried to avoid duplicate missions."
+                recovered = True
+        if recovered:
+            _write_json(self.events_path, self._events[-self.MAX_EVENTS:])
+        if migrated:
+            _write_json(self.path, self._watches)
+
         if autostart:
             self.start()
 
-    def start(self):
-        if self._thread is None:
-            self._thread = threading.Thread(target=self._loop, daemon=True, name="jarvis-intelligence-watches")
+    def start(self) -> bool:
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return False
+            self._stop.clear()
+            self._thread = threading.Thread(
+                target=self._loop, daemon=True, name="jarvis-intelligence-watches"
+            )
             self._thread.start()
+            return True
 
-    def shutdown(self, wait: float = 2.0):
+    def shutdown(self, wait: float = 2.0) -> bool:
         self._stop.set()
-        thread = self._thread
-        if thread is not None:
-            thread.join(max(0.0, float(wait)))
+        with self._lock:
+            thread = self._thread
+        if thread is None:
+            return True
+        thread.join(max(0.0, float(wait)))
+        stopped = not thread.is_alive()
+        if stopped:
+            with self._lock:
+                if self._thread is thread:
+                    self._thread = None
+        return stopped
 
     def list_watches(self) -> list[dict]:
+        now = self._clock()
         with self._lock:
-            return [dict(w) for w in self._watches if w.get("enabled", True)]
+            rows = []
+            for watch in self._watches:
+                if not watch.get("enabled", True):
+                    continue
+                row = dict(watch)
+                if row.get("last_error"):
+                    row["health"] = "error"
+                elif row.get("last_match"):
+                    row["health"] = "matching"
+                else:
+                    row["health"] = "watching"
+                since = row.get("last_match_since")
+                row["match_duration_seconds"] = (
+                    max(0, int(now - float(since))) if since is not None else 0
+                )
+                rows.append(row)
+            return rows
 
     def recent_events(self, limit: int = 20) -> list[dict]:
         with self._lock:
-            return [dict(e) for e in self._events[-max(1, min(100, int(limit))):]]
+            count = max(1, min(100, int(limit)))
+            return [dict(event) for event in self._events[-count:]]
+
+    def status(self) -> dict:
+        with self._lock:
+            pending = sum(
+                event.get("notification_status") in {"pending", "sending"}
+                for event in self._events
+            )
+            failed = sum(
+                event.get("notification_status") == "failed"
+                for event in self._events
+            )
+            enabled = sum(watch.get("enabled", True) for watch in self._watches)
+            return {
+                "running": bool(self._thread and self._thread.is_alive()),
+                "enabled_watches": enabled,
+                "stored_events": len(self._events),
+                "pending_notifications": pending,
+                "failed_notifications": failed,
+                "last_poll_at": self._last_poll_at or None,
+                "scheduler_errors": self._loop_errors,
+                "last_scheduler_error": self._last_loop_error or None,
+                "notification_retry_policy": {
+                    "max_attempts": self.MAX_NOTIFICATION_ATTEMPTS,
+                    "initial_delay_seconds": self.INITIAL_RETRY_SECONDS,
+                    "backoff": "exponential",
+                },
+            }
 
     def add(self, source: str, target: str, condition: str, value=None,
             name: str = "", interval_seconds: int = 30,
-            cooldown_seconds: int = 300, mission: str = "") -> dict:
+            cooldown_seconds: int = 300, mission: str = "",
+            for_seconds: int = 0) -> dict:
         source = str(source or "").strip().lower()
         target = str(target or "").strip()
         condition = str(condition or "").strip().lower()
@@ -101,8 +214,11 @@ class WatchEngine:
         try:
             interval_seconds = max(10, min(3600, int(interval_seconds)))
             cooldown_seconds = max(60, min(86400, int(cooldown_seconds)))
+            for_seconds = int(for_seconds)
         except (TypeError, ValueError):
-            raise WatchError("interval and cooldown must be whole seconds") from None
+            raise WatchError("interval, cooldown and for_seconds must be whole seconds") from None
+        if not 0 <= for_seconds <= 3600:
+            raise WatchError("for_seconds must be between 0 and 3600")
         mission = str(mission or "").strip()
         if len(mission) > 4000:
             raise WatchError("automatic mission text is too long")
@@ -112,10 +228,12 @@ class WatchEngine:
             "name": " ".join(str(name or f"{source}: {target}").split())[:80],
             "source": source, "target": target, "condition": condition,
             "value": value, "interval_seconds": interval_seconds,
-            "cooldown_seconds": cooldown_seconds, "mission": mission,
-            "enabled": True, "created": now, "last_eval": 0.0,
-            "last_trigger": 0.0, "last_match": False, "last_value": None,
-            "last_error": "",
+            "cooldown_seconds": cooldown_seconds, "for_seconds": for_seconds,
+            "mission": mission, "enabled": True, "created": now,
+            "last_eval": 0.0, "last_success": 0.0, "last_trigger": 0.0,
+            "last_match": False, "last_match_since": None,
+            "last_match_triggered": False, "last_value": None,
+            "consecutive_errors": 0, "last_error_at": 0.0, "last_error": "",
         }
         with self._lock:
             self._watches.append(watch)
@@ -125,25 +243,44 @@ class WatchEngine:
     def remove(self, watch_id: str) -> bool:
         with self._lock:
             before = len(self._watches)
-            self._watches = [w for w in self._watches if w.get("id") != str(watch_id)]
+            self._watches = [watch for watch in self._watches if watch.get("id") != str(watch_id)]
             changed = len(self._watches) != before
             if changed:
                 self._save_locked()
             return changed
 
+    def _trim_events_locked(self):
+        if len(self._events) <= self.MAX_EVENTS:
+            return
+        pending = [
+            event for event in self._events
+            if event.get("notification_status") in {"pending", "sending"}
+        ]
+        completed = [
+            event for event in self._events
+            if event.get("notification_status") not in {"pending", "sending"}
+        ]
+        room = max(0, self.MAX_EVENTS - len(pending))
+        self._events = completed[-room:] + pending if room else pending
+
     def _save_locked(self):
+        self._trim_events_locked()
+        # Save events first: a crash can cause a repeated trigger, but not a
+        # lost event whose watch checkpoint was already advanced.
+        _write_json(self.events_path, self._events)
         _write_json(self.path, self._watches)
-        _write_json(self.events_path, self._events[-200:])
 
     def poll_once(self) -> list[dict]:
         now = self._clock()
         fired = []
         due = []
         with self._lock:
+            self._last_poll_at = now
             for watch in self._watches:
                 if not watch.get("enabled", True):
                     continue
-                if now - float(watch.get("last_eval") or 0) < int(watch.get("interval_seconds") or 30):
+                interval = int(watch.get("interval_seconds") or 30)
+                if now - float(watch.get("last_eval") or 0) < interval:
                     continue
                 watch["last_eval"] = now
                 due.append(dict(watch))
@@ -152,45 +289,140 @@ class WatchEngine:
                 current = self._probe(copy)
                 matched = self._matches(copy, current)
                 with self._lock:
-                    live = next((w for w in self._watches if w.get("id") == copy["id"]), None)
+                    live = next(
+                        (watch for watch in self._watches if watch.get("id") == copy["id"]),
+                        None,
+                    )
                     if live is None:
                         continue
-                    was_match = bool(live.get("last_match"))
-                    last_trigger = float(live.get("last_trigger") or 0)
-                    cooldown = int(live.get("cooldown_seconds") or 300)
                     live["last_value"] = current
+                    live["last_success"] = now
                     live["last_error"] = ""
-                    live["last_match"] = bool(matched)
-                    if matched and (not was_match or now - last_trigger >= cooldown):
-                        event = {
-                            "id": secrets.token_hex(6), "watch_id": live["id"],
-                            "name": live["name"], "source": live["source"],
-                            "target": live["target"], "value": current,
-                            "condition": live["condition"], "expected": live.get("value"),
-                            "created": now,
-                            "message": self._message(live, current),
-                        }
-                        live["last_trigger"] = now
-                        self._events.append(event)
-                        fired.append((event, live.get("mission") or ""))
+                    live["consecutive_errors"] = 0
+                    if matched:
+                        if not live.get("last_match"):
+                            live["last_match_since"] = now
+                            live["last_match_triggered"] = False
+                        live["last_match"] = True
+                        since_value = live.get("last_match_since")
+                        since = float(since_value if since_value is not None else now)
+                        sustained = now - since >= int(live.get("for_seconds") or 0)
+                        last_trigger = float(live.get("last_trigger") or 0)
+                        cooldown = int(live.get("cooldown_seconds") or 300)
+                        can_trigger = (
+                            sustained
+                            and (
+                                not live.get("last_match_triggered")
+                                or now - last_trigger >= cooldown
+                            )
+                        )
+                        if can_trigger:
+                            event = {
+                                "id": secrets.token_hex(6),
+                                "watch_id": live["id"], "name": live["name"],
+                                "source": live["source"], "target": live["target"],
+                                "value": current, "condition": live["condition"],
+                                "expected": live.get("value"), "created": now,
+                                "message": self._message(live, current),
+                                "match_duration_seconds": max(0, int(now - since)),
+                                "notification_status": "pending",
+                                "notification_attempts": 0,
+                                "notification_next_attempt": 0.0,
+                                "notification_error": "",
+                                "mission_status": "pending" if live.get("mission") else "not_requested",
+                                "mission_error": "",
+                            }
+                            live["last_trigger"] = now
+                            live["last_match_triggered"] = True
+                            self._events.append(event)
+                            fired.append((dict(event), live.get("mission") or ""))
+                    else:
+                        live["last_match"] = False
+                        live["last_match_since"] = None
+                        live["last_match_triggered"] = False
                     self._save_locked()
             except Exception as exc:
                 with self._lock:
-                    live = next((w for w in self._watches if w.get("id") == copy["id"]), None)
+                    live = next(
+                        (watch for watch in self._watches if watch.get("id") == copy["id"]),
+                        None,
+                    )
                     if live is not None:
                         live["last_error"] = f"{type(exc).__name__}: {str(exc)[:160]}"
+                        live["last_error_at"] = now
+                        live["consecutive_errors"] = int(live.get("consecutive_errors") or 0) + 1
                         self._save_locked()
+
         for event, mission in fired:
-            try:
-                self.notify(dict(event))
-            except Exception:
-                pass
             if mission:
-                try:
-                    self.mission_start(mission, dict(event))
-                except Exception:
-                    pass
+                self._dispatch_mission(event["id"], mission, event)
+        self._dispatch_pending_notifications(now)
         return [dict(event) for event, _ in fired]
+
+    def _dispatch_mission(self, event_id: str, mission: str, event: dict) -> None:
+        with self._lock:
+            live = next((row for row in self._events if row.get("id") == event_id), None)
+            if live is None or live.get("mission_status") != "pending":
+                return
+            live["mission_status"] = "attempting"
+            self._save_locked()
+        try:
+            self.mission_start(mission, dict(event))
+        except Exception as exc:
+            status = "failed"
+            error = f"{type(exc).__name__}: {str(exc)[:160]}"
+        else:
+            status = "started"
+            error = ""
+        with self._lock:
+            live = next((row for row in self._events if row.get("id") == event_id), None)
+            if live is not None:
+                live["mission_status"] = status
+                live["mission_error"] = error
+                self._save_locked()
+
+    def _dispatch_pending_notifications(self, now: float) -> None:
+        with self._lock:
+            due_ids = [
+                event.get("id") for event in self._events
+                if event.get("notification_status") == "pending"
+                and float(event.get("notification_next_attempt") or 0) <= now
+            ]
+        for event_id in due_ids:
+            with self._lock:
+                live = next((row for row in self._events if row.get("id") == event_id), None)
+                if live is None or live.get("notification_status") != "pending":
+                    continue
+                live["notification_status"] = "sending"
+                live["notification_attempts"] = int(live.get("notification_attempts") or 0) + 1
+                live["notification_last_attempt"] = now
+                event = dict(live)
+                self._save_locked()
+            try:
+                result = self.notify(event)
+                if result is False:
+                    raise RuntimeError("notification callback returned false")
+            except Exception as exc:
+                attempts = int(event.get("notification_attempts") or 1)
+                exhausted = attempts >= self.MAX_NOTIFICATION_ATTEMPTS
+                delay = min(3600, self.INITIAL_RETRY_SECONDS * (2 ** max(0, attempts - 1)))
+                with self._lock:
+                    live = next((row for row in self._events if row.get("id") == event_id), None)
+                    if live is not None:
+                        live["notification_status"] = "failed" if exhausted else "pending"
+                        live["notification_error"] = f"{type(exc).__name__}: {str(exc)[:160]}"
+                        live["notification_next_attempt"] = now + delay
+                        live["notification_failed_at"] = now if exhausted else None
+                        self._save_locked()
+            else:
+                with self._lock:
+                    live = next((row for row in self._events if row.get("id") == event_id), None)
+                    if live is not None:
+                        live["notification_status"] = "sent"
+                        live["notification_sent_at"] = now
+                        live["notification_error"] = ""
+                        live["notification_next_attempt"] = 0.0
+                        self._save_locked()
 
     @staticmethod
     def _matches(watch: dict, current) -> bool:
@@ -230,12 +462,9 @@ class WatchEngine:
         if source == "process":
             import psutil
             wanted = target.casefold()
-            for proc in psutil.process_iter(["name", "exe"]):
+            for proc in psutil.process_iter(["name"]):
                 try:
-                    values = proc.info
-                    names = {str(values.get("name") or "").casefold(),
-                             Path(str(values.get("exe") or "")).name.casefold()}
-                    if wanted in names:
+                    if str(proc.info.get("name") or "").casefold() == wanted:
                         return True
                 except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
                     continue
@@ -247,6 +476,11 @@ class WatchEngine:
         while not self._stop.is_set():
             try:
                 self.poll_once()
+                with self._lock:
+                    self._loop_errors = 0
+                    self._last_loop_error = ""
             except Exception as exc:
-                print(f"[Intelligence] watch poll failed: {type(exc).__name__}: {exc}")
+                with self._lock:
+                    self._loop_errors += 1
+                    self._last_loop_error = f"{type(exc).__name__}: {str(exc)[:160]}"
             self._stop.wait(self._tick)
