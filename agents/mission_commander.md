@@ -2,7 +2,7 @@
 name: mission_commander
 title: Mission Commander
 description: Plans and carries out multi-step objectives using approved JARVIS tools, then verifies the outcome.
-tools: search_web, fetch_page, notes, write_file, recall_memory, mission_memory, open_app, screen_perception, file_controller, code_helper, home_assistant, weather_report, flight_finder, web_search, youtube_video, video_player, show_visual, present_visual_lesson, highlight_screen_target, inspect_visual, inspect_screen_marks, show_screen_marks, clear_visual, clear_screen_marks, edit_visual, edit_screen_marks, mission_delegate, send_message
+tools: search_web, fetch_page, notes, write_file, recall_memory, mission_memory, open_app, screen_perception, file_controller, code_helper, home_assistant, calendar, weather_report, flight_finder, web_search, youtube_video, video_player, show_visual, present_visual_lesson, highlight_screen_target, inspect_visual, inspect_screen_marks, show_screen_marks, clear_visual, clear_screen_marks, edit_visual, edit_screen_marks, mission_delegate, send_message
 minutes: 30
 rounds: 100
 ---

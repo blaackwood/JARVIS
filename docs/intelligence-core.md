@@ -153,3 +153,16 @@ are marked as untrusted data before being passed to the assistant.
 ## Specialist delegation
 
 An active Mission Commander mission can use `mission_delegate` for a bounded analytical subtask. The selected specialist profile runs in its own subfolder beneath the mission workspace and receives only the TaskTools allowed by that profile. Delegates never receive the Mission Commander's ActionRegistry, desktop controls or Home Assistant controls. Web-capable and private-memory specialists respect the parent mission's mutually exclusive context mode. Specialist reports are untrusted analysis; the Mission Commander must independently verify important outcomes. Delegation is unavailable to a hibernated read-only worker.
+
+
+## External calendar (read-only)
+
+The Mission Commander can read events from one CalDAV calendar collection. Configure these environment variables in the JARVIS process, then restart the app:
+
+- `JARVIS_CALDAV_URL`: the final HTTPS URL of the calendar collection itself (not an account portal or discovery page).
+- `JARVIS_CALDAV_USERNAME`: the calendar account username.
+- `JARVIS_CALDAV_PASSWORD`: an app-specific password or provider-issued CalDAV credential.
+
+The values are read from the process environment and are never written to project configuration, task plans or logs. Remote HTTP is rejected; plain HTTP is accepted only for local/private hosts. Redirects are not followed so credentials cannot be forwarded to a different host. The adapter performs CalDAV REPORT queries only: it reads VEVENT records and never creates, changes or deletes calendar objects. Queries are limited to 366 days, 100 events and 5 MB of response data. Event descriptions are not returned. Providers that require OAuth-only flows or do not expose a CalDAV collection URL are not supported by this adapter.
+
+The existing JARVIS CalDAV bridge for Apple Reminders remains separate: it publishes JARVIS reminders as VTODO items and is not used as the external events calendar.
