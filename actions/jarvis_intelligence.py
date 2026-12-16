@@ -130,13 +130,19 @@ def jarvis_intelligence(parameters: dict, player=None) -> str:
                 value=args.get("value"), name=str(args.get("name") or ""),
                 interval_seconds=args.get("interval_seconds") or 30,
                 cooldown_seconds=args.get("cooldown_seconds") or 300,
+                for_seconds=args.get("for_seconds") or 0,
                 mission=str(args.get("mission") or ""),
             )
             return outcome.done("jarvis_intelligence", watch_created=watch)
 
         if action == "watch_list":
             watches = runtime.watches.list_watches()
-            return str(watches) if watches else "No proactive environmental watches configured."
+            if not watches:
+                return "No proactive environmental watches configured."
+            return outcome.untrusted("watch-list", str(watches))
+
+        if action == "watch_status":
+            return outcome.done("jarvis_intelligence", watch_engine=runtime.watches.status())
 
         if action == "watch_remove":
             watch_id = str(args.get("watch_id") or "").strip()
@@ -146,7 +152,8 @@ def jarvis_intelligence(parameters: dict, player=None) -> str:
             return outcome.done("jarvis_intelligence", removed=removed, watch_id=watch_id)
 
         if action == "events":
-            return str(runtime.watches.recent_events(max(1, min(50, int(args.get("limit") or 20)))))
+            events = runtime.watches.recent_events(max(1, min(50, int(args.get("limit") or 20))))
+            return outcome.untrusted("watch-events", str(events))
 
         return outcome.failed("jarvis_intelligence", "unknown intelligence action")
     except (ValueError, TypeError) as exc:
@@ -162,7 +169,9 @@ TOOL = {
         "inspect, pause, resume, steer, finish or cancel them; observe system, process and network metrics, "
         "screen accessibility or an explicitly requested one-shot visual description, and configured home devices; "
         "create/remove/list proactive watches for CPU, memory, disk, "
-        "processes and Home Assistant entities; review recent events. A watch can optionally start a mission "
+        "processes and Home Assistant entities; set a minimum sustained-condition duration, inspect watch health "
+        "and review recent events. Notification delivery is persisted and retried with bounded exponential backoff. "
+        "A watch can optionally start a mission "
         "only when the user supplies its mission text. Missions checkpoint plans and progress, and every desktop "
         "action goes through the existing authorization/confirmation policy. They cannot send messages, buy, "
         "book or publish."
@@ -173,7 +182,7 @@ TOOL = {
             "action": {"type": "STRING", "enum": [
                 "mission_start", "mission_list", "mission_status", "mission_pause",
                 "mission_resume", "mission_finish", "mission_cancel", "mission_steer",
-                "observe", "watch_add", "watch_list", "watch_remove", "events"
+                "observe", "watch_add", "watch_list", "watch_status", "watch_remove", "events"
             ]},
             "task": {"type": "STRING"},
             "title": {"type": "STRING"},
@@ -197,6 +206,7 @@ TOOL = {
             "name": {"type": "STRING"},
             "interval_seconds": {"type": "INTEGER"},
             "cooldown_seconds": {"type": "INTEGER"},
+            "for_seconds": {"type": "INTEGER", "description": "Optional minimum time the condition must remain true before the first alert; 0 to 3600 seconds."},
             "mission": {"type": "STRING", "description": "Optional mission to start automatically when this user-created watch fires"},
             "watch_id": {"type": "STRING"},
             "limit": {"type": "INTEGER"},

@@ -114,3 +114,27 @@ Assistant services are not controllable in this first version.
   provided yet.
 - The initial release needs hands-on end-to-end verification with a real
   Home Assistant instance and real devices before expanding the service list.
+
+## Proactive watch reliability
+
+Watches remain opt-in and are stored locally. The watch_status action exposes
+its running state, enabled-watch count, pending and failed notification counts,
+last poll time, and scheduler error information.
+
+When creating a watch, for_seconds can require a condition to remain true for
+up to one hour before its first alert. A false reading resets this stability
+timer. The existing interval and cooldown still control polling and repeat
+alerts.
+
+Events are written to a persistent outbox before delivery. Failed notifications
+are retried with exponential backoff (15 seconds initially, then 30, 60, 120,
+and 240 seconds), up to five attempts. Exhausted deliveries remain visible as
+failed events instead of disappearing. A process crash during notification
+delivery may cause one duplicate notification because delivery is at-least-once.
+Automatic mission starts are attempted once only; they are not retried after an
+ambiguous failure, avoiding accidental duplicate missions.
+
+Probe errors are visible in each watch's health, including the consecutive
+failure count, and clear after a successful sample. The watch scheduler can be
+stopped and restarted safely. External state values included in watch events
+are marked as untrusted data before being passed to the assistant.
