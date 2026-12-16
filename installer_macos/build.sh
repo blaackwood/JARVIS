@@ -87,7 +87,7 @@ echo "Building background task worker ($ARCH)"
 python3 -m PyInstaller --noconfirm --clean --onefile \
   --name JARVIS-Tasks --distpath "$TASK_DIST" --workpath "$WORK/task-worker" --specpath "$B" \
   --target-architecture "$ARCH" --collect-submodules core.tasks \
-  --collect-submodules core.routines --collect-all google.genai --hidden-import httpx \
+  --collect-submodules core.routines --collect-submodules actions --collect-all google.genai --hidden-import httpx \
   "$ROOT/task_worker.py"
 test -f "$TASK_DIST/JARVIS-Tasks" || { echo "JARVIS-Tasks was not produced." >&2; exit 1; }
 cp "$TASK_DIST/JARVIS-Tasks" "$APP/Contents/Resources/JARVIS-Tasks"
