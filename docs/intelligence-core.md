@@ -45,8 +45,11 @@ other family, including after a worker restart. Search results are marked as
 untrusted historical context; the commander must verify current state rather
 than treating old records as current facts. No memory is modified by this tool.
 Desktop calls go through ActionRegistry so authorization decisions and
-confirmation prompts continue to apply. It does not receive messaging,
-email, purchase, booking or publishing tools.
+confirmation prompts continue to apply. The commander can send a message only
+when the user explicitly requested it: the mission forces a one-time HUD
+confirmation displaying the recipient, platform and exact text, then waits for
+the final action result. Email, purchase, booking and publishing tools remain
+unavailable to missions.
 
 ## Hibernated task worker
 

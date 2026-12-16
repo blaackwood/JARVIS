@@ -27,7 +27,7 @@ MISSION_ACTIONS = {
     "youtube_video", "video_player", "show_visual",
     "present_visual_lesson", "highlight_screen_target", "inspect_visual",
     "inspect_screen_marks", "show_screen_marks", "clear_visual",
-    "clear_screen_marks", "edit_visual", "edit_screen_marks",
+    "clear_screen_marks", "edit_visual", "edit_screen_marks", "send_message",
 }
 # The detached task worker runs while the HUD is hibernated and cannot show
 # human confirmation prompts. It therefore receives read-only tools only.
@@ -209,6 +209,9 @@ class MissionTools(TaskTools):
 
     def execute(self, name: str, args: dict) -> str:
         args = dict(args or {})
+        if name == "send_message":
+            args["_jarvis_mission_wait_for_result"] = True
+            args["_jarvis_mission_force_confirmation"] = True
         if name == "mission_delegate":
             from core.intelligence.mission_delegation import run_specialist
             return run_specialist(self.workdir, args, select_context_mode=self._select_context_mode, worker_mode=self.worker_mode)

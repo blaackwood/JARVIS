@@ -346,6 +346,18 @@ def send_message(
     if player:
         player.write_log(f"[msg] {platform} → {receiver}")   # the message itself IS the news
 
+    if params.get("_jarvis_mission_wait_for_result") is True:
+        try:
+            result = _resolve_platform(platform)(receiver, message_text)
+        except Exception as exc:
+            result = outcome.failed("send_message", f"it failed: {type(exc).__name__}: {exc}",
+                                    to=receiver, platform=platform)
+        verified = result.startswith(f"status={outcome.DONE} ")
+        print(f"[SendMessage] {'✅' if verified else '⚠️'} {result[:160]}")
+        if player and outcome.is_problem(result):
+            player.write_log(f"[msg] could not confirm the message to {receiver} — see the terminal")
+        return result
+
     threading.Thread(
         target=_send_and_report,
         args=(player, platform, receiver, message_text),

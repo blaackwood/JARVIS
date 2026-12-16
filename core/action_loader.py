@@ -168,6 +168,12 @@ class ActionRegistry:
         try:
             from core.authorization import authorize, record, CLASS_LABELS
             action_class, decision = authorize(name, parameters)
+            if (name == "send_message"
+                    and parameters.get("_jarvis_mission_force_confirmation") is True
+                    and decision != "deny"):
+                action_class = "external_commitment"
+                decision = "confirm"
+                record("mission_confirmation_required", action_class, decision, "mission", name)
             if decision == "deny":
                 record("action_blocked", action_class, decision, "policy", name)
                 return (f"Action blocked by Jarvis authorization policy: "
@@ -188,6 +194,18 @@ class ActionRegistry:
                         f"Selected file: {file_name[:120]}. Operation: {operation}. "
                         + (f"Output format: {target_format[:40]}. " if target_format else "")
                         + "This operation may create or replace an output file."
+                    )
+                if name == "send_message":
+                    from html import escape as html_escape
+                    receiver = " ".join(str(parameters.get("receiver") or "Unknown recipient").split())[:120]
+                    platform = " ".join(str(parameters.get("platform") or "WhatsApp").split())[:50]
+                    raw_message = " ".join(str(parameters.get("message_text") or "").split())
+                    was_truncated = len(raw_message) > 600
+                    message = html_escape(raw_message[:600])
+                    detail_extra = (
+                        f"Recipient: {html_escape(receiver)}. Platform: {html_escape(platform)}. "
+                        f"Exact message: {message}"
+                        + (" [message preview truncated]" if was_truncated else "")
                     )
                 if name == "screen_perception":
                     # The HUD itself takes foreground focus when the human

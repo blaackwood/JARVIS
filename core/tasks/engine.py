@@ -83,9 +83,11 @@ _MISSION_WORKER_RULES = """
   blocked. The task engine independently enforces this completion gate.
 - Use only the mission tools offered in this session. Desktop actions go through
   JARVIS authorization and confirmation; never bypass or work around either.
-- Do not purchase, check out, book, publish, send messages, send email, transfer
-  money, sign in, or create an external commitment. Those capabilities are not
-  part of the mission tool allow-list.
+- Never purchase, check out, book, send email, publish, transfer money, sign in
+  or create other external commitments. Send a message only when the user explicitly
+  requested it, using send_message; ActionRegistry requires a one-time HUD confirmation
+  showing recipient, platform and exact text. Wait for its final result and report
+  unverified or failed delivery honestly. Never bypass this confirmation.
 - Never inspect, copy, reveal or transmit passwords, API keys, cookies, tokens,
   private keys or other credentials. Never type into protected fields.
 - Do not delete files, change security settings, shut down/restart a device or
