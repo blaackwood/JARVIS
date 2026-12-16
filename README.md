@@ -134,8 +134,9 @@ with Windows. Those options remain under the user's control in app settings.
 - **Work toward goals:** the Mission Commander turns an outcome into a
   checklist, carries out approved multi-step work, checkpoints progress and
   reports what was verified or blocked.
-- **Perception and proactivity:** on-demand system and screen snapshots plus
-  opt-in watches for CPU, memory, disk, processes and Home Assistant entities.
+- **Perception and proactivity:** on-demand system, process, window and screen
+  snapshots; optional one-shot visual descriptions (no continuous recording);
+  and opt-in watches for CPU, memory, disk, processes and Home Assistant entities.
   Watches can start a user-defined mission when a condition is met.
 - **Smart home:** optional Home Assistant integration for state inspection and
   a narrow set of reversible light, climate, media-player and fan services.

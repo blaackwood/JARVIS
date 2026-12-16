@@ -53,11 +53,26 @@ a background process from attempting an action that needs a visible human
 approval prompt.
 ## Perception and privacy
 
-- observe collects system metrics and current task/watch summaries.
-- include_screen=true requests a fresh accessibility snapshot of the
-  foreground application. It is not stored as a continuous recording.
-- include_devices=true reads the configured Home Assistant state list or one
-  specified entity.
+`jarvis_intelligence(action="observe")` returns a point-in-time snapshot. It
+never starts a background screen recorder or persists screen contents to local
+files.
+
+- The default snapshot includes system metrics and current task/watch summaries.
+- `include_processes=true` adds a short CPU/memory-ranked process list. It
+  contains process names, PIDs and resource use only; no executable paths or
+  command lines are collected.
+- `include_network=true` adds aggregate byte and packet counters only. It does
+  not collect IP addresses, destinations or traffic contents.
+- `include_screen=true` reads the accessibility tree once and reports the
+  foreground app/window, open windows, geometry and visible control names.
+  It does not include values entered into edit fields.
+- `include_screen_text=true` adds readable non-edit text. This is a separate
+  opt-in because screen text may contain personal information.
+- `include_visual=true` captures one frame and sends it to the configured
+  vision model for a visual description. The image is not saved by the
+  perception module; the screenshot is sent only when this flag is true.
+- `include_devices=true` reads Home Assistant states. Use `entity_id` for one
+  entity or `entity_domain` to limit a list (for example, `light` or `sensor`).
 - No camera or microphone stream is started by this module.
 - Watches are opt-in, persisted locally under the application's data folder,
   and limited to the selected source and target.
