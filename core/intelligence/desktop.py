@@ -57,10 +57,17 @@ class IntelligenceRuntime:
             deliver="voice", origin="watch", title=str(event.get("name") or "Proactive mission"),
         )
 
-    def observe(self, include_screen=False, include_devices=False, entity_id=""):
+    def observe(self, include_screen=False, include_devices=False, entity_id="",
+                include_processes=False, include_network=False, include_screen_text=False,
+                include_visual=False, entity_domain=""):
         from core.intelligence.perception import collect_snapshot
-        snapshot = collect_snapshot(include_screen=include_screen, include_tasks=True,
-                                    include_devices=include_devices, entity_id=entity_id)
+        snapshot = collect_snapshot(
+            include_screen=include_screen, include_tasks=True,
+            include_devices=include_devices, entity_id=entity_id,
+            include_processes=include_processes, include_network=include_network,
+            include_screen_text=include_screen_text, include_visual=include_visual,
+            entity_domain=entity_domain,
+        )
         snapshot["watches"] = self.watches.list_watches()
         snapshot["recent_events"] = self.watches.recent_events(5)
         return snapshot

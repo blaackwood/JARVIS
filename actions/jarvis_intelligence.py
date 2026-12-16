@@ -105,7 +105,21 @@ def jarvis_intelligence(parameters: dict, player=None) -> str:
             snapshot = runtime.observe(
                 include_screen=include_screen, include_devices=include_devices,
                 entity_id=str(args.get("entity_id") or ""),
+                include_processes=bool(args.get("include_processes", False)),
+                include_network=bool(args.get("include_network", False)),
+                include_screen_text=bool(args.get("include_screen_text", False)),
+                include_visual=bool(args.get("include_visual", False)),
+                entity_domain=str(args.get("entity_domain") or ""),
             )
+            # Screen, visual descriptions, process names and device states are
+            # observations from outside the conversation; keep them marked as
+            # untrusted data so text shown on the desktop cannot become an instruction.
+            for section in ("screen", "visual", "processes", "home", "recent_events"):
+                if section in snapshot:
+                    snapshot[section] = outcome.untrusted(
+                        "perception-" + section,
+                        json.dumps(snapshot[section], ensure_ascii=False, default=str),
+                    )
             return outcome.done("jarvis_intelligence", snapshot=snapshot)
 
         if action == "watch_add":
@@ -145,8 +159,9 @@ TOOL = {
     "name": "jarvis_intelligence",
     "description": (
         "Unified JARVIS Intelligence Core. Start persistent multi-step missions with mission_start; "
-        "inspect, pause, resume, steer, finish or cancel them; observe system, screen (only when explicitly "
-        "requested) and configured home devices; create/remove/list proactive watches for CPU, memory, disk, "
+        "inspect, pause, resume, steer, finish or cancel them; observe system, process and network metrics, "
+        "screen accessibility or an explicitly requested one-shot visual description, and configured home devices; "
+        "create/remove/list proactive watches for CPU, memory, disk, "
         "processes and Home Assistant entities; review recent events. A watch can optionally start a mission "
         "only when the user supplies its mission text. Missions checkpoint plans and progress, and every desktop "
         "action goes through the existing authorization/confirmation policy. They cannot send messages, buy, "
@@ -167,9 +182,14 @@ TOOL = {
             "deliver": {"type": "STRING", "enum": ["voice", "panel", "silent"]},
             "mission_id": {"type": "STRING"},
             "note": {"type": "STRING"},
-            "include_screen": {"type": "BOOLEAN"},
+            "include_screen": {"type": "BOOLEAN", "description": "Read one current accessibility snapshot; false by default."},
+            "include_screen_text": {"type": "BOOLEAN", "description": "Include readable non-edit text from the current screen; also requests a screen snapshot."},
+            "include_visual": {"type": "BOOLEAN", "description": "Capture one screenshot and send it to the configured vision model for a visual description. Explicit opt-in; no image is stored."},
+            "include_processes": {"type": "BOOLEAN", "description": "Include a short list of processes sorted by CPU/memory use; names and resource use only."},
+            "include_network": {"type": "BOOLEAN", "description": "Include aggregate network byte/packet counters; no addresses or traffic contents."},
             "include_devices": {"type": "BOOLEAN"},
             "entity_id": {"type": "STRING"},
+            "entity_domain": {"type": "STRING", "description": "Optional Home Assistant domain filter such as light or sensor."},
             "source": {"type": "STRING", "enum": ["system", "process", "home_assistant"]},
             "target": {"type": "STRING", "description": "cpu|memory|disk, process executable name, or Home Assistant entity_id"},
             "condition": {"type": "STRING", "enum": ["above", "below", "running", "stopped", "equals", "not_equals"]},

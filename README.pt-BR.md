@@ -133,9 +133,10 @@ configurações do aplicativo.
 - **Missões autônomas:** o Mission Commander transforma um objetivo em etapas,
   executa tarefas autorizadas, salva checkpoints e informa o que foi verificado
   ou ficou bloqueado.
-- **Percepção e proatividade:** observação sob demanda do sistema e da tela,
-  além de monitoramentos opt-in de CPU, memória, disco, processos e entidades
-  do Home Assistant. Um alerta pode iniciar uma missão definida pelo usuário.
+- **Percepção e proatividade:** snapshots sob demanda do sistema, processos,
+  janelas e controles da tela; análise visual pontual quando solicitada, sem
+  gravação contínua; monitoramentos opt-in de CPU, memória, disco, processos e
+  Home Assistant. Um alerta pode iniciar uma missão definida pelo usuário.
 - **Casa inteligente:** integração opcional com Home Assistant para consultar
   estados e controlar um conjunto limitado de luzes, clima, mídia e ventiladores.
   Comandos para interruptores, climatização e ventiladores exigem confirmação explícita no HUD do JARVIS.- **Aulas visuais:** cenas holográficas 3D, diagramas, aulas guiadas e três
