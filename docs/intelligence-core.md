@@ -41,6 +41,16 @@ services. Desktop calls go through ActionRegistry so authorization decisions
 and confirmation prompts continue to apply. It does not receive messaging,
 email, purchase, booking or publishing tools.
 
+## Hibernated task worker
+
+When JARVIS hibernates, the detached task worker can continue a Mission
+Commander task without the live HUD. In that mode the mission retains its plan,
+web research and task-local notes/files, and receives only read-only screen,
+file and Home Assistant tools. Opening applications, changing files outside
+the task workspace, controlling devices, typing or clicking controls, and
+running code are unavailable until the main interface resumes. This prevents
+a background process from attempting an action that needs a visible human
+approval prompt.
 ## Perception and privacy
 
 - observe collects system metrics and current task/watch summaries.

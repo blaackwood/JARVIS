@@ -231,6 +231,54 @@ def test_physical_home_controls_require_hud_confirmation():
     }) == "reversible_change"
 
 
+
+class FakeWorkerRegistry(FakeRegistry):
+    def has(self, name):
+        return name in {"screen_perception", "file_controller", "home_assistant", "open_app"}
+
+    def get_tool_declarations(self):
+        return [
+            {"name": "screen_perception", "description": "Inspect or interact with the screen.",
+             "parameters": {"type": "OBJECT", "properties": {"action": {"type": "STRING"}}}},
+            {"name": "file_controller", "description": "Manage files.",
+             "parameters": {"type": "OBJECT", "properties": {"action": {"type": "STRING"}}}},
+            {"name": "home_assistant", "description": "Read or control home devices.",
+             "parameters": {"type": "OBJECT", "properties": {"action": {"type": "STRING"}}}},
+            {"name": "open_app", "description": "Open an application.",
+             "parameters": {"type": "OBJECT", "properties": {}}},
+        ]
+
+
+def test_hibernated_mission_worker_is_strictly_read_only(tmp_path):
+    registry = FakeWorkerRegistry()
+    tools = MissionTools(
+        tmp_path,
+        ["screen_perception", "file_controller", "home_assistant", "open_app"],
+        registry=registry, worker_mode=True,
+    )
+    declarations = {d["name"]: d for d in tools.declarations()}
+    assert "open_app" not in declarations
+    assert declarations["screen_perception"]["parameters"]["properties"]["action"]["enum"] == ["inspect"]
+    assert declarations["file_controller"]["parameters"]["properties"]["action"]["enum"] == [
+        "disk_usage", "find", "info", "largest", "list", "read"
+    ]
+    assert declarations["home_assistant"]["parameters"]["properties"]["action"]["enum"] == [
+        "get", "list", "status"
+    ]
+
+    assert tools.execute("screen_perception", {"action": "inspect"}).startswith("<<<UNTRUSTED")
+    assert tools.execute("file_controller", {"action": "list"}).startswith("<<<UNTRUSTED")
+    assert tools.execute("home_assistant", {"action": "status"}).startswith("<<<UNTRUSTED")
+
+    assert tools.execute("screen_perception", {"action": "click", "target": "Send"}).startswith("status=failed ")
+    assert tools.execute("file_controller", {"action": "delete", "name": "important.txt"}).startswith("status=failed ")
+    assert tools.execute("home_assistant", {"action": "call", "domain": "light",
+                                            "service": "turn_off", "entity_id": "light.office"}).startswith("status=failed ")
+    assert tools.execute("open_app", {"app_name": "Browser"}).startswith("status=failed ")
+    assert [name for name, _, _ in registry.calls] == [
+        "screen_perception", "file_controller", "home_assistant"
+    ]
+
 def test_authorization_classifies_missions_conservatively():
     assert classify_action("jarvis_intelligence", {"action": "watch_add"}) == "persistent_automation"
     assert classify_action("jarvis_intelligence", {"action": "observe"}) == "read_only"

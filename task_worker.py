@@ -66,7 +66,10 @@ def _mutex():
 
 
 def _run_engine() -> int:
+    from core.action_loader import discover_actions
+    from core.intelligence.mission_tools import MissionTools
     from core.tasks.engine import TaskEngine
+    from core.tasks.tools import TaskTools
     from memory.config_manager import load_api_keys
 
     def log(message: str) -> None:
@@ -82,12 +85,24 @@ def _run_engine() -> int:
 
     config = load_api_keys()
     max_parallel = max(1, min(4, int(config.get("tasks_max_parallel") or 2)))
+    registry = discover_actions(actions_dir=BASE / "actions", logger=log)
+
+    def tools_factory(task, profile):
+        workdir = BASE / "memory" / "tasks" / task["id"]
+        if getattr(profile, "name", "") == "mission_commander":
+            return MissionTools(
+                workdir, profile.tools, registry=registry,
+                task_id=task["id"], worker_mode=True, log=log,
+            )
+        return TaskTools(workdir, profile.tools, log=log)
+
     engine = TaskEngine(
         BASE / "memory" / "tasks",
         BASE / "reports",
         [BASE / "agents"],
         notify=notify,
         max_parallel=max_parallel,
+        tools_factory=tools_factory,
         log=log,
     )
     try:
