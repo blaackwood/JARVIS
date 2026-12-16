@@ -78,7 +78,7 @@ python3 -m PyInstaller --noconfirm --clean --onedir --windowed \
   --runtime-hook "$ROOT/installer_macos/runtime_hooks/portaudio.py" \
   "${DATA[@]}" \
   --collect-all google.genai --collect-all openwakeword --collect-all cv2 \
-  --collect-all sounddevice --collect-submodules core --collect-submodules memory \
+  --collect-all sounddevice --collect-submodules core --collect-submodules actions --collect-submodules plugins --collect-submodules memory \
   --collect-submodules gui --collect-submodules visual_novo \
   --hidden-import sounddevice --hidden-import mss.darwin "$ROOT/main.py"
 test -d "$APP" || { echo "PyInstaller did not create JARVIS.app." >&2; exit 1; }
