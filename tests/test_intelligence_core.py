@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import pytest
 
@@ -39,10 +38,18 @@ class FakeRegistry:
         return f"tool result for {name}"
 
 
-
 class FakeRegistryWithScreen(FakeRegistry):
     def has(self, name):
         return name == "screen_perception"
+
+    def get_tool_declarations(self):
+        return [{
+            "name": "screen_perception",
+            "description": "Inspect and interact with the foreground screen.",
+            "parameters": {"type": "OBJECT", "properties": {}},
+        }]
+
+
 def test_home_assistant_requires_local_http_or_https():
     assert _normalise_url("http://homeassistant.local:8123") == "http://homeassistant.local:8123"
     assert _normalise_url("https://ha.example.com") == "https://ha.example.com"
@@ -131,17 +138,19 @@ def test_mission_tools_only_expose_allowlisted_actions(tmp_path):
     registry = FakeRegistry()
     tools = MissionTools(
         tmp_path, ["search_web", "fetch_page", "notes", "write_file",
-                   "open_app", "home_assistant", "send_message"],
+                   "open_app", "home_assistant", "send_message", "desktop_control"],
         registry=registry, task_id="mission-123",
     )
     names = [decl["name"] for decl in tools.declarations()]
     assert names.count("open_app") == 1
     assert names.count("home_assistant") == 1
     assert "send_message" not in names
+    assert "desktop_control" not in names
     result = tools.execute("open_app", {"app_name": "Notepad"})
     assert "UNTRUSTED" in result
     assert registry.calls[0][0] == "open_app"
     rejected = tools.execute("send_message", {"to": "someone", "text": "hi"})
+    assert rejected.startswith("status=failed ")
     assert len(registry.calls) == 1
 
 
@@ -152,7 +161,7 @@ def test_mission_plan_is_checkpointed_and_updates_steps(tmp_path):
         "summary": "Open the project and verify its tests.",
         "steps": ["Inspect project", "Run tests", "Summarize result"],
     })
-    assert "plan" in result
+    assert result.startswith("status=done ")
     saved = json.loads((tmp_path / "mission.json").read_text(encoding="utf-8"))
     assert saved["task_id"] == "mission-abc"
     assert len(saved["steps"]) == 3
@@ -175,9 +184,21 @@ def test_mission_commander_is_available_without_external_profile_file(tmp_path):
 def test_mission_screen_interactions_block_external_commitment_buttons(tmp_path):
     registry = FakeRegistryWithScreen()
     tools = MissionTools(tmp_path, ["screen_perception"], registry=registry)
-    result = tools.execute("screen_perception", {"action": "click", "target": "Send"})
-    assert "did NOT happen" in result
+
+    for label in ("Send", "Publish", "Enviar", "Publicar"):
+        result = tools.execute("screen_perception", {
+            "action": "click", "target": label,
+        })
+        assert result.startswith("status=failed ")
     assert registry.calls == []
+
+    for shortcut in ("enter", "return", "ctrl+enter", "cmd+enter"):
+        result = tools.execute("screen_perception", {
+            "action": "press", "key": shortcut,
+        })
+        assert result.startswith("status=failed ")
+    assert registry.calls == []
+
 
 def test_authorization_classifies_missions_and_home_devices_conservatively():
     assert classify_action("jarvis_intelligence", {"action": "watch_add"}) == "persistent_automation"

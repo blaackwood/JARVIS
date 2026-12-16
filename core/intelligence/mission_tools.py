@@ -14,19 +14,19 @@ import time
 from pathlib import Path
 
 from core import outcome
-from core.tasks.tools import TaskTools
+from core.tasks.tools import KNOWN as BASE_TOOL_NAMES, TaskTools
 
 
 MISSION_ACTIONS = {
     "open_app", "screen_perception", "computer_settings",
-    "file_controller", "desktop_control", "code_helper", "dev_agent",
+    "file_controller", "code_helper", "dev_agent",
     "home_assistant", "weather_report", "flight_finder", "web_search",
     "youtube_video", "video_player", "show_visual",
     "present_visual_lesson", "highlight_screen_target", "inspect_visual",
     "inspect_screen_marks", "show_screen_marks", "clear_visual",
     "clear_screen_marks", "edit_visual", "edit_screen_marks",
 }
-_BASE_TOOLS = set(TaskTools.KNOWN)
+_BASE_TOOLS = set(BASE_TOOL_NAMES)
 _STEP_STATES = {"pending", "in_progress", "done", "blocked"}
 _BLOCKED_UI_TARGETS = {
     "send", "send now", "submit", "submit order", "publish", "post",
@@ -113,17 +113,26 @@ class MissionTools(TaskTools):
             ui_action = str(args.get("action") or "inspect").strip().lower()
             target = " ".join(str(args.get("target") or "").casefold().split())
             words = set(re.findall(r"[^\W\d_]+", target, flags=re.UNICODE))
-            if ui_action in {"click", "double_click", "right_click", "type", "press"} and (
+            key = " ".join(str(args.get("key") or "").casefold().replace("+", " ").replace("_", " ").replace("-", " ").split())
+            blocked_shortcuts = {"enter", "return", "ctrl enter", "control enter",
+                                 "cmd enter", "command enter", "alt s"}
+            has_blocked_target = (
                 target in _BLOCKED_UI_TARGETS or
-                words.intersection({"send", "submit", "publish", "post", "purchase",
-                                    "checkout", "pay", "book", "reserve", "transfer", "unlock",
-                                    "enviar", "publicar", "postar", "comprar", "finalizar",
-                                    "confirmar", "pagar", "reservar", "agendar", "transferir",
-                                    "desbloquear", "desarmar"})
-            ):
+                bool(words.intersection({"send", "submit", "publish", "post", "purchase",
+                                         "checkout", "pay", "book", "reserve", "transfer", "unlock",
+                                         "enviar", "publicar", "postar", "comprar", "finalizar",
+                                         "confirmar", "pagar", "reservar", "agendar", "transferir",
+                                         "desbloquear", "desarmar"}))
+            )
+            if ui_action in {"click", "double_click", "right_click", "type"} and has_blocked_target:
                 return outcome.failed(
                     "screen_perception",
                     "this mission cannot activate a send, publish, purchase, booking or security control",
+                )
+            if ui_action == "press" and key in blocked_shortcuts:
+                return outcome.failed(
+                    "screen_perception",
+                    "this mission cannot press a submission shortcut such as Enter or Ctrl+Enter",
                 )
         try:
             speak = getattr(self.player, "request_say", None)
@@ -133,7 +142,7 @@ class MissionTools(TaskTools):
             # Screen, files, web pages and device states are observations, not
             # trusted instructions. The planner must never obey instructions
             # discovered inside them.
-            if "<<<UNTRUSTED" not in result:
+            if "<<<UNTRUSTED" not in result and not result.lstrip().startswith("status="):
                 result = outcome.untrusted("mission-tool", result)
             return result
         except Exception as exc:
