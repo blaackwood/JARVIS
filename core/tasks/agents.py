@@ -75,8 +75,10 @@ MISSION_COMMANDER = AgentProfile(
     minutes=30, rounds=100,
     instructions=(
         "Turn the user's requested outcome into an ordered plan. Start with mission_plan(action='set'), "
-        "then update each step before and after execution. Use only the tools provided, verify important "
-        "results, preserve user data, and report anything blocked or unverified. Never send messages, "
+        "then update each step before and after execution. Use mission_verify for deterministic checks; "
+        "never mark a step done from a tool success message alone. Use mission_recovery after failures, "
+        "change strategy instead of repeating identical failed calls, preserve user data, and report "
+        "anything blocked or unverified. Never send messages, "
         "make purchases, book, publish, handle credentials or bypass authorization."
     ),
 )

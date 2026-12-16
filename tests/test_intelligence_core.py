@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from core import outcome
 from core.authorization import DEFAULT_POLICY, classify_action
 from core.intelligence.home_assistant import (
     HomeAssistantClient,
@@ -12,6 +13,7 @@ from core.intelligence.home_assistant import (
     _validate_service,
 )
 from core.intelligence.mission_tools import MissionTools
+from core.intelligence.mission_verification import MissionVerificationError, MissionVerifier
 from core.intelligence.watch_engine import WatchEngine, WatchError
 from core.tasks import agents
 
@@ -169,6 +171,17 @@ def test_mission_plan_is_checkpointed_and_updates_steps(tmp_path):
     saved = json.loads((tmp_path / "mission.json").read_text(encoding="utf-8"))
     assert saved["task_id"] == "mission-abc"
     assert len(saved["steps"]) == 3
+    rejected = tools.execute("mission_plan", {
+        "action": "update", "step_id": "s01", "status": "done",
+        "result": "Project files and tests located.",
+    })
+    assert rejected.startswith("status=failed ")
+    (tmp_path / "evidence.txt").write_text("Project files and tests located.", encoding="utf-8")
+    verified = tools.execute("mission_verify", {
+        "action": "file_contains", "step_id": "s01",
+        "path": "evidence.txt", "text": "tests located",
+    })
+    assert verified.startswith("status=done ")
     tools.execute("mission_plan", {
         "action": "update", "step_id": "s01", "status": "done",
         "result": "Project files and tests located.",
@@ -176,7 +189,134 @@ def test_mission_plan_is_checkpointed_and_updates_steps(tmp_path):
     updated = tools.execute("mission_plan", {"action": "read"})
     plan = json.loads((tmp_path / "mission.json").read_text(encoding="utf-8"))
     assert plan["steps"][0]["status"] == "done"
+    assert plan["steps"][0]["verification"]["status"] == "passed"
+    assert tools.completion_check()["ready"] is False
     assert "Inspect project" in updated
+
+
+def test_mission_verifier_checks_files_without_exposing_contents(tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    secret_text = "PRIVATE_TEST_SENTINEL_93a7"
+    (workspace / "report.txt").write_text(f"Result: {secret_text}", encoding="utf-8")
+    verifier = MissionVerifier(
+        workspace, home=tmp_path / "home",
+        process_probe=lambda: ["notepad.exe", "python.exe"],
+    )
+
+    exists = verifier.verify("file_exists", path="report.txt", kind="file")
+    assert exists["passed"] is True
+    contains = verifier.verify("file_contains", path="report.txt", text=secret_text)
+    assert contains["passed"] is True
+    assert secret_text not in json.dumps(contains)
+    process = verifier.verify("process_running", process_name="NOTEPAD.EXE")
+    assert process["passed"] is True
+    with pytest.raises(MissionVerificationError):
+        verifier.verify("file_exists", path=str(tmp_path / "outside.txt"))
+
+    with pytest.raises(MissionVerificationError):
+        verifier.verify("directory_contains", path=".", name="../secret")
+
+
+def test_mission_recovery_persists_failures_and_caps_identical_retries(tmp_path):
+    class FailingRegistry(FakeRegistry):
+        def run(self, name, args, context):
+            self.calls.append((name, dict(args), context))
+            return "status=failed action=open_app reason=application_not_found"
+
+    registry = FailingRegistry()
+    tools = MissionTools(tmp_path, ["open_app"], registry=registry)
+    args = {"app_name": "Missing Application"}
+    first = tools.execute("open_app", args)
+    second = tools.execute("open_app", args)
+    third = tools.execute("open_app", args)
+
+    assert first.startswith("status=failed ")
+    assert second.startswith("status=failed ")
+    assert third.startswith("status=failed ")
+    assert len(registry.calls) == 2
+
+    restored = MissionTools(tmp_path, ["open_app"], registry=registry)
+    recovery_text = restored.execute("mission_recovery", {"action": "read"})
+    recovery = json.loads(outcome.unwrap(recovery_text))
+    unresolved = recovery["unresolved"]
+    assert len(unresolved) == 2
+    assert [item["attempt"] for item in unresolved] == [1, 2]
+
+    resolved = restored.execute("mission_recovery", {
+        "action": "resolve", "failure_id": unresolved[-1]["id"],
+        "note": "Confirmed the app is not installed; switching to a browser-based alternative.",
+    })
+    assert resolved.startswith("status=done ")
+
+
+def test_mission_cannot_finish_with_unresolved_failures_or_empty_block_reason(tmp_path):
+    class FailingRegistry(FakeRegistry):
+        def run(self, name, args, context):
+            self.calls.append((name, dict(args), context))
+            return "status=failed action=open_app reason=application_not_found"
+
+    tools = MissionTools(tmp_path, ["open_app"], registry=FailingRegistry())
+    tools.execute("mission_plan", {
+        "action": "set", "title": "Open optional application",
+        "summary": "Try to open the app and report if unavailable.",
+        "steps": ["Open the application or report why it is blocked"],
+    })
+    empty_block = tools.execute("mission_plan", {
+        "action": "update", "step_id": "s01", "status": "blocked",
+    })
+    assert empty_block.startswith("status=failed ")
+
+    blocked = tools.execute("mission_plan", {
+        "action": "update", "step_id": "s01", "status": "blocked",
+        "note": "The application is not installed on this computer.",
+    })
+    assert blocked.startswith("status=done ")
+
+    tools.execute("mission_plan", {
+        "action": "update", "step_id": "s01", "status": "in_progress",
+    })
+    tools.execute("open_app", {"app_name": "Missing Application"})
+    check = tools.completion_check()
+    assert check["ready"] is False
+    assert len(check["unresolved_failures"]) == 1
+
+    failure_id = check["unresolved_failures"][0]["id"]
+    tools.execute("mission_recovery", {
+        "action": "resolve", "failure_id": failure_id,
+        "note": "Confirmed the app is not installed; the step remains blocked.",
+    })
+    assert tools.completion_check()["ready"] is False
+
+
+def test_mission_tool_result_receipt_can_verify_a_completed_step(tmp_path):
+    class SuccessfulRegistry(FakeRegistry):
+        def run(self, name, args, context):
+            self.calls.append((name, dict(args), context))
+            return "status=done action=opened verified=true"
+
+    registry = SuccessfulRegistry()
+    tools = MissionTools(tmp_path, ["open_app"], registry=registry)
+    tools.execute("mission_plan", {
+        "action": "set", "title": "Open the target app",
+        "summary": "Open the selected application and confirm JARVIS observed success.",
+        "steps": ["Open and verify the application"],
+    })
+    tools.execute("mission_plan", {
+        "action": "update", "step_id": "s01", "status": "in_progress",
+    })
+    opened = tools.execute("open_app", {"app_name": "Notepad"})
+    assert opened.startswith("status=done ")
+    verified = tools.execute("mission_verify", {
+        "action": "tool_result", "step_id": "s01", "tool_name": "open_app",
+    })
+    assert verified.startswith("status=done ")
+    completed = tools.execute("mission_plan", {
+        "action": "update", "step_id": "s01", "status": "done",
+        "result": "The app was opened and the tool returned a verified success receipt.",
+    })
+    assert completed.startswith("status=done ")
+    assert tools.completion_check()["ready"] is True
 
 
 def test_mission_commander_is_available_without_external_profile_file(tmp_path):
@@ -187,6 +327,8 @@ def test_mission_commander_is_available_without_external_profile_file(tmp_path):
     assert "computer_settings" not in profile.tools
     assert "desktop_control" not in profile.tools
     assert "dev_agent" not in profile.tools
+    assert "mission_verify" in profile.instructions
+    assert "mission_recovery" in profile.instructions
 
 
 def test_mission_screen_interactions_block_external_commitment_buttons(tmp_path):
