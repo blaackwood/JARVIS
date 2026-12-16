@@ -13,7 +13,7 @@
 
 <p align="center"><strong>A real JARVIS on your desktop: live voice, computer control and 3D lessons on any topic.</strong></p>
 
-**Windows 10/11 · 64-bit · v0.2.0**
+**Windows 10/11 · 64-bit · v0.2.1**
 
 **[Download the JARVIS Windows installer](https://github.com/blaackwood/JARVIS/releases/latest/download/JARVIS-Setup.exe)** · [All releases](https://github.com/blaackwood/JARVIS/releases) · about 435 MB
 
@@ -131,7 +131,15 @@ with Windows. Those options remain under the user's control in app settings.
 - **Remember and organize work:** local conversation history, semantic memory,
   project context, reminders, recurring routines, focus sessions, and
   background tasks.
-- **Teach visually:** holographic 3D scenes, annotated diagrams, guided visual
+- **Work toward goals:** the Mission Commander turns an outcome into a
+  checklist, carries out approved multi-step work, checkpoints progress and
+  reports what was verified or blocked.
+- **Perception and proactivity:** on-demand system and screen snapshots plus
+  opt-in watches for CPU, memory, disk, processes and Home Assistant entities.
+  Watches can start a user-defined mission when a condition is met.
+- **Smart home:** optional Home Assistant integration for state inspection and
+  a narrow set of reversible light, climate, media-player and fan services.
+  Home Assistant switch commands require explicit approval in the JARVIS HUD.- **Teach visually:** holographic 3D scenes, annotated diagrams, guided visual
   lessons, and dedicated chess assistant, coach, and teacher tools.
 - **Extend the assistant:** 39 third-party Skills are redistributed with their
   original licences; optional provider, GitHub, Cloudflare, dashboard, and
@@ -140,6 +148,24 @@ with Windows. Those options remain under the user's control in app settings.
 The complete action catalogue is in FEATURES.md. Skill origins and licence
 status are in SKILLS.md.
 
+## Home Assistant and environmental watches
+
+Home Assistant is optional. Create a long-lived access token in your own Home
+Assistant profile, then configure these process environment variables before
+starting JARVIS:
+
+- JARVIS_HOME_ASSISTANT_URL — your local Home Assistant URL (for example
+  http://homeassistant.local:8123) or an HTTPS URL.
+- JARVIS_HOME_ASSISTANT_TOKEN — the long-lived access token. Never commit it,
+  paste it into a mission, or include it in a bug report.
+
+The adapter only exposes reversible light, switch, climate, media-player and
+fan services. Locks, alarms, covers, garage doors and arbitrary services are
+not controllable. Environmental watches are off until the user creates them.
+They poll only the selected system metric, process or Home Assistant entity;
+screen and camera capture are never continuous.
+
+See docs/intelligence-core.md for examples and configuration notes.
 ## Security and privacy — quick summary
 
 - JARVIS can interact with files, applications, the mouse, keyboard and browser.

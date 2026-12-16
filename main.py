@@ -984,7 +984,9 @@ class JarvisLive:
         # restart interrupted. A failure here costs the feature, never the app.
         try:
             from core.tasks import desktop as _tasks_desktop
-            _tasks_desktop.attach(self.ui)
+            _tasks_desktop.attach(self.ui, action_registry=self._action_registry)
+            from core.intelligence import desktop as _intelligence_desktop
+            _intelligence_desktop.attach(self.ui, notify=self.plugin_say)
         except Exception as e:
             print(f"[Tasks] background tasks unavailable: {e}")
 
@@ -1371,6 +1373,11 @@ class JarvisLive:
                 self._routines.shutdown()
         except Exception as e:
             print(f"[Routines] shutdown: {e}")
+        try:
+            from core.intelligence import desktop as _intelligence_desktop
+            _intelligence_desktop.shutdown()
+        except Exception as e:
+            print(f"[Intelligence] shutdown: {e}")
         try:
             from core.tasks import desktop as _tasks_desktop
             eng = _tasks_desktop.engine()

@@ -1,7 +1,6 @@
 # Feature catalogue
 
-This inventory is generated from the TOOL declarations in the 41 action
-modules included in this release. A capability may require local
+This inventory is generated from the TOOL declarations in the 43 action modules included in this release. A capability may require local
 permissions, an optional dependency, an external CLI, or a provider account.
 
 **Application language:** new installations default to English (US). The
@@ -16,7 +15,7 @@ JARVIS is designed to minimize background overhead when its full desktop interfa
 
 ## authorization
 
-Manage Jarvis action authorization. action=status shows all policy classes. action=set changes one class; class must be one of read_only, reversible_change, persistent_automation, destructive_change, external_commitment, security_bypass, credential_exposure, unknown_high_impact. decision must be allow, confirm or deny. Every policy change requires the human to confirm on the Jarvis HUD; never claim the change was saved before confirmation.
+Manage Jarvis action authorization. action=status shows all policy classes. action=set changes one class; class must be one of read_only, reversible_change, persistent_automation, destructive_change, external_commitment, security_bypass, credential_exposure, physical_device_control, unknown_high_impact. decision must be allow, confirm or deny. Every policy change requires the human to confirm on the Jarvis HUD; never claim the change was saved before confirmation.
 
 ## background_tasks
 
@@ -178,9 +177,31 @@ Searches the web. Use for ANY question about current facts, events, prices, or t
 
 Controls YouTube. Use for: playing videos, summarizing a video's content, getting video info, or showing trending videos.
 
+## home_assistant
+
+Optional Home Assistant REST integration. action=status checks configuration;
+list/get read entity states; call supports only reversible allow-listed services:
+light.turn_on/off/toggle, switch.turn_on/off/toggle, climate.set_temperature,
+selected media_player controls, and fan controls. Requires
+JARVIS_HOME_ASSISTANT_URL and JARVIS_HOME_ASSISTANT_TOKEN in the process
+environment. Locks, alarms, covers, garage doors and arbitrary services are
+not exposed.
+
+## jarvis_intelligence
+
+Unified mission, perception and proactive-watch control surface.
+mission_start creates a persistent Mission Commander task with a structured
+mission.json checklist, step status, progress checkpoints and verified results.
+mission_status/list/pause/resume/finish/cancel/steer manage it. observe returns
+a current system snapshot and can inspect the screen or configured Home
+Assistant entities only when explicitly requested. watch_add/list/remove and
+events manage opt-in monitoring of CPU, memory, disk, process state and
+Home Assistant entity state. A watch starts a mission only when the user
+supplies its mission text. Desktop actions run through ActionRegistry and the
+existing authorization/confirmation policy.
 ## Internal live-session controls
 
-In addition to the 41 self-describing action modules, the live conversation
+In addition to the 43 self-describing action modules, the live conversation
 runtime contains internal operations for screen capture, camera closure,
 saving memory, monitor management, safe shutdown, and system status.
 These are wired to the active Gemini Live session rather than separate

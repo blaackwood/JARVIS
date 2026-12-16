@@ -21,6 +21,7 @@ _BASE = app_data_dir()
 _lock = threading.Lock()
 _engine = None
 _player = None
+_action_registry = None
 
 
 def tasks_dir() -> Path:
@@ -43,20 +44,37 @@ def _max_parallel() -> int:
         return 2
 
 
-def ensure(player=None):
-    global _engine, _player
+def ensure(player=None, action_registry=None):
+    global _engine, _player, _action_registry
     with _lock:
         if player is not None:
             _player = player
+        if action_registry is not None:
+            _action_registry = action_registry
         if _engine is None:
             from core.tasks.engine import TaskEngine
+            from core.tasks.tools import TaskTools
+
+            def tools_factory(task, profile):
+                if getattr(profile, "name", "") == "mission_commander":
+                    from core.intelligence.mission_tools import MissionTools
+                    return MissionTools(
+                        tasks_dir() / task["id"], profile.tools,
+                        registry=_action_registry, player=_player,
+                        task_id=task["id"], log=print,
+                    )
+                return TaskTools(tasks_dir() / task["id"], profile.tools, log=print)
+
+            # The factory resolves the registry at task start, not engine creation,
+            # so attach() can safely provide it after the UI exists.
             _engine = TaskEngine(tasks_dir(), reports_dir(), [agents_dir()],
-                                 notify=_notify, max_parallel=_max_parallel())
+                                 notify=_notify, max_parallel=_max_parallel(),
+                                 tools_factory=tools_factory)
         return _engine
 
 
-def attach(player):
-    return ensure(player)
+def attach(player, action_registry=None):
+    return ensure(player, action_registry=action_registry)
 
 
 def engine():
