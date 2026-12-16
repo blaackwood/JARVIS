@@ -7,9 +7,6 @@ on:
       - feature/macos-installer
     tags:
       - "v*"
-  pull_request:
-    branches:
-      - main
   workflow_dispatch:
     inputs:
       version:

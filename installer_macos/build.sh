@@ -104,9 +104,9 @@ INFO="$APP/Contents/Info.plist"
 set_plist() {
   key="$1"; value="$2"
   if /usr/libexec/PlistBuddy -c "Print :$key" "$INFO" >/dev/null 2>&1; then
-    /usr/libexec/PlistBuddy -c "Set :$key $value" "$INFO"
+    /usr/libexec/PlistBuddy -c "Set :$key '$value'" "$INFO"
   else
-    /usr/libexec/PlistBuddy -c "Add :$key string $value" "$INFO"
+    /usr/libexec/PlistBuddy -c "Add :$key string '$value'" "$INFO"
   fi
 }
 set_plist CFBundleShortVersionString "$VERSION"
