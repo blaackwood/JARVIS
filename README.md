@@ -136,10 +136,10 @@ with Windows. Those options remain under the user's control in app settings.
   reports what was verified or blocked.
 - **Perception and proactivity:** on-demand system, process, window and screen
   snapshots; optional one-shot visual descriptions (no continuous recording);
-  and opt-in watches for CPU, memory, disk, processes and Home Assistant entities.
+  and opt-in watches for CPU, memory, disk, processes, Home Assistant entities and unified MQTT/Home Assistant ecosystem health.
   Watches can start a user-defined mission when a condition is met.
-- **Smart home:** optional Home Assistant integration for device discovery,
-  proactive alerts, read-only ecosystem health diagnostics, room- and
+- **Smart home:** optional Home Assistant and MQTT integrations for device discovery,
+  proactive alerts, read-only cross-layer MQTT broker/device and Home Assistant health diagnostics, room- and
   floor-aware grouped controls, climate control (temperature, HVAC/fan/swing
   modes and presets), lights, switches, media
   players and fans. Compatible Echo devices can receive JARVIS voice

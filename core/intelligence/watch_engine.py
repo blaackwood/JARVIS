@@ -138,7 +138,7 @@ def _next_calendar_event(events: list[dict], now):
 class WatchEngine:
     """Poll only user-created watches; screen and camera are not watch sources."""
 
-    SOURCES = {"system", "process", "home_assistant", "home_assistant_health", "calendar", "mqtt"}
+    SOURCES = {"system", "process", "home_assistant", "home_assistant_health", "iot_ecosystem_health", "calendar", "mqtt"}
     MAX_EVENTS = 200
     MAX_NOTIFICATION_ATTEMPTS = 5
     INITIAL_RETRY_SECONDS = 15
@@ -287,7 +287,7 @@ class WatchEngine:
         target = str(target or "").strip()
         condition = str(condition or "").strip().lower()
         if source not in self.SOURCES:
-            raise WatchError("source must be system, process, home_assistant, home_assistant_health, calendar or mqtt")
+            raise WatchError("source must be system, process, home_assistant, home_assistant_health, iot_ecosystem_health, calendar or mqtt")
         if not target or len(target) > 160:
             raise WatchError("target is required and must be at most 160 characters")
         if source == "system":
@@ -323,6 +323,24 @@ class WatchEngine:
                     value = None
                 elif not 5 <= value <= 10080:
                     raise WatchError("health stale threshold must be 0 (disabled) or between 5 and 10080 minutes")
+        elif source == "iot_ecosystem_health":
+            if target != "ecosystem" or condition != "has_issues":
+                raise WatchError("IoT ecosystem health watches use target ecosystem and condition has_issues")
+            if value in (None, ""):
+                value = None
+            else:
+                if isinstance(value, bool) or (
+                    isinstance(value, float) and (not math.isfinite(value) or not value.is_integer())
+                ) or (isinstance(value, str) and not value.strip().isdigit()):
+                    raise WatchError("IoT health stale threshold must be 0 (disabled) or whole minutes from 5 to 10080")
+                try:
+                    value = int(value)
+                except (TypeError, ValueError, OverflowError):
+                    raise WatchError("IoT health stale threshold must be 0 (disabled) or whole minutes from 5 to 10080") from None
+                if value == 0:
+                    value = None
+                elif not 5 <= value <= 10080:
+                    raise WatchError("IoT health stale threshold must be 0 (disabled) or between 5 and 10080 minutes")
         elif source == "calendar":
             if target != "next_event" or condition != "within_minutes":
                 raise WatchError("calendar watches use target next_event and condition within_minutes")
@@ -605,6 +623,11 @@ class WatchEngine:
             return bool(current and current.get("start") and
                         float(current.get("minutes_until", 10081)) <= float(watch["value"]))
         if condition == "has_issues":
+            if watch.get("source") == "iot_ecosystem_health":
+                return bool(
+                    isinstance(current, dict)
+                    and current.get("status") in {"attention", "disconnected", "configuration_error"}
+                )
             return bool(
                 isinstance(current, dict)
                 and (not current.get("connected") or int(current.get("issue_count") or 0) > 0)
@@ -634,6 +657,9 @@ class WatchEngine:
                 f"Home Assistant entity {watch['target']} is {current!s} "
                 f"(watch: {watch['condition']} {watch['value']})."
             )
+        if watch["source"] == "iot_ecosystem_health":
+            summary = str((current or {}).get("summary") or "IoT ecosystem issues detected")
+            return "IoT ecosystem health alert: " + summary[:900]
         if watch["source"] == "home_assistant_health":
             counts = current.get("counts") if isinstance(current, dict) else {}
             counts = counts if isinstance(counts, dict) else {}
@@ -678,6 +704,9 @@ class WatchEngine:
             return bool(matching)
         if source == "mqtt":
             return _read_mqtt_device_state(target)
+        if source == "iot_ecosystem_health":
+            from core.intelligence.iot_health import check_iot_ecosystem_health
+            return check_iot_ecosystem_health(stale_after_minutes=watch.get("value"))
         if source == "home_assistant_health":
             from core.intelligence.home_assistant import HomeAssistantClient, HomeAssistantError
             try:

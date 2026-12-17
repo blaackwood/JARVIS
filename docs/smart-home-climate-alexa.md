@@ -83,16 +83,12 @@ One operation controls one domain only. A request such as "desligue tudo no quar
 Room and floor discovery use the Home Assistant WebSocket API. JARVIS includes the `websocket-client` dependency, authenticates with the same long-lived token held in the OS credential vault, verifies TLS for remote HTTPS connections, and closes the socket after each request.
 
 
-## Home Assistant ecosystem health
+## Unified IoT ecosystem health
 
-The **Ecosystem health** panel in **JARVIS > System Workspace > IoT** runs a read-only snapshot of the supported Home Assistant entities. It counts healthy entities and reports the entities Home Assistant marks **unavailable**, entities with an **unknown** state, and numeric sensors with a declared numeric state class that expose an invalid or non-finite reading. It can also report when the configured inventory limit is reached.
+The **Unified IoT ecosystem health** panel in **JARVIS → System Workspace → IoT** checks both integration layers without changing devices. It tests MQTT broker reachability, subscription acknowledgements and state-topic telemetry for registered devices, then checks the Home Assistant API and supported entity states. The same report is available from iot_ecosystem_health (action=check); mqtt_control (action=health) is the MQTT-only diagnostic.
 
-An unavailable state means Home Assistant does not currently have a usable state for the entity. It does not by itself prove that the physical appliance has lost power or failed; check the integration, network and device before diagnosing the hardware.
+The MQTT report distinguishes broker connection loss, rejected or timed-out subscriptions, invalid payloads, unknown/unavailable states and a registered topic that returned no state during the bounded check. The last case means **no telemetry received**, not that the physical device is proven offline. Each value is marked as a retained snapshot or live update; a retained value is only the broker's last known state and is not proof that the device is currently online. When the broker is unreachable, JARVIS cannot inspect individual device states and does not guess. Integrations that have not been configured are labeled **not configured** instead of being treated as failures.
 
-Sensor-age checks are optional. Choose 1 hour, 6 hours, 24 hours or 7 days, or leave **Ignore sensor age** selected. With age checks disabled, an event-driven sensor is not marked unhealthy simply because its value has not changed.
+The Home Assistant section reports unavailable/unknown entities, invalid numeric readings and optional sensor age. Age checks can be set to 1 hour, 6 hours, 24 hours or 7 days, or left disabled. Event-driven sensors are not considered stale when age checks are off.
 
-### Proactive ecosystem alerts
-
-Select **ENABLE PROACTIVE HEALTH ALERTS** to create one persistent aggregate watch. JARVIS checks every five minutes and notifies when supported entities are unavailable/unknown, numeric sensor readings are invalid, the optional sensor-age threshold is exceeded, or the Home Assistant API becomes unreachable or loses authorization. The notification cooldown is 30 minutes and failed notifications use the normal bounded retry policy.
-
-This monitor is opt-in and read-only. It never calls a device service, changes the Home Assistant registry, or repairs/restarts devices. Use **DISABLE PROACTIVE HEALTH ALERTS** to remove it. Individual entity alerts remain available separately.
+Select **ENABLE UNIFIED IOT ALERTS** to create one persistent aggregate watch. JARVIS checks every five minutes and uses a 30-minute notification cooldown with bounded retries. This monitor is opt-in and read-only: it never publishes MQTT commands, calls Home Assistant services, modifies registries or repairs/restarts devices. Individual Home Assistant entity and MQTT device alerts remain separate.

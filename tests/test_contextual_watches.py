@@ -143,6 +143,7 @@ def test_intelligence_tool_schema_exposes_calendar_and_hung_process_watches():
     assert "unresponsive" in props["condition"]["enum"]
     assert "within_minutes" in props["condition"]["enum"]
     assert "home_assistant_health" in props["source"]["enum"]
+    assert "iot_ecosystem_health" in props["source"]["enum"]
     assert "has_issues" in props["condition"]["enum"]
 
 
@@ -452,3 +453,121 @@ def test_home_assistant_ecosystem_health_watch_treats_missing_configuration_as_c
     assert report["issue_count"] == 1
     assert "not configured" in report["summary"]
     assert "credential vault is unavailable" in report["summary"]
+
+
+def test_unified_iot_health_watch_alerts_for_mqtt_or_home_assistant_failures_and_recovers(tmp_path):
+    now = [5000.0]
+    report = [{
+        "status": "attention",
+        "issue_count": 1,
+        "summary": "MQTT broker reachable; one sensor has no state message.",
+        "components": {
+            "mqtt": {"status": "attention"},
+            "home_assistant": {"status": "healthy"},
+        },
+    }]
+    notifications = []
+    engine = WatchEngine(
+        tmp_path / "watches.json",
+        probe=lambda _watch: dict(report[0]),
+        notify=lambda row: notifications.append(row) or True,
+        clock=lambda: now[0],
+        autostart=False,
+    )
+    watch = engine.add(
+        source="iot_ecosystem_health",
+        target="ecosystem",
+        condition="has_issues",
+        interval_seconds=10,
+        cooldown_seconds=60,
+        name="Unified IoT infrastructure health",
+    )
+    first = engine.poll_once()
+    assert len(first) == 1
+    assert first[0]["watch_id"] == watch["id"]
+    assert "MQTT broker reachable" in first[0]["message"]
+    assert len(notifications) == 1
+
+    now[0] += 10
+    report[0] = {
+        "status": "healthy",
+        "issue_count": 0,
+        "summary": "MQTT and Home Assistant are healthy.",
+        "components": {},
+    }
+    assert engine.poll_once() == []
+
+    now[0] += 10
+    report[0] = {
+        "status": "disconnected",
+        "issue_count": 2,
+        "summary": "Both configured integrations are unreachable.",
+        "components": {},
+    }
+    second = engine.poll_once()
+    assert len(second) == 1
+    assert "Both configured integrations are unreachable" in second[0]["message"]
+
+
+def test_unified_iot_health_watch_ignores_integrations_that_are_not_configured(tmp_path):
+    engine = WatchEngine(
+        tmp_path / "watches.json",
+        probe=lambda _watch: {
+            "status": "not_configured",
+            "issue_count": 0,
+            "summary": "No integrations configured.",
+        },
+        clock=lambda: 5000.0,
+        autostart=False,
+    )
+    engine.add(
+        source="iot_ecosystem_health",
+        target="ecosystem",
+        condition="has_issues",
+    )
+    assert engine.poll_once() == []
+
+
+@pytest.mark.parametrize("target,condition,value", [
+    ("mqtt", "has_issues", None),
+    ("ecosystem", "equals", "attention"),
+    ("ecosystem", "has_issues", 4),
+    ("ecosystem", "has_issues", 10081),
+    ("ecosystem", "has_issues", 30.5),
+    ("ecosystem", "has_issues", "later"),
+    ("ecosystem", "has_issues", True),
+])
+def test_unified_iot_health_watch_rejects_invalid_scope_and_thresholds(
+    tmp_path, target, condition, value
+):
+    engine = WatchEngine(tmp_path / "watches.json", autostart=False)
+    with pytest.raises(WatchError):
+        engine.add(
+            source="iot_ecosystem_health",
+            target=target,
+            condition=condition,
+            value=value,
+        )
+
+
+def test_unified_iot_health_watch_reads_the_cross_layer_diagnostic(tmp_path, monkeypatch):
+    from core.intelligence import iot_health
+
+    calls = []
+    monkeypatch.setattr(
+        iot_health,
+        "check_iot_ecosystem_health",
+        lambda stale_after_minutes=None: calls.append(stale_after_minutes) or {
+            "status": "healthy", "issue_count": 0,
+        },
+    )
+    engine = WatchEngine(tmp_path / "watches.json", autostart=False)
+    watch = engine.add(
+        source="iot_ecosystem_health",
+        target="ecosystem",
+        condition="has_issues",
+        value=360,
+    )
+    result = engine._read_source(watch)
+    assert result["status"] == "healthy"
+    assert calls == [360]

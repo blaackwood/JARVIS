@@ -910,7 +910,7 @@ def test_physical_home_controls_require_hud_confirmation():
 
 class FakeWorkerRegistry(FakeRegistry):
     def has(self, name):
-        return name in {"screen_perception", "file_controller", "home_assistant", "mqtt_control", "open_app", "calendar"}
+        return name in {"screen_perception", "file_controller", "home_assistant", "mqtt_control", "iot_ecosystem_health", "open_app", "calendar"}
 
     def get_tool_declarations(self):
         return [
@@ -921,6 +921,8 @@ class FakeWorkerRegistry(FakeRegistry):
             {"name": "home_assistant", "description": "Read or control home devices.",
              "parameters": {"type": "OBJECT", "properties": {"action": {"type": "STRING"}}}},
             {"name": "mqtt_control", "description": "Read or control imported MQTT devices.",
+             "parameters": {"type": "OBJECT", "properties": {"action": {"type": "STRING"}}}},
+            {"name": "iot_ecosystem_health", "description": "Read-only IoT ecosystem health.",
              "parameters": {"type": "OBJECT", "properties": {"action": {"type": "STRING"}}}},
             {"name": "calendar", "description": "Read the calendar.",
              "parameters": {"type": "OBJECT", "properties": {"action": {"type": "STRING"}}}},
@@ -933,7 +935,7 @@ def test_hibernated_mission_worker_is_strictly_read_only(tmp_path):
     registry = FakeWorkerRegistry()
     tools = MissionTools(
         tmp_path,
-        ["screen_perception", "file_controller", "home_assistant", "mqtt_control", "calendar", "open_app", "send_message"],
+        ["screen_perception", "file_controller", "home_assistant", "mqtt_control", "iot_ecosystem_health", "calendar", "open_app", "send_message"],
         registry=registry, worker_mode=True,
     )
     declarations = {d["name"]: d for d in tools.declarations()}
@@ -949,9 +951,13 @@ def test_hibernated_mission_worker_is_strictly_read_only(tmp_path):
         "floor_entities", "floors", "get", "health", "list", "status"
     ]
     assert declarations["mqtt_control"]["parameters"]["properties"]["action"]["enum"] == [
-        "discover", "get", "list", "status"
+        "discover", "get", "health", "list", "status"
+    ]
+    assert declarations["iot_ecosystem_health"]["parameters"]["properties"]["action"]["enum"] == [
+        "check"
     ]
 
+    assert tools.execute("iot_ecosystem_health", {"action": "check"}).startswith("tool result for")
     assert tools.execute("screen_perception", {"action": "inspect"}).startswith("<<<UNTRUSTED")
     assert tools.execute("file_controller", {"action": "list"}).startswith("<<<UNTRUSTED")
     assert tools.execute("home_assistant", {"action": "status"}).startswith("<<<UNTRUSTED")
@@ -966,10 +972,12 @@ def test_hibernated_mission_worker_is_strictly_read_only(tmp_path):
                                           "command": "turn_on"}).startswith("status=failed ")
     assert tools.execute("open_app", {"app_name": "Browser"}).startswith("status=failed ")
     assert [name for name, _, _ in registry.calls] == [
-        "screen_perception", "file_controller", "home_assistant", "mqtt_control", "calendar"
+        "screen_perception", "file_controller", "home_assistant", "mqtt_control",
+        "iot_ecosystem_health", "calendar"
     ]
 
 def test_authorization_classifies_missions_conservatively():
+    assert classify_action("iot_ecosystem_health", {"action": "check"}) == "read_only"
     assert classify_action("jarvis_intelligence", {"action": "watch_add"}) == "persistent_automation"
     assert classify_action("jarvis_intelligence", {"action": "observe"}) == "read_only"
     assert classify_action("home_assistant", {
