@@ -48,7 +48,8 @@ _MEMORY_PATH  = _BASE / "memory" / "long_term.json"
 
 def _load_config() -> dict:
     try:
-        return json.loads(_CONFIG_PATH.read_text(encoding="utf-8"))
+        from memory.config_manager import load_api_keys
+        return load_api_keys()
     except Exception:
         return {}
 
@@ -62,7 +63,8 @@ def _get_os() -> str:
 
 
 def _get_api_key() -> str:
-    return _load_config().get("gemini_api_key", "")
+    from memory.config_manager import get_gemini_key
+    return get_gemini_key()
 
 _SAFE_SCREENSHOT_ROOTS = (
     Path.home(),

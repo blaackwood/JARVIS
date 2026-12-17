@@ -27,7 +27,12 @@ def _check(name: str, label: str, status: str, detail: str) -> dict:
 
 def _json(path: Path):
     try:
-        return json.loads(path.read_text(encoding="utf-8")), ""
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if path.name == "api_keys.json" and isinstance(data, dict):
+            # Health diagnostics need preferences only. Never retain a secret
+            # value in the report/config context.
+            data.pop("gemini_api_key", None)
+        return data, ""
     except FileNotFoundError:
         return None, "file missing"
     except Exception as exc:

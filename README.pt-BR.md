@@ -193,10 +193,13 @@ configuração e limites.
   arquivos e conteúdo de tela/câmera podem ser enviados ao provedor quando
   você solicita essas funções.
 
-A chave fica em config/api_keys.json e, nesta versão, é armazenada em texto
-simples dentro da sua instalação. Proteja sua conta do Windows e nunca envie
-esse arquivo a issues, fóruns ou outras pessoas. Consulte SECURITY.md para
-mais detalhes.
+A chave da API Gemini é armazenada no cofre nativo de credenciais do sistema
+(Windows Credential Locker, macOS Keychain ou Linux Secret Service/KWallet).
+Ela não é gravada em config/api_keys.json. Chaves antigas em texto simples são
+migradas no primeiro acesso e removidas do JSON somente depois que o cofre
+confirma a gravação. Se não houver um cofre compatível, o JARVIS bloqueia a
+operação e preserva o arquivo antigo, sem criar outra cópia em texto simples.
+Consulte SECURITY.md para mais detalhes.
 
 ## Recursos opcionais
 

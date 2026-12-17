@@ -31,9 +31,8 @@ from datetime import datetime
 from core import gemini
 
 def _get_api_key() -> str:
-    config_path = app_data_dir() / "config" / "api_keys.json"
-    with open(config_path, "r", encoding="utf-8") as f:
-        return json.load(f)["gemini_api_key"]
+    from memory.config_manager import get_gemini_key
+    return get_gemini_key()
 
 
 def _gemini_client(tier: str = gemini.SMART):

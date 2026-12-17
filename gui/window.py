@@ -793,7 +793,7 @@ class MainWindow(QMainWindow):
             cam_idx = 0
             try:
                 import json as _j
-                cfg = _j.loads((CONFIG_DIR / "api_keys.json").read_text())
+                cfg = _read_full_config()
                 cam_idx = int(cfg.get("camera_index", 0))
             except Exception:
                 pass
@@ -3880,10 +3880,14 @@ class MainWindow(QMainWindow):
             self._state_chip.set_state(state)
 
     def _check_config(self) -> bool:
-        """Only release the main JARVIS interface after a Gemini key is saved."""
+        """Only release the main JARVIS interface after a Gemini key is in the OS vault."""
         d = _read_full_config()
-        key = str(d.get("gemini_api_key") or "").strip()
-        return bool(d.get("os_system") and len(key) >= 20)
+        try:
+            from memory.config_manager import has_gemini_key
+            secure_key_present = has_gemini_key()
+        except Exception:
+            secure_key_present = False
+        return bool(d.get("os_system") and secure_key_present)
 
     def _show_setup(self):
         """Open initial configuration only inside the new JARVIS workspace.

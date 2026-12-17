@@ -457,7 +457,7 @@ EN_TO_PT.update({
     "Installation": "Instalação",
     "The operating system is stored locally with your preferences.": "O sistema operacional é armazenado localmente junto das suas preferências.",
     "Operating system": "Sistema operacional",
-    "The key is checked with Google before it is saved. It stays on this computer in config/api_keys.json and must never be committed to Git.": "A chave é validada com o Google antes de ser salva. Ela permanece neste computador em config/api_keys.json e nunca deve ser enviada ao Git.",
+    "The key is checked with Google and saved in your operating-system credential vault (Windows Credential Locker, macOS Keychain or Linux Secret Service).": "A chave é validada com o Google e salva no cofre de credenciais do sistema operacional (Windows Credential Locker, macOS Keychain ou Linux Secret Service).",
     "VALIDATE AND CONNECT": "VALIDAR E CONECTAR",
     "Use a valid hexadecimal color, for example #8262ff.": "Use uma cor hexadecimal válida, por exemplo #8262ff.",
     "Identity saved. The JARVIS interface has been updated.": "Identidade salva. A interface do JARVIS foi atualizada.",
@@ -490,7 +490,7 @@ EN_TO_PT.update({
     "INSTALLATION": "INSTALAÇÃO",
     "The operating system is stored locally with your preferences.": "O sistema operacional é armazenado localmente junto das suas preferências.",
     "OPERATING SYSTEM": "SISTEMA OPERACIONAL",
-    "The key is checked with Google before it is saved. It stays on this computer in config/api_keys.json and must never be committed to Git.": "A chave é validada com o Google antes de ser salva. Ela permanece neste computador em config/api_keys.json e nunca deve ser enviada ao Git.",
+    "The key is checked with Google and saved in your operating-system credential vault (Windows Credential Locker, macOS Keychain or Linux Secret Service).": "A chave é validada com o Google e salva no cofre de credenciais do sistema operacional (Windows Credential Locker, macOS Keychain ou Linux Secret Service).",
     "VALIDATE AND CONNECT": "VALIDAR E CONECTAR",
     # Voice and audio
     "VOICE AND AUDIO": "VOZ E ÁUDIO",

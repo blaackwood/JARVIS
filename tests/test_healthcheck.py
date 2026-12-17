@@ -17,7 +17,7 @@ class HealthcheckTests(unittest.TestCase):
         (root / "plugins").mkdir()
         (root / "config" / "api_keys.json").write_text(
             json.dumps({"providers": {"mode": "gemini", "coding": "openai_compat@omniroute"},
-                        "api_key": "DO_NOT_PRINT_THIS"}),
+                        "gemini_api_key": "DO_NOT_PRINT_THIS"}),
             encoding="utf-8",
         )
         (root / "memory" / "long_term.json").write_text(

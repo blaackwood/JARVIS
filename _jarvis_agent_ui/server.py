@@ -227,10 +227,24 @@ def _codex_accounts_public():
 
 # ----------------------------------------------------------------- config / provedores
 def load_cfg():
+    """Load non-secret settings; API credentials stay in the OS vault."""
     try:
-        return json.loads(CFG.read_text("utf-8"))
+        from memory.config_manager import load_api_keys
+        return load_api_keys()
     except Exception:
         return {}
+
+
+def _gemini_key() -> str:
+    try:
+        from memory.config_manager import get_gemini_key
+        return get_gemini_key()
+    except Exception:
+        return ""
+
+
+def _has_gemini_key() -> bool:
+    return bool(_gemini_key())
 
 
 def omni_key():
@@ -258,6 +272,9 @@ def collect_secrets():
         elif isinstance(o, str) and len(o) >= 8 and any(s in k.lower() for s in ("key", "token", "secret", "pass")):
             out.add(o)
     walk(load_cfg())
+    gemini_secret = _gemini_key()
+    if gemini_secret:
+        out.add(gemini_secret)
     if omni_key():
         out.add(omni_key())
     return out
@@ -282,7 +299,7 @@ def provider_ready(pid, cfg=None):
         return False
     key = (c.get("api_key") or
            (omni_key() if "omniroute" in base_id else "") or
-           (cfg.get("gemini_api_key", "") if "gemini" in base_id else ""))
+           (_gemini_key() if "gemini" in base_id else ""))
     if key:
         return True
     # Ollama is the only configured OpenAI-compatible local provider that does not
@@ -315,7 +332,7 @@ def prov_list():
     # Não mostrar/usar OmniRoute como padrão quando seu endpoint local estiver offline.
     if default and "omniroute" in str(default).lower():
         gem = "openai_compat@gemini"
-        if gem in d.get("creds", {}) and load_cfg().get("gemini_api_key"):
+        if gem in d.get("creds", {}) and _has_gemini_key():
             try:
                 import socket
                 from urllib.parse import urlsplit
@@ -352,7 +369,7 @@ def resolve(pid, text="", atts=None):
     c = load_cfg().get("providers", {}).get("creds", {}).get(pid)
     if not c:
         raise RuntimeError("provedor não encontrado: %s" % pid)
-    key = c.get("api_key") or (omni_key() if "omniroute" in pid else "") or (load_cfg().get("gemini_api_key", "") if "gemini" in pid else "")
+    key = c.get("api_key") or (omni_key() if "omniroute" in pid else "") or (_gemini_key() if "gemini" in pid else "")
     base, model = c["base_url"].rstrip("/"), forced or c.get("model", "")
     if not model:
         try:
@@ -2020,7 +2037,7 @@ def fallback_chain(pid, text="", atts=None):
         # Se for OmniRoute local e a porta não aceitar conexão, usar Gemini configurado como primeiro fallback.
         if is_coding(text, atts) and "omniroute" in str(pid).lower():
             gem = "openai_compat@gemini"
-            if gem in cfg.get("creds", {}) and (cfg.get("gemini_api_key") or load_cfg().get("gemini_api_key")):
+            if gem in cfg.get("creds", {}) and _has_gemini_key():
                 try:
                     import socket
                     from urllib.parse import urlsplit
