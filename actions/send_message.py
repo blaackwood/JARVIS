@@ -1,4 +1,5 @@
 import json
+import platform
 import subprocess
 import sys
 import threading
@@ -31,11 +32,20 @@ def _base_dir() -> Path:
     return Path(__file__).resolve().parent.parent
 
 def _get_os() -> str:
+    detected = {"Windows": "windows", "Darwin": "mac", "Linux": "linux"}.get(
+        platform.system(), "linux"
+    )
     try:
         from memory.config_manager import load_api_keys
-        return str(load_api_keys().get("os_system", "windows")).lower()
+        return str(load_api_keys().get("os_system") or detected).lower()
     except Exception:
-        return "windows"
+        return detected
+
+
+def _shortcut_key(key: str) -> str:
+    """Use the native shortcut modifier for the computer running JARVIS."""
+    from core.screenact import normalise_key
+    return normalise_key(key)
 
 
 def _require_pyautogui():
@@ -46,8 +56,7 @@ def _require_pyautogui():
 def _paste_text(text: str) -> None:
     _require_pyautogui()
 
-    os_name = _get_os()
-    paste_hotkey = ("command", "v") if os_name == "mac" else ("ctrl", "v")
+    paste_hotkey = (_shortcut_key("ctrl"), "v")
 
     if _PYPERCLIP:
         pyperclip.copy(text)
@@ -60,8 +69,7 @@ def _paste_text(text: str) -> None:
 
 def _clear_and_paste(text: str) -> None:
     _require_pyautogui()
-    os_name = _get_os()
-    select_all = ("command", "a") if os_name == "mac" else ("ctrl", "a")
+    select_all = (_shortcut_key("ctrl"), "a")
     pyautogui.hotkey(*select_all)
     time.sleep(0.1)
     pyautogui.press("delete")
@@ -131,8 +139,7 @@ def _open_browser_url(url: str) -> bool:
 
 def _search_in_app(query: str) -> None:
     _require_pyautogui()
-    os_name = _get_os()
-    search_hotkey = ("command", "f") if os_name == "mac" else ("ctrl", "f")
+    search_hotkey = (_shortcut_key("ctrl"), "f")
 
     pyautogui.hotkey(*search_hotkey)
     time.sleep(0.5)

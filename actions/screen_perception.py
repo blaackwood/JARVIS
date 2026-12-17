@@ -130,8 +130,9 @@ def screen_perception(parameters: dict, player=None, speak=None) -> str:
 TOOL = {
     "name": "screen_perception",
     "description": (
-        "Read the current foreground application through Windows accessibility "
-        "and interact with visible controls by exact label. Use action=inspect "
+        "Read the current foreground application through native accessibility "
+        "(Windows UIA, macOS AX or Linux AT-SPI) and interact with visible controls "
+        "by exact label. Use action=inspect "
         "first to see visible controls. If inspection returns SCREEN_UNAVAILABLE, do not give up: "
         "use screen_process with angle='screen' to inspect the actual screenshot, then use "
         "computer_control action='screen_find' or 'screen_click' to locate a described visual target. "
@@ -151,7 +152,7 @@ TOOL = {
             "role": {"type": "STRING", "description": "Optional role filter, e.g. button, link, edit"},
             "text": {"type": "STRING", "description": "Text to enter when action=type"},
             "clear_first": {"type": "BOOLEAN", "description": "Clear the named edit field before typing; default false"},
-            "key": {"type": "STRING", "description": "Key or chord, e.g. enter or ctrl+l"},
+            "key": {"type": "STRING", "description": "Key or chord, e.g. enter or ctrl+l. Generic Ctrl/Cmd shortcut modifiers are mapped to the native platform (Command on macOS). Use macctrl only when the physical Control key is required on macOS."},
             "direction": {"type": "STRING", "description": "Scroll direction: up, down, left, right"},
             "amount": {"type": "INTEGER", "description": "Scroll amount from 1 to 10"},
             "expect_text": {"type": "STRING", "description": "Optional visible text that must appear after the action to count as verified"}
