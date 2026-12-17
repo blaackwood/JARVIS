@@ -96,6 +96,10 @@ class SingleVisualSkinTests(unittest.TestCase):
         self.assertIn('client.list_supported_entities(limit=500)', workspace)
         self.assertIn('home_assistant_discovery_finished.connect(self._on_home_assistant_discovery_finished)', workspace)
         self.assertIn('def _on_home_assistant_discovery_finished(self, rows, error):', workspace)
+        self.assertIn('self._iot_ha_area_discover.clicked.connect(self._iot_discover_home_assistant_areas)', workspace)
+        self.assertIn('client.list_areas(limit=200)', workspace)
+        self.assertIn('def _iot_show_home_assistant_area(self, *_args):', workspace)
+        self.assertIn('home_assistant_area_entities_finished.connect(self._on_home_assistant_area_entities_finished)', workspace)
         self.assertIn('self._iot_ha_watch_add.clicked.connect(self._iot_ha_add_watch)', workspace)
         self.assertIn('def _iot_ha_add_watch(self):', workspace)
         self.assertIn('def _iot_ha_remove_watch(self):', workspace)
@@ -109,6 +113,12 @@ class SingleVisualSkinTests(unittest.TestCase):
         self.assertIn('def _iot_mqtt_add_watch(self):', workspace)
         self.assertIn('def _iot_mqtt_remove_watch(self):', workspace)
 
+    def test_macos_installer_is_manual_only_until_release_preparation(self):
+        workflow = (ROOT / ".github" / "workflows" / "macos-installer.yml").read_text(encoding="utf-8")
+        self.assertIn("workflow_dispatch:", workflow)
+        self.assertNotIn("  push:", workflow)
+        self.assertNotIn("  pull_request:", workflow)
+
+
 if __name__ == "__main__":
     unittest.main()
-

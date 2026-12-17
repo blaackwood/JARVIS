@@ -179,13 +179,27 @@ Controls YouTube. Use for: playing videos, summarizing a video's content, gettin
 
 ## home_assistant
 
-Optional Home Assistant REST integration. action=status checks configuration;
-list/get read entity states; call supports only reversible allow-listed services:
-light.turn_on/off/toggle, switch.turn_on/off/toggle, climate.set_temperature,
-selected media_player controls, and fan controls. Switch, climate and fan commands require JARVIS HUD confirmation. Requires
-JARVIS_HOME_ASSISTANT_URL and JARVIS_HOME_ASSISTANT_TOKEN in the process
-environment. Locks, alarms, covers, garage doors and arbitrary services are
-not exposed.
+Optional Home Assistant integration. action=status checks configuration;
+discover/list/get read supported entities and their states. Climate controls
+include target temperature, supported HVAC/fan/swing modes, presets and on/off
+where the entity exposes those capabilities. JARVIS validates device-reported
+options and state feedback before reporting success.
+
+action=areas and action=area_entities read the Home Assistant area registry
+and inspect supported entities assigned to a room. action=area_control can
+apply one allow-listed service to one device domain in a room (lights, switches,
+climate, fans or media players). It shows the exact affected devices in the HUD,
+requires confirmation, rechecks room membership after approval, limits each
+group to 30 devices and verifies each result. A changed room membership aborts
+the operation. Sensors remain read-only; locks, alarms, covers, garage doors
+and arbitrary services are not exposed.
+
+action=alexa_targets lists explicitly configured Alexa Devices Speak/Announce
+entities; action=announce can send sanitized plain text to a discovered Echo
+after confirmation. Playback is reported unverified. Configure Home Assistant
+URL and token in the JARVIS IoT workspace; secrets stay in the OS credential
+vault. The app uses REST plus its authenticated WebSocket API for room
+discovery.
 
 ## jarvis_intelligence
 
