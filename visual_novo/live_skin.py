@@ -887,6 +887,7 @@ class LiveSkin(NovoVisual):
             op("memory", "Memória", "Inspecione o que o JARVIS guardou", lambda: self.open_workspace("memory"), (176, 156, 255)),
             op("plugins", "Extensões", "Gerencie as capacidades instaladas", lambda: self.open_workspace("plugins"), (255, 130, 150)),
             op("pluginset", "Configuração de extensões", "Ajuste os módulos conectados", lambda: self.open_workspace("plugin_settings"), (120, 190, 255)),
+            op("iot", "Ecossistema IoT", "Configure MQTT, Home Assistant, ESP32 e sensores", lambda: self.open_workspace("iot"), (60, 255, 200)),
             op("engine", "Motor e provedores", "Rotas de escuta, raciocínio e fala", lambda: self.open_workspace("engine"), (255, 176, 64)),
         ]
 

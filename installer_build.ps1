@@ -59,7 +59,7 @@ if (-not $HeadlessExecutable -or -not $HeadlessLicense) {
 }
 
 Write-Host "Building JARVIS desktop application..."
-& $Py -m PyInstaller --noconfirm --clean --onedir --windowed --name JARVIS --contents-directory . --distpath "$D\main" --workpath "$W\main" --specpath $B --icon "$P\config\jarvis.ico" --add-data "$P\actions;actions" --add-data "$P\agents;agents" --add-data "$P\plugins;plugins" --add-data "$P\providers;providers" --add-data "$P\dashboard;dashboard" --add-data "$P\tools;tools" --add-data "$P\.agents;.agents" --add-data "$P\core\prompt.txt;core" --add-data "$P\core\face_model.obj;core" --add-data "$P\config\jarvis.ico;config" --collect-all google.genai --collect-all openwakeword --collect-all cv2 --collect-submodules core --collect-submodules memory --collect-submodules gui --collect-submodules visual_novo --hidden-import win32timezone --hidden-import pywintypes --hidden-import pythoncom main.py
+& $Py -m PyInstaller --noconfirm --clean --onedir --windowed --name JARVIS --contents-directory . --distpath "$D\main" --workpath "$W\main" --specpath $B --icon "$P\config\jarvis.ico" --add-data "$P\actions;actions" --add-data "$P\agents;agents" --add-data "$P\plugins;plugins" --add-data "$P\providers;providers" --add-data "$P\dashboard;dashboard" --add-data "$P\tools;tools" --add-data "$P\.agents;.agents" --add-data "$P\core\prompt.txt;core" --add-data "$P\core\face_model.obj;core" --add-data "$P\config\jarvis.ico;config" --collect-all google.genai --collect-all openwakeword --collect-all cv2 --collect-all keyring --collect-submodules keyring.backends --collect-submodules core --collect-submodules memory --collect-submodules gui --collect-submodules visual_novo --hidden-import win32timezone --hidden-import pywintypes --hidden-import pythoncom main.py
 if ($LASTEXITCODE -ne 0) { throw "JARVIS application build failed ($LASTEXITCODE)" }
 
 Write-Host "Building isolated wake-word/tray process..."
@@ -67,7 +67,7 @@ Write-Host "Building isolated wake-word/tray process..."
 if ($LASTEXITCODE -ne 0) { throw "Wake daemon build failed ($LASTEXITCODE)" }
 
 Write-Host "Building isolated background-task process..."
-& $Py -m PyInstaller --noconfirm --clean --onefile --windowed --name JARVIS-Tasks --distpath "$D\tasks" --workpath "$W\tasks" --specpath $B --collect-submodules core.tasks --collect-submodules core.intelligence --collect-submodules core.routines --collect-submodules actions --collect-all google.genai --hidden-import httpx task_worker.py
+& $Py -m PyInstaller --noconfirm --clean --onefile --windowed --name JARVIS-Tasks --distpath "$D\tasks" --workpath "$W\tasks" --specpath $B --collect-submodules core.tasks --collect-submodules core.intelligence --collect-submodules core.routines --collect-submodules actions --collect-all keyring --collect-submodules keyring.backends --collect-all google.genai --hidden-import httpx task_worker.py
 if ($LASTEXITCODE -ne 0) { throw "Task worker build failed ($LASTEXITCODE)" }
 
 Copy-Item "$D\main\JARVIS\*" $Out -Recurse -Force

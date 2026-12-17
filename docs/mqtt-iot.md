@@ -2,6 +2,12 @@
 
 This guide connects JARVIS to devices through an existing MQTT broker. JARVIS is an MQTT client; it does not install, host or expose a broker. A common home setup is a Mosquitto broker on the same private network or a Home Assistant installation with an MQTT broker add-on.
 
+## Configure it in the JARVIS interface
+
+Open the existing holographic system workspace and select **IOT** (also available as the **IOT ECOSYSTEM** card on the overview screen). The page contains both the MQTT broker form and the Home Assistant connection form. Enter the broker host, port, TLS option and optional username/password; add each device with an alias, type, state topic and, for a supported actuator, its fixed command topic and ON/OFF payloads. Select **SAVE CONFIGURATION**, then **TEST BROKER CONNECTION**. The test opens and closes a broker session without publishing a device command. Home Assistant has separate URL/token fields and a separate API connection test which does not invoke any device service.
+
+Passwords and Home Assistant tokens are saved in the operating-system credential vault (Windows Credential Manager, macOS Keychain or Linux Secret Service). They are not written to the local config/iot_settings.json file or repository. Leave a password/token field blank to keep the previously saved secret. Environment variables remain supported as an override for existing installations.
+
 ## 1. Prepare a broker account
 
 Create a dedicated MQTT user for JARVIS and, separately, a device user for each device group where practical. Limit broker ACLs to the exact topics used by that device. Do not give a demonstration ESP32 or Raspberry Pi the broker administrator account. Keep the broker password out of source control.

@@ -307,3 +307,35 @@ def test_mqtt_tool_schema_only_exposes_safe_operations():
     assert properties["command"]["enum"] == ["turn_on", "turn_off"]
     assert "topic" not in properties
     assert "payload" not in properties
+
+
+def test_connection_opens_and_closes_a_session_without_device_commands():
+    bridge, client, _mqtt = _bridge()
+    result = bridge.test_connection()
+    assert result == {
+        "connected": True,
+        "broker": "mqtt.example.test",
+        "port": 8883,
+        "tls": True,
+        "devices": 2,
+    }
+    assert client.published == []
+    assert client.subscriptions == []
+    assert client.disconnected is True
+
+
+def test_broker_connection_can_be_tested_before_registering_devices():
+    env = _env()
+    env["JARVIS_MQTT_DEVICES_JSON"] = "{}"
+    client = FakeClient()
+    mqtt = FakeMQTT()
+    bridge = MQTTBridge(
+        env=env,
+        client_factory=lambda: (client, mqtt),
+        timeout=1,
+    )
+    assert bridge.broker_configured is True
+    assert bridge.configured is False
+    result = bridge.test_connection()
+    assert result["connected"] is True
+    assert result["devices"] == 0

@@ -1,7 +1,8 @@
 """Allow-listed MQTT bridge for explicitly configured home devices.
 
-Credentials and device topics are read only from process environment. The
-bridge never accepts arbitrary topics or payloads from the model.
+Broker settings can come from the local IoT workspace or environment
+variables. Passwords are retrieved from the OS credential vault; the bridge
+never accepts arbitrary topics or payloads from the model.
 """
 from __future__ import annotations
 
@@ -123,17 +124,38 @@ class MQTTBridge:
     """Short-lived MQTT operations against a fixed device allow-list."""
 
     def __init__(self, *, env=None, timeout: float = 4.0, client_factory=None):
-        self._env = os.environ if env is None else env
+        self._env = dict(os.environ) if env is None else env
+        stored = {}
+        if env is None:
+            try:
+                from core.intelligence.mqtt_settings import load_mqtt_settings
+                stored = load_mqtt_settings()
+            except Exception as exc:
+                raise MQTTBridgeError(str(exc)[:220]) from None
+
+        def setting(env_key, stored_key, default):
+            return self._env.get(env_key, stored.get(stored_key, default))
+
         self.timeout = max(1.0, min(10.0, float(timeout)))
-        self.host = str(self._env.get("JARVIS_MQTT_HOST", "")).strip()
-        self.username = str(self._env.get("JARVIS_MQTT_USERNAME", ""))
-        self.password = str(self._env.get("JARVIS_MQTT_PASSWORD", ""))
-        raw_tls = str(self._env.get("JARVIS_MQTT_TLS", "true")).strip().lower()
+        self.host = str(setting("JARVIS_MQTT_HOST", "host", "")).strip()
+        self.username = str(setting("JARVIS_MQTT_USERNAME", "username", ""))
+        if "JARVIS_MQTT_PASSWORD" in self._env:
+            self.password = str(self._env.get("JARVIS_MQTT_PASSWORD") or "")
+        elif env is None and self.username:
+            try:
+                from core.intelligence.mqtt_settings import get_mqtt_password
+                self.password = get_mqtt_password()
+            except Exception as exc:
+                raise MQTTBridgeError(str(exc)[:220]) from None
+        else:
+            self.password = ""
+        raw_tls_value = setting("JARVIS_MQTT_TLS", "tls", True)
+        raw_tls = str(raw_tls_value).strip().lower()
         if raw_tls not in {"1", "true", "yes", "on", "0", "false", "no", "off"}:
             raise MQTTBridgeError("JARVIS_MQTT_TLS must be true or false.")
         self.use_tls = raw_tls in {"1", "true", "yes", "on"}
         try:
-            self.port = int(self._env.get("JARVIS_MQTT_PORT", 8883 if self.use_tls else 1883))
+            self.port = int(setting("JARVIS_MQTT_PORT", "port", 8883 if self.use_tls else 1883))
         except (TypeError, ValueError):
             raise MQTTBridgeError("JARVIS_MQTT_PORT must be a number from 1 to 65535.") from None
         if not 1 <= self.port <= 65535:
@@ -148,13 +170,21 @@ class MQTTBridge:
             raise MQTTBridgeError("JARVIS_MQTT_HOST must be a plain hostname or IP address.")
         if self.host and not self.use_tls and not _local_host(self.host):
             raise MQTTBridgeError("Unencrypted MQTT is allowed only for localhost or a private/local host. Enable TLS for remote brokers.")
-        self.ca_file = str(self._env.get("JARVIS_MQTT_TLS_CA", "")).strip()
-        self.devices = _parse_devices(str(self._env.get("JARVIS_MQTT_DEVICES_JSON", "")))
+        self.ca_file = str(setting("JARVIS_MQTT_TLS_CA", "tls_ca", "")).strip()
+        if "JARVIS_MQTT_DEVICES_JSON" in self._env:
+            devices_raw = str(self._env.get("JARVIS_MQTT_DEVICES_JSON") or "")
+        else:
+            devices_raw = json.dumps(stored.get("devices") or {}, ensure_ascii=False)
+        self.devices = _parse_devices(devices_raw)
         self._client_factory = client_factory
 
     @property
+    def broker_configured(self) -> bool:
+        return bool(self.host)
+
+    @property
     def configured(self) -> bool:
-        return bool(self.host and self.devices)
+        return bool(self.broker_configured and self.devices)
 
     def status(self) -> dict:
         try:
@@ -164,6 +194,8 @@ class MQTTBridge:
             client_available = False
         return {
             "configured": self.configured,
+            "broker_configured": self.broker_configured,
+            "device_registry_configured": bool(self.devices),
             "broker": self.host or None,
             "port": self.port,
             "tls": self.use_tls,
@@ -171,7 +203,7 @@ class MQTTBridge:
             "devices": len(self.devices),
             "mqtt_library_available": client_available,
             "message": None if self.configured else (
-                "Set JARVIS_MQTT_HOST and JARVIS_MQTT_DEVICES_JSON in the JARVIS process environment."
+                "Set the MQTT broker and device registry in the JARVIS IoT workspace."
             ),
         }
 
@@ -231,6 +263,20 @@ class MQTTBridge:
         finally:
             self._disconnect(client)
 
+    def test_connection(self) -> dict:
+        """Open a short-lived broker session without publishing or subscribing."""
+        client, _mqtt = self._connect()
+        try:
+            return {
+                "connected": True,
+                "broker": self.host,
+                "port": self.port,
+                "tls": self.use_tls,
+                "devices": len(self.devices),
+            }
+        finally:
+            self._disconnect(client)
+
     def command(self, alias: str, command: str) -> dict:
         device = self._device(alias)
         command = str(command or "").strip().lower()
@@ -266,8 +312,8 @@ class MQTTBridge:
         return device
 
     def _new_client(self):
-        if not self.configured:
-            raise MQTTBridgeError("MQTT is not configured. Set the broker and at least one device in the environment.")
+        if not self.broker_configured:
+            raise MQTTBridgeError("MQTT broker is not configured. Set the broker host in the JARVIS IoT workspace.")
         if self._client_factory:
             return self._client_factory()
         try:
