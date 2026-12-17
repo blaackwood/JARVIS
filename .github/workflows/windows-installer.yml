@@ -35,6 +35,32 @@ jobs:
             throw "Release tag $tagVersion does not match APP_VERSION $($match.Groups[1].Value)."
           }
 
+      - name: Prepare Python build dependencies and cache key
+        id: build-deps
+        shell: pwsh
+        run: |
+          $venv = Join-Path $env:GITHUB_WORKSPACE ".venv"
+          $py = Join-Path $venv "Scripts\python.exe"
+          if (-not (Test-Path $py)) {
+            py -3.13 -m venv $venv
+            if ($LASTEXITCODE -ne 0) { throw "Could not create the Python 3.13 build environment." }
+          }
+          & $py -m pip install --upgrade pip
+          if ($LASTEXITCODE -ne 0) { throw "pip upgrade failed ($LASTEXITCODE)" }
+          & $py -m pip install -r requirements.txt pyinstaller
+          if ($LASTEXITCODE -ne 0) { throw "JARVIS build dependencies failed to install ($LASTEXITCODE)" }
+          $playwrightVersion = & $py -c "from importlib.metadata import version; print(version('playwright'))"
+          if ($LASTEXITCODE -ne 0 -or -not $playwrightVersion) { throw "Could not determine the installed Playwright version." }
+          "playwright-version=$($playwrightVersion.Trim())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "JARVIS_BUILD_DEPS_READY=1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "JARVIS_PRESERVE_PLAYWRIGHT_CACHE=1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Cache Playwright Chromium Headless Shell
+        uses: actions/cache@v4
+        with:
+          path: installer_build/browser-store
+          key: playwright-headless-${{ runner.os }}-${{ runner.arch }}-${{ steps.build-deps.outputs.playwright-version }}
+
       - name: Install Inno Setup 6
         shell: pwsh
         run: choco install innosetup --yes --no-progress
@@ -100,6 +126,24 @@ jobs:
             exit 1
           fi
           echo "JARVIS_VERSION=$TAG_VERSION" >> "$GITHUB_ENV"
+
+      - name: Prepare Python build dependencies and cache key
+        id: build-deps
+        shell: bash
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install -r requirements.txt pyinstaller
+          PLAYWRIGHT_VERSION="$(python3 -c 'from importlib.metadata import version; print(version("playwright"))')"
+          test -n "$PLAYWRIGHT_VERSION"
+          echo "playwright-version=$PLAYWRIGHT_VERSION" >> "$GITHUB_OUTPUT"
+          echo "JARVIS_BUILD_DEPS_READY=1" >> "$GITHUB_ENV"
+          echo "JARVIS_PRESERVE_PLAYWRIGHT_CACHE=1" >> "$GITHUB_ENV"
+
+      - name: Cache Playwright Chromium Headless Shell
+        uses: actions/cache@v4
+        with:
+          path: installer_macos/build/ms-playwright
+          key: playwright-headless-${{ runner.os }}-${{ runner.arch }}-${{ steps.build-deps.outputs.playwright-version }}
 
       - name: Install native audio dependency
         run: brew install portaudio

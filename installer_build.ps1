@@ -30,11 +30,15 @@ if ($PythonVersion.Trim() -ne "3.13") {
     throw "Release builds require Python 3.13; found $PythonVersion."
 }
 
-Write-Host "Installing JARVIS runtime and packaging dependencies..."
-& $Py -m pip install --upgrade pip
-if ($LASTEXITCODE -ne 0) { throw "pip upgrade failed ($LASTEXITCODE)" }
-& $Py -m pip install -r requirements.txt pyinstaller
-if ($LASTEXITCODE -ne 0) { throw "JARVIS build dependencies failed to install ($LASTEXITCODE)" }
+if ($env:JARVIS_BUILD_DEPS_READY -ne "1") {
+    Write-Host "Installing JARVIS runtime and packaging dependencies..."
+    & $Py -m pip install --upgrade pip
+    if ($LASTEXITCODE -ne 0) { throw "pip upgrade failed ($LASTEXITCODE)" }
+    & $Py -m pip install -r requirements.txt pyinstaller
+    if ($LASTEXITCODE -ne 0) { throw "JARVIS build dependencies failed to install ($LASTEXITCODE)" }
+} else {
+    Write-Host "Using the verified Python build environment prepared by CI."
+}
 
 foreach ($Path in @($D,$W,$Out)) {
     if (Test-Path $Path) { Remove-Item $Path -Recurse -Force }
@@ -43,9 +47,9 @@ New-Item -ItemType Directory -Force -Path $D,$W,$Out | Out-Null
 
 # Bundle only the Chromium Headless Shell required by local browser QA.
 # Interactive browser automation launches the user's own installed Chrome/Edge/Firefox.
-# Use a clean cache so the browser revision always matches the installed Playwright.
+# CI caches this folder by exact Playwright version and runner architecture; local builds stay clean.
 $BrowserStore = Join-Path $B "browser-store"
-if (Test-Path $BrowserStore) { Remove-Item $BrowserStore -Recurse -Force }
+if ($env:JARVIS_PRESERVE_PLAYWRIGHT_CACHE -ne "1" -and (Test-Path $BrowserStore)) { Remove-Item $BrowserStore -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $BrowserStore | Out-Null
 $PreviousBrowserPath = $env:PLAYWRIGHT_BROWSERS_PATH
 $env:PLAYWRIGHT_BROWSERS_PATH = $BrowserStore
