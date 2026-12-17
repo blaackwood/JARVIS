@@ -96,6 +96,10 @@ class SingleVisualSkinTests(unittest.TestCase):
         self.assertIn('client.list_supported_entities(limit=500)', workspace)
         self.assertIn('home_assistant_discovery_finished.connect(self._on_home_assistant_discovery_finished)', workspace)
         self.assertIn('def _on_home_assistant_discovery_finished(self, rows, error):', workspace)
+        self.assertIn('self._iot_ha_watch_add.clicked.connect(self._iot_ha_add_watch)', workspace)
+        self.assertIn('def _iot_ha_add_watch(self):', workspace)
+        self.assertIn('def _iot_ha_remove_watch(self):', workspace)
+        self.assertIn('intelligence.runtime()', workspace)
 
 if __name__ == "__main__":
     unittest.main()

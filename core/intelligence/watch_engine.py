@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import platform
 import secrets
@@ -327,11 +328,31 @@ class WatchEngine:
             else:
                 value = str(value)
         else:
-            if "." not in target or condition not in {"equals", "not_equals"} or value is None:
-                raise WatchError("home_assistant watches need an entity_id, equals|not_equals and a state value")
-            if len(str(value)) > 80:
-                raise WatchError("home assistant state value is too long")
-            value = str(value)
+            from core.intelligence.home_assistant import (
+                SUPPORTED_ENTITY_DOMAINS, _ENTITY_RE,
+            )
+            if not _ENTITY_RE.fullmatch(target):
+                raise WatchError("home_assistant watches need a valid entity_id")
+            domain = target.partition(".")[0]
+            if domain not in SUPPORTED_ENTITY_DOMAINS:
+                raise WatchError("this Home Assistant domain is not supported for proactive watches")
+            if condition in {"above", "below"}:
+                if domain != "sensor":
+                    raise WatchError("numeric Home Assistant watches are supported for sensor entities only")
+                try:
+                    value = float(value)
+                except (TypeError, ValueError):
+                    raise WatchError("Home Assistant above/below watches require a numeric sensor threshold") from None
+                if not math.isfinite(value):
+                    raise WatchError("Home Assistant sensor threshold must be finite")
+            elif condition in {"equals", "not_equals"} and value is not None:
+                if len(str(value)) > 80:
+                    raise WatchError("home assistant state value is too long")
+                value = str(value)
+            else:
+                raise WatchError(
+                    "Home Assistant watches use equals|not_equals for states, or above|below for numeric sensors"
+                )
         try:
             interval_seconds = max(10, min(3600, int(interval_seconds)))
             cooldown_seconds = max(60, min(86400, int(cooldown_seconds)))
@@ -581,6 +602,11 @@ class WatchEngine:
             minutes = max(0, int(float((current or {}).get("minutes_until") or 0)))
             start = str((current or {}).get("start") or "")[:40]
             return f"Calendar event '{title}' starts in about {minutes} minutes ({start})."
+        if watch["source"] == "home_assistant":
+            return (
+                f"Home Assistant entity {watch['target']} is {current!s} "
+                f"(watch: {watch['condition']} {watch['value']})."
+            )
         return f"{watch['target']} changed to {current!s} (watch: {watch['condition']} {watch['value']})."
 
     def _read_source(self, watch: dict):

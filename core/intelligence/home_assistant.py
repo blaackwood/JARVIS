@@ -16,7 +16,7 @@ import urllib.request
 
 
 _ENTITY_RE = re.compile(r"^[a-z_]+\.[a-zA-Z0-9_]+$")
-_DISCOVERY_DOMAINS = frozenset({
+SUPPORTED_ENTITY_DOMAINS = frozenset({
     "binary_sensor", "climate", "fan", "light", "media_player", "sensor", "switch",
 })
 _SERVICES = {
@@ -213,7 +213,7 @@ class HomeAssistantClient:
                 continue
             entity_id = str(row.get("entity_id") or "")
             domain = entity_id.partition(".")[0]
-            if domain not in _DISCOVERY_DOMAINS or not _ENTITY_RE.fullmatch(entity_id):
+            if domain not in SUPPORTED_ENTITY_DOMAINS or not _ENTITY_RE.fullmatch(entity_id):
                 continue
             attrs = row.get("attributes") if isinstance(row.get("attributes"), dict) else {}
             out.append({

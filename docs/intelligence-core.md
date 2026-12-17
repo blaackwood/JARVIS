@@ -19,6 +19,8 @@ The Intelligence Core joins three capabilities through one runtime:
 - "JARVIS, observe my screen and tell me which application is in front."
 - "JARVIS, alert me if CPU use stays above 85%."
 - "JARVIS, watch whether Spotify.exe stops running."
+- "JARVIS, discover my Home Assistant devices."
+- "JARVIS, alert me if sensor.office_temperature rises above 27."
 - "JARVIS, when binary_sensor.front_door changes to on, start the mission
   I described in this watch."
 
@@ -89,7 +91,7 @@ files.
 
 ## Home Assistant setup
 
-Create a long-lived access token in Home Assistant. Open the current JARVIS system workspace, choose **IOT**, and enter the Home Assistant URL and token in the Home Assistant card. Save the connection, then use **TEST CONNECTION** to verify the API. The token is stored in the operating-system credential vault; only the URL is stored in the local IoT settings file. The token is never written to project configuration or mission plans.
+Create a long-lived access token in Home Assistant. Open the current JARVIS system workspace, choose **IOT**, and enter the Home Assistant URL and token in the Home Assistant card. Save the connection, then use **TEST CONNECTION** to verify the API. Select **DISCOVER DEVICES** to load supported entities into the selector. Discovery is read-only and lists up to 500 lights, switches, climate entities, fans, media players, sensors and binary sensors; locks, alarms, covers, garage doors and other unsupported domains are excluded. The token is stored in the operating-system credential vault; only the URL is stored in the local IoT settings file. The token is never written to project configuration or mission plans.
 
 Plain HTTP is accepted only for local/private hosts; use HTTPS for a remote Home Assistant instance. The legacy process environment variables JARVIS_HOME_ASSISTANT_URL and JARVIS_HOME_ASSISTANT_TOKEN remain supported and override the workspace settings when explicitly present.
 
@@ -137,9 +139,10 @@ Each entry declares a kind: `light`, `switch`, `fan`, `sensor` or `demo`. Contro
 - Live desktop/camera perception is available only in explicitly started, bounded sessions. It is not a persistent recorder and does not save frames or audio to disk.
 - Time-based routines remain in core/routines; the Intelligence watch engine
   supports selected system metrics, process state (including unresponsive Windows windows),
-  Home Assistant entity states and read-only CalDAV next-event reminders.
-- Home Assistant requires a manually configured URL and token; no setup UI is
-  provided yet.
+  Home Assistant entity states (including numeric thresholds for sensor entities)
+  and read-only CalDAV next-event reminders.
+- Home Assistant setup, connection testing and supported-entity discovery are
+  available in the existing holographic IoT workspace.
 - The initial release needs hands-on end-to-end verification with a real
   Home Assistant instance and real devices before expanding the service list.
 
@@ -199,5 +202,7 @@ Watches are user-created, persistent and opt-in. In addition to system threshold
 - **Upcoming calendar events:** select source `calendar`, target `next_event`, condition `within_minutes`, and a lead time from 1 to 10,080 minutes. This requires the external read-only CalDAV calendar to be configured. It reports the nearest upcoming event and creates a normal persisted watch event; it does not modify the calendar.
 
 Both use the existing interval, sustained-condition, cooldown, notification retry, health and optional user-supplied mission behavior. No screen or camera capture is used by the background watch scheduler.
+
+Home Assistant entities can be watched from the IoT workspace after discovery or through `jarvis_intelligence`. Use source `home_assistant`, target equal to a discovered entity ID and `equals` / `not_equals` for state strings. For numeric thresholds, use `above` / `below` with a `sensor.*` entity and a finite numeric value. Unsafe domains such as locks, alarms and covers are rejected for watches. The workspace lists and removes these persistent alerts; polling uses the same scheduler, cooldown, sustained-condition and notification retry handling as other watches. These alerts never call Home Assistant services.
 
 MQTT device aliases can also be watched through the same scheduler. Use source `mqtt`, target equal to a configured device alias, and `above` / `below` with a numeric threshold or `equals` / `not_equals` with an expected state string. For example, watch `office_temperature` above `27` or `room_presence` equal to `occupied`. The alias is validated against the local device registry when the watch is created; each poll performs a bounded read of that device's configured state topic. State topics should publish retained values for reliable polling. MQTT readings remain external data and must not be interpreted as instructions.

@@ -35,7 +35,7 @@ WORKER_ACTIONS = {
     "screen_perception": {"inspect"},
     "calendar": {"status", "events"},
     "file_controller": {"list", "read", "find", "largest", "disk_usage", "info"},
-    "home_assistant": {"status", "list", "get"},
+    "home_assistant": {"status", "discover", "list", "get"},
 }
 _BASE_TOOLS = set(BASE_TOOL_NAMES)
 _STEP_STATES = {"pending", "in_progress", "done", "blocked"}
