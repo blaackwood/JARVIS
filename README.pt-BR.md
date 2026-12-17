@@ -137,9 +137,14 @@ configurações do aplicativo.
   janelas e controles da tela; análise visual pontual quando solicitada, sem
   gravação contínua; monitoramentos opt-in de CPU, memória, disco, processos e
   Home Assistant. Um alerta pode iniciar uma missão definida pelo usuário.
-- **Casa inteligente:** integração opcional com Home Assistant para consultar
-  estados e controlar um conjunto limitado de luzes, clima, mídia e ventiladores.
-  Comandos para interruptores, climatização e ventiladores exigem confirmação explícita no HUD do JARVIS.- **Aulas visuais:** cenas holográficas 3D, diagramas, aulas guiadas e três
+- **Casa inteligente:** integração opcional com Home Assistant para descobrir
+  dispositivos, criar alertas proativos e controlar ar-condicionado (temperatura,
+  modos HVAC/ventilação/oscilação e presets), luzes, interruptores, mídia e
+  ventiladores. Dispositivos Echo compatíveis podem receber avisos falados pelo
+  JARVIS; o Home Assistant também pode compartilhar aparelhos selecionados com
+  a Alexa. Controles físicos e anúncios exigem confirmação explícita no HUD.
+  Consulte o [guia de climatização e Alexa](docs/smart-home-climate-alexa.md).
+- **Aulas visuais:** cenas holográficas 3D, diagramas, aulas guiadas e três
   ferramentas distintas para xadrez: assistente, treinador e professor.
 - **Extensões:** Skills de terceiros com suas próprias licenças, provedores,
   GitHub, Cloudflare, painel remoto e agente desktop.
@@ -158,14 +163,20 @@ de ambiente antes de iniciar o JARVIS:
 - JARVIS_HOME_ASSISTANT_TOKEN — token de acesso. Nunca o envie em uma missão,
   não o inclua no repositório e não o coloque em relatos de erro.
 
-A integração permite apenas serviços reversíveis de luzes, interruptores,
-climatização, reprodutores de mídia e ventiladores. Fechaduras, alarmes,
-portões, persianas e serviços arbitrários não são controláveis. Os
-monitoramentos ambientais ficam desativados até o usuário criá-los. Eles
-consultam somente a métrica, processo ou entidade escolhida; a tela e a câmera
-não são capturadas continuamente.
+A integração permite leitura e controle com lista autorizada de luzes,
+interruptores, climatização, reprodutores de mídia e ventiladores. Para
+climatização, temperatura, modo HVAC, ventilação, oscilação e presets são
+validados com base nas opções que cada dispositivo informa; o JARVIS verifica
+o estado depois do comando. Fechaduras, alarmes, portões, persianas e serviços
+arbitrários não são controláveis. Alertas ambientais ficam desativados até o
+usuário criá-los.
 
-Consulte docs/intelligence-core.md para exemplos de uso e configuração.
+O JARVIS também pode enviar avisos falados a dispositivos Echo por meio das
+entidades Speak/Announce criadas pela integração Alexa Devices do Home
+Assistant. O envio é informado como não verificado, pois a API não confirma
+que o áudio foi reproduzido. Consulte
+[docs/smart-home-climate-alexa.md](docs/smart-home-climate-alexa.md) para
+configuração e limites.
 ## Segurança e privacidade — resumo
 
 - O JARVIS pode interagir com arquivos, aplicativos, mouse, teclado e navegador.

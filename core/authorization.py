@@ -235,15 +235,18 @@ def classify_action(tool_name: str, parameters: dict | None = None) -> str:
             return "physical_device_control"
         return "unknown_high_impact"
     if name == "home_assistant":
-        if action in {"status", "discover", "list", "get"}:
+        if action in {"status", "discover", "list", "get", "alexa_targets"}:
             return "read_only"
+        if action == "announce":
+            return "physical_device_control"
         if action == "call":
             domain = str(params.get("domain") or "").lower()
             service = str(params.get("service") or "").lower()
             allowed = {
                 "light": {"turn_on", "turn_off", "toggle"},
                 "switch": {"turn_on", "turn_off", "toggle"},
-                "climate": {"set_temperature"},
+                "climate": {"set_temperature", "set_hvac_mode", "set_fan_mode",
+                            "set_swing_mode", "set_preset_mode", "turn_on", "turn_off"},
                 "media_player": {"media_play", "media_pause", "media_next_track",
                                  "media_previous_track", "volume_set"},
                 "fan": {"turn_on", "turn_off", "toggle", "set_percentage"},

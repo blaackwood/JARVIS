@@ -138,9 +138,14 @@ with Windows. Those options remain under the user's control in app settings.
   snapshots; optional one-shot visual descriptions (no continuous recording);
   and opt-in watches for CPU, memory, disk, processes and Home Assistant entities.
   Watches can start a user-defined mission when a condition is met.
-- **Smart home:** optional Home Assistant integration for state inspection and
-  a narrow set of reversible light, climate, media-player and fan services.
-  Home Assistant switch, climate and fan commands require explicit approval in the JARVIS HUD.- **Teach visually:** holographic 3D scenes, annotated diagrams, guided visual
+- **Smart home:** optional Home Assistant integration for device discovery,
+  proactive alerts, climate control (temperature, HVAC/fan/swing modes and
+  presets), lights, switches, media players and fans. Compatible Echo devices
+  can receive JARVIS voice announcements; Home Assistant can also expose
+  selected devices to Alexa. Physical controls and announcements require
+  explicit approval in the JARVIS HUD. See
+  [climate and Alexa setup](docs/smart-home-climate-alexa.md).
+- **Teach visually:** holographic 3D scenes, annotated diagrams, guided visual
   lessons, and dedicated chess assistant, coach, and teacher tools.
 - **Extend the assistant:** 39 third-party Skills are redistributed with their
   original licences; optional provider, GitHub, Cloudflare, dashboard, and
@@ -160,13 +165,18 @@ starting JARVIS:
 - JARVIS_HOME_ASSISTANT_TOKEN — the long-lived access token. Never commit it,
   paste it into a mission, or include it in a bug report.
 
-The adapter only exposes reversible light, switch, climate, media-player and
-fan services. Locks, alarms, covers, garage doors and arbitrary services are
-not controllable. Environmental watches are off until the user creates them.
-They poll only the selected system metric, process or Home Assistant entity;
-screen and camera capture are never continuous.
+The adapter exposes a narrow allow-list of light, switch, climate,
+media-player and fan services. Climate controls include target temperature,
+HVAC/fan/swing modes and presets when the entity supports them; JARVIS validates
+each option against the device and verifies the reported state after commands.
+Compatible Echo devices can receive confirmed JARVIS announcements through
+Home Assistant's Alexa Devices integration. Selected Home Assistant entities
+can also be exposed to Alexa as a separate voice interface. Locks, alarms,
+covers, garage doors and arbitrary services are not controllable. Environmental
+watches are off until the user creates them.
 
-See docs/intelligence-core.md for examples and configuration notes.
+See [docs/smart-home-climate-alexa.md](docs/smart-home-climate-alexa.md) for
+setup and limitations, and docs/intelligence-core.md for the broader system.
 ## Security and privacy — quick summary
 
 - JARVIS can interact with files, applications, the mouse, keyboard and browser.
