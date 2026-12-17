@@ -60,23 +60,24 @@ JARVIS resolves the device name to the discovered entity ID, checks the device's
 This integration adds JARVIS-side support; it does not install Home Assistant, pair an Echo, discover a user's Wi-Fi devices, or guarantee compatibility with an unknown AC model. Real device verification still requires a configured Home Assistant instance and an actual connected device. For IR, the adapter must be in range and have line of sight. Alexa target discovery and speech require the Home Assistant Alexa Devices integration and a supported Echo entity.
 
 
-## Room-aware grouped control
+## Room- and floor-aware grouped control
 
-JARVIS can read the rooms (areas) already configured in Home Assistant. It uses the authenticated Home Assistant WebSocket API to list the area registry and expand a selected area into its referenced entities. It then reads current states through the REST API. This is read-only discovery: JARVIS does not create rooms, move devices between rooms, change labels, or edit the Home Assistant registry.
+JARVIS can read the rooms (areas) and floors already configured in Home Assistant. It uses the authenticated Home Assistant WebSocket API to list the area and floor registries and expand a selected room or floor into its referenced entities. It then reads current states through the REST API. This is read-only discovery: JARVIS does not create rooms/floors, move devices between them, change labels, or edit either Home Assistant registry.
 
-In **JARVIS > System Workspace > IoT**, select **DISCOVER ROOMS** and choose a room to inspect the supported entities assigned to it. The assistant can also list rooms and inspect a room by voice.
+In **JARVIS > System Workspace > IoT**, select **DISCOVER ROOMS** or **DISCOVER FLOORS** and choose a location to inspect its supported entities. A floor includes entities assigned to its rooms. The assistant can also list rooms/floors and inspect a selected location by voice.
 
-For grouped commands, JARVIS allows one service on one device domain in one room per action. Supported domains are lights, switches, climate devices, fans, and media players. Sensors and binary sensors can be inspected but are never controlled by area commands. Locks, alarms, covers, garage doors, gates, and arbitrary domains remain excluded.
+For grouped commands, JARVIS allows one service on one device domain in one room or on one floor per action. Supported domains are lights, switches, climate devices, fans, and media players. Sensors and binary sensors can be inspected but are never controlled by group commands. Locks, alarms, covers, garage doors, gates, and arbitrary domains remain excluded.
 
-Every grouped command is a physical-device action. Before the HUD asks for approval, JARVIS resolves the room and displays the exact devices that would be affected. After approval, it resolves the room again and refuses to execute if the target list has changed. A single group operation is limited to 30 matching devices. It then verifies each device separately and reports the overall action as complete only if every target reports the expected state. Partial completion is returned as unverified with per-device results; it is never described as full success.
+Every grouped command is a physical-device action. Before the HUD asks for approval, JARVIS resolves the selected room or floor and displays the exact devices that would be affected. After approval, it resolves that same location again and refuses to execute if the target list has changed. A single group operation is limited to 30 matching devices. It then verifies each device separately and reports the overall action as complete only if every target reports the expected state. Partial completion is returned as unverified with per-device results; it is never described as full success. Climate groups are checked across every device before the first command, so an unsupported mode or temperature blocks the entire group rather than partially changing the equipment.
 
 Examples:
 
 - "Desligue as luzes do quarto."
 - "Apague os interruptores da sala."
 - "Coloque os aparelhos de climatização do quarto em 22 graus."
-- "Pause os reprodutores de mídia da sala."
+- "Desligue as luzes do térreo."
+- "Pause os reprodutores de mídia do andar de cima."
 
-One operation controls one domain only. A request such as "desligue tudo no quarto" must be resolved into specific device classes (for example, lights, switches, climate and fans) instead of being sent as a broad Home Assistant service that might affect unsupported or safety-sensitive equipment.
+One operation controls one domain only. A request such as "desligue tudo no quarto" or "desligue tudo no térreo" must be resolved into specific device classes (for example, lights, switches, climate and fans) instead of being sent as a broad Home Assistant service that might affect unsupported or safety-sensitive equipment.
 
-Room discovery uses the Home Assistant WebSocket API. JARVIS includes the `websocket-client` dependency, authenticates with the same long-lived token held in the OS credential vault, verifies TLS for remote HTTPS connections, and closes the socket after each request.
+Room and floor discovery use the Home Assistant WebSocket API. JARVIS includes the `websocket-client` dependency, authenticates with the same long-lived token held in the OS credential vault, verifies TLS for remote HTTPS connections, and closes the socket after each request.

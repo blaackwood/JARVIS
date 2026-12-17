@@ -99,20 +99,20 @@ Home Assistant state discovery and the MQTT import workflow are connected to the
 
 Physical service requests are not called successful merely because Home Assistant accepted the HTTP request. For services with a reliable reported state, JARVIS polls the entity state and returns a verified result only when the requested state appears. Operations without a reliable exposed state (for example next/previous track or Echo announcements) remain explicitly unverified.
 
-JARVIS can also read the Home Assistant area registry and inspect supported entities assigned to each room. Group control is limited to one device domain and one allow-listed service per action: lights, switches, climate, fans or media players. The HUD confirmation previews the exact affected devices; after approval, JARVIS resolves the room again and aborts if membership changed. Each group is limited to 30 devices and is complete only when every selected device reports the expected state. Climate groups are preflighted across all members before the first command. Sensors and binary sensors are read-only.
+JARVIS can read the Home Assistant area and floor registries and inspect supported entities assigned to a room or across all rooms on a floor. Group control is limited to one device domain and one allow-listed service per action: lights, switches, climate, fans or media players. The HUD confirmation previews the exact affected devices; after approval, JARVIS resolves the selected room or floor again and aborts if membership changed. Each group is limited to 30 devices and is complete only when every selected device reports the expected state. Climate groups are preflighted across all members before the first command. Sensors and binary sensors are read-only.
 
 The current service allow-list is intentionally narrow:
 
 - Lights: turn on, turn off and toggle.
-- Switches, climate, fans, grouped room controls and Alexa announcements require a JARVIS HUD confirmation.
+- Switches, climate, fans, grouped room/floor controls and Alexa announcements require a JARVIS HUD confirmation.
 - Climate: set target temperature/range and supported HVAC, fan, swing and preset modes; turn on/off where exposed.
 - Media players: play, pause, next/previous track and volume (0–1).
 - Fans: turn on/off/toggle and set percentage.
 
 Locks, alarms, covers, garage doors, security panels and arbitrary Home
-Assistant services are not controllable through this adapter. Room discovery
-uses Home Assistant's authenticated WebSocket API; the room registry is never
-modified by JARVIS.
+Assistant services are not controllable through this adapter. Room and floor
+discovery uses Home Assistant's authenticated WebSocket API; these registries
+are read-only and are never modified by JARVIS.
 
 ## MQTT device bridge
 

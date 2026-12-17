@@ -185,21 +185,22 @@ include target temperature, supported HVAC/fan/swing modes, presets and on/off
 where the entity exposes those capabilities. JARVIS validates device-reported
 options and state feedback before reporting success.
 
-action=areas and action=area_entities read the Home Assistant area registry
-and inspect supported entities assigned to a room. action=area_control can
-apply one allow-listed service to one device domain in a room (lights, switches,
-climate, fans or media players). It shows the exact affected devices in the HUD,
-requires confirmation, rechecks room membership after approval, limits each
-group to 30 devices and verifies each result. A changed room membership aborts
-the operation. Sensors remain read-only; locks, alarms, covers, garage doors
-and arbitrary services are not exposed.
+action=areas/action=area_entities and action=floors/action=floor_entities
+read the Home Assistant room/floor registries and inspect supported entities
+assigned to those locations. action=area_control and action=floor_control apply
+one allow-listed service to one device domain in a room or on a floor (lights,
+switches, climate, fans or media players). They show the exact affected devices
+in the HUD, require confirmation, recheck location membership after approval,
+limit each group to 30 devices and verify each result. A changed target list
+aborts the operation. Sensors remain read-only; locks, alarms, covers, garage
+doors and arbitrary services are not exposed.
 
 action=alexa_targets lists explicitly configured Alexa Devices Speak/Announce
 entities; action=announce can send sanitized plain text to a discovered Echo
 after confirmation. Playback is reported unverified. Configure Home Assistant
 URL and token in the JARVIS IoT workspace; secrets stay in the OS credential
-vault. The app uses REST plus its authenticated WebSocket API for room
-discovery.
+vault. The app uses REST plus its authenticated WebSocket API for room and
+floor discovery.
 
 ## jarvis_intelligence
 

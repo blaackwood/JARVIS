@@ -235,10 +235,10 @@ def classify_action(tool_name: str, parameters: dict | None = None) -> str:
             return "physical_device_control"
         return "unknown_high_impact"
     if name == "home_assistant":
-        if action in {"status", "discover", "list", "get", "areas", "area_entities", "alexa_targets"}:
+        if action in {"status", "discover", "list", "get", "areas", "area_entities", "floors", "floor_entities", "alexa_targets"}:
             return "read_only"
-        if action in {"announce", "area_control"}:
-            if action == "area_control":
+        if action in {"announce", "area_control", "floor_control"}:
+            if action in {"area_control", "floor_control"}:
                 domain = str(params.get("domain") or "").lower()
                 service = str(params.get("service") or "").lower()
                 area_allowed = {

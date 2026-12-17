@@ -207,29 +207,37 @@ class ActionRegistry:
                         f"Exact message: {message}"
                         + (" [message preview truncated]" if was_truncated else "")
                     )
-                if name == "home_assistant" and str(parameters.get("action") or "").lower() == "area_control":
+                if name == "home_assistant" and str(parameters.get("action") or "").lower() in {"area_control", "floor_control"}:
                     from html import escape as html_escape
                     from core.intelligence.home_assistant import HomeAssistantClient, _validate_service
                     try:
                         client = HomeAssistantClient()
-                        area_id = str(parameters.get("area_id") or "").strip()
+                        is_floor = str(parameters.get("action") or "").lower() == "floor_control"
+                        scope_type = "floor" if is_floor else "area"
+                        scope_label = "Floor" if is_floor else "Room"
+                        id_key = "floor_id" if is_floor else "area_id"
+                        name_key = "floor_name" if is_floor else "area_name"
+                        expected_key = "_jarvis_floor_expected_entities" if is_floor else "_jarvis_area_expected_entities"
+                        scope_id = str(parameters.get(id_key) or "").strip()
                         domain = str(parameters.get("domain") or "").strip().lower()
                         service = str(parameters.get("service") or "").strip().lower()
                         data = parameters.get("data") if isinstance(parameters.get("data"), dict) else {}
                         _validate_service(domain, service, f"{domain}.jarvis_preflight", data)
-                        areas = client.list_areas(limit=200)
-                        area = next((row for row in areas if row.get("area_id") == area_id), None)
-                        if area is None:
-                            return "ROOM_CONTROL_BLOCKED: the selected room could not be verified in Home Assistant. Nothing was executed."
-                        room_entities = client.list_area_entities(area_id, limit=200)
+                        list_scopes = client.list_floors if is_floor else client.list_areas
+                        list_entities = client.list_floor_entities if is_floor else client.list_area_entities
+                        scopes = list_scopes(limit=100 if is_floor else 200)
+                        scope = next((row for row in scopes if row.get(id_key) == scope_id), None)
+                        if scope is None:
+                            return f"GROUP_CONTROL_BLOCKED: the selected {scope_label.lower()} could not be verified in Home Assistant. Nothing was executed."
+                        scope_entities = list_entities(scope_id, limit=200)
                         targets = [
-                            row for row in room_entities
+                            row for row in scope_entities
                             if row.get("controllable") and row.get("domain") == domain
                         ]
                         if not targets:
-                            return f"ROOM_CONTROL_BLOCKED: no controllable {domain} devices were found in {area['name']}. Nothing was executed."
+                            return f"GROUP_CONTROL_BLOCKED: no controllable {domain} devices were found on {scope_label.lower()} {scope.get('name')}. Nothing was executed."
                         if len(targets) > 30:
-                            return "ROOM_CONTROL_BLOCKED: this room exceeds the 30-device safety limit. Nothing was executed."
+                            return f"GROUP_CONTROL_BLOCKED: this {scope_label.lower()} exceeds the 30-device safety limit. Nothing was executed."
                         if domain == "climate":
                             option_fields = {
                                 "hvac_mode": "hvac_modes",
@@ -250,7 +258,7 @@ class ActionRegistry:
                                         for value in supported
                                     ):
                                         return (
-                                            f"ROOM_CONTROL_BLOCKED: {target.get('name') or target['entity_id']} "
+                                            f"GROUP_CONTROL_BLOCKED: {target.get('name') or target['entity_id']} "
                                             f"does not report the requested {requested_field}. Nothing was executed."
                                         )
                                 for key in ("temperature", "target_temp_high", "target_temp_low"):
@@ -259,10 +267,10 @@ class ActionRegistry:
                                         minimum = attrs.get("min_temp")
                                         maximum = attrs.get("max_temp")
                                         if minimum is not None and value < float(minimum):
-                                            return f"ROOM_CONTROL_BLOCKED: {target.get('name') or target['entity_id']} has a minimum of {minimum} degrees. Nothing was executed."
+                                            return f"GROUP_CONTROL_BLOCKED: {target.get('name') or target['entity_id']} has a minimum of {minimum} degrees. Nothing was executed."
                                         if maximum is not None and value > float(maximum):
-                                            return f"ROOM_CONTROL_BLOCKED: {target.get('name') or target['entity_id']} has a maximum of {maximum} degrees. Nothing was executed."
-                        parameters["_jarvis_area_expected_entities"] = [
+                                            return f"GROUP_CONTROL_BLOCKED: {target.get('name') or target['entity_id']} has a maximum of {maximum} degrees. Nothing was executed."
+                        parameters[expected_key] = [
                             str(row["entity_id"]) for row in targets
                         ]
                         target_preview = "; ".join(
@@ -275,14 +283,14 @@ class ActionRegistry:
                             for key, value in sorted(data.items())
                         )
                         detail_extra = (
-                            f"Room: {html_escape(str(area['name'])[:100])} ({html_escape(area_id)}). "
+                            f"{scope_label}: {html_escape(str(scope.get('name') or scope_id)[:100])} ({html_escape(scope_id)}). "
                             f"Operation: {html_escape(domain)}.{html_escape(service)}. "
                             f"Devices ({len(targets)}): {target_preview}. "
                             + (f"Settings: {data_preview}. " if data_preview else "")
                             + "The device list will be checked again after approval; if it changes, nothing will be executed."
                         )
                     except Exception as exc:
-                        return f"ROOM_CONTROL_BLOCKED: could not verify the room and its devices ({str(exc)[:160]}). Nothing was executed."
+                        return f"GROUP_CONTROL_BLOCKED: could not verify the selected location and its devices ({str(exc)[:160]}). Nothing was executed."
                 if name == "screen_perception":
                     # The HUD itself takes foreground focus when the human
                     # approves. Capture the exact target window identity before
