@@ -45,4 +45,18 @@ Install Xcode 16 or newer and XcodeGen, then run these commands from the reposit
 
 The GitHub Actions workflow at .github/workflows/ios-companion.yml builds the Simulator app and runs the pairing-code tests on macOS runners. The mobile backend tests validate per-device credentials, revocation, event isolation, conversation isolation, and task result delivery.
 
-A simulator build is not an installable App Store release. A signed device build and TestFlight distribution require the owner's Apple Developer signing credentials and a real iPhone test.
+A simulator build is not an installable iPhone package. Publishing through the App Store or TestFlight requires a paid Apple Developer Program membership; personal installation can use the free AltStore route below.
+
+## Free installation on a personal iPhone (Windows + AltStore)
+
+A paid Apple Developer Program membership is not required for personal sideloading.
+
+1. Install the latest iTunes from the Microsoft Store, then install AltServer for Windows from the official AltStore download page.
+2. Run AltServer as administrator, connect the iPhone by USB, unlock it, and choose Trust on both devices. In iTunes, enable Wi-Fi sync for the iPhone.
+3. In the AltServer tray menu, choose Install AltStore and sign in with the Apple Account used on the iPhone. AltStore says the credentials are sent to Apple for authentication.
+4. On iOS 16 or newer, enable Developer Mode under Settings > Privacy & Security > Developer Mode, then restart and confirm.
+5. Download the JARVIS-iOS-unsigned-IPA artifact from the successful iOS companion GitHub Actions run. In AltStore, open My Apps and use the + action to select the JARVIS IPA. AltServer signs it with the free personal Apple development identity and installs it.
+
+Apple's free personal provisioning expires after seven days. AltStore can refresh sideloaded apps while AltServer is running on the same Wi-Fi network (or while the iPhone is connected by USB). Keep AltServer running on the Windows PC and allow it through the private-network firewall. The free account also has Apple's limit of three installed apps per device and ten App IDs per seven-day period.
+
+Official instructions: https://faq.altstore.io/altstore-classic/how-to-install-altstore-windows

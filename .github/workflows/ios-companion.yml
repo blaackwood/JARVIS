@@ -1,4 +1,4 @@
-﻿name: iOS companion
+name: iOS companion
 
 on:
   push:
@@ -44,9 +44,42 @@ jobs:
             -project ios/JARVIS.xcodeproj \
             -scheme JARVIS \
             -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath build/ios \
+            -derivedDataPath build/ios-simulator \
             CODE_SIGNING_ALLOWED=NO \
             build
+
+      - name: Build unsigned iPhone app
+        run: |
+          xcodebuild \
+            -project ios/JARVIS.xcodeproj \
+            -scheme JARVIS \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/ios-device \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package and verify unsigned IPA
+        run: |
+          APP_PATH="build/ios-device/Build/Products/Release-iphoneos/JARVIS.app"
+          test -d "$APP_PATH"
+          mkdir -p build/ipa/Payload
+          ditto "$APP_PATH" build/ipa/Payload/JARVIS.app
+          (cd build/ipa && zip -qry ../JARVIS.ipa Payload)
+          test -s build/JARVIS.ipa
+          unzip -l build/JARVIS.ipa | grep -q 'Payload/JARVIS.app/Info.plist'
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist" | grep -qx 'com.blaackwood.jarvis'
+          /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP_PATH/Info.plist" | grep -qx '16.0'
+          echo "Unsigned IPA ready for AltServer re-signing with a free Apple ID."
+          shasum -a 256 build/JARVIS.ipa
+
+      - name: Upload unsigned iPhone IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: JARVIS-iOS-unsigned-IPA
+          path: build/JARVIS.ipa
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Run pairing unit tests on macOS
         run: swift test --package-path ios
