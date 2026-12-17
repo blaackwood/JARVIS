@@ -65,12 +65,14 @@ final class AppModel: ObservableObject {
     }
 
     func disconnect() async {
-        var revokeError: String?
         if let client {
             do {
                 try await client.unpair()
+            } catch JARVISError.unauthorized {
+                // The server has already revoked this device; local cleanup is safe.
             } catch {
-                revokeError = "O vínculo local foi removido, mas o servidor não confirmou a revogação: " + error.localizedDescription
+                errorMessage = "Não foi possível confirmar a revogação. O vínculo foi mantido para você tentar novamente: " + error.localizedDescription
+                return
             }
         }
         if let connection {
@@ -82,9 +84,8 @@ final class AppModel: ObservableObject {
         messages = []
         lastEventSequence = 0
         assistantName = "JARVIS"
-        errorMessage = revokeError
+        errorMessage = nil
     }
-
     func sendMessage(_ text: String) async -> String? {
         let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty, let client, !isSending else { return nil }

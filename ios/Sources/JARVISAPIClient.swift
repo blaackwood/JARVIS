@@ -48,6 +48,7 @@ private struct APIError: Decodable {
 }
 
 enum JARVISError: LocalizedError {
+    case unauthorized
     case invalidResponse
     case server(String)
     case certificatePinMismatch
@@ -55,6 +56,8 @@ enum JARVISError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
+        case .unauthorized:
+            return "Este iPhone não está mais autorizado pelo JARVIS."
         case .invalidResponse:
             return "O servidor retornou uma resposta inválida."
         case .server(let message):
@@ -258,6 +261,9 @@ final class JARVISAPIClient {
             throw JARVISError.invalidResponse
         }
         guard (200..<300).contains(http.statusCode) else {
+            if http.statusCode == 401 {
+                throw JARVISError.unauthorized
+            }
             let error = try? JSONDecoder().decode(APIError.self, from: data)
             throw JARVISError.server(error?.error ?? "O servidor respondeu HTTP \(http.statusCode).")
         }
