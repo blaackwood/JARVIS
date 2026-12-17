@@ -1064,6 +1064,10 @@ class JARVISWorkspace(QWidget):
         import_btn = self._action_button("IMPORT NOTE", VIOLET)
         import_btn.clicked.connect(lambda: self._import_memory_note())
         actions.addWidget(import_btn)
+        review_btn = self._action_button("REVIEW DUPLICATES", CYAN)
+        review_btn.clicked.connect(self._review_memory_duplicates)
+        review_btn.setToolTip("Find repeated or very similar saved facts without deleting anything.")
+        actions.addWidget(review_btn)
         actions.addStretch(1)
         list_layout.addLayout(actions)
         def refresh():
@@ -1139,6 +1143,53 @@ class JARVISWorkspace(QWidget):
         category.currentIndexChanged.connect(refresh)
         refresh()
         return frame
+
+    def _review_memory_duplicates(self):
+        from memory.memory_manager import find_memory_duplicate_candidates
+
+        report = find_memory_duplicate_candidates(limit=20)
+        candidates = report["candidates"]
+        if not candidates:
+            message = (
+                f"No duplicate candidates were found in {report['scanned_entries']} scanned facts."
+            )
+        else:
+            lines = []
+            for candidate in candidates:
+                left, right = candidate["left"], candidate["right"]
+                kind = "EXACT DUPLICATE" if candidate["kind"] == "exact" else (
+                    f"NEAR MATCH · {candidate['similarity']:.0%}"
+                )
+                left_confidence = (
+                    f"{left['confidence']:.0%} {left['confidence_label']}"
+                    if left["confidence"] is not None else "confidence unknown"
+                )
+                right_confidence = (
+                    f"{right['confidence']:.0%} {right['confidence_label']}"
+                    if right["confidence"] is not None else "confidence unknown"
+                )
+                lines.append(
+                    f"{kind}\n"
+                    f"{left['category']}/{left['key']}: {left['value'][:150]}\n"
+                    f"  Source: {left['source_label']} · {left_confidence}\n"
+                    f"{right['category']}/{right['key']}: {right['value'][:150]}\n"
+                    f"  Source: {right['source_label']} · {right_confidence}"
+                )
+            message = "\n\n".join(lines)
+            if report["total_candidates"] > len(candidates):
+                message += (
+                    f"\n\nShowing {len(candidates)} of {report['total_candidates']} suggestions."
+                )
+        if report["truncated"]:
+            message += (
+                f"\n\nThe store has {report['total_entries']} facts; this review scanned "
+                f"the {report['scanned_entries']} most recently updated. Older entries were not scanned."
+            )
+        message += (
+            "\n\nThese are suggestions only. JARVIS did not merge or delete any memory. "
+            "Review the values before editing or forgetting an entry."
+        )
+        QMessageBox.information(self, "Memory duplicate review", message)
 
     def _edit_memory_entry(self, row, refresh):
         from memory.memory_manager import save_memory_item
