@@ -5,6 +5,24 @@ All notable changes to JARVIS are documented here.
 ## [Unreleased]
 
 ### Added
+
+## [0.3.0] - 2026-12-17
+
+### Added
+- Windows in-app update checks against stable GitHub Releases, with opt-in installation after SHA-256 verification.
+- A tag-driven Windows x64 packaging workflow that builds and publishes the installer and checksum from the matching application version.
+- A hardware-free IoT simulation lab and expanded cross-module integration smoke coverage.
+
+### Reliability and security
+- Automatic update downloads are bounded, restricted to official GitHub release URLs and rejected when incomplete or checksum-mismatched.
+- Inno Setup performs upgrades in place and relaunches JARVIS without bundling local credentials, memory or configuration.
+- The updater checks at startup and periodically, with a per-installation check cache; manual checks remain available from the Windows tray menu.
+
+### Platform notes
+- Users on v0.2.1 or older must install v0.3.0 manually once to receive the in-app updater. Subsequent stable Windows updates can be installed from JARVIS.
+- The macOS package remains v0.2.1; this Windows release does not rebuild macOS artifacts.
+
+### Intelligence and integrations
 - Unified JARVIS Intelligence Core: persistent Mission Commander plans, policy-gated desktop execution, on-demand perception, opt-in environmental watches and proactive mission triggers.
 - Optional Home Assistant integration with an explicit allow-list for reversible light, switch, climate, media-player and fan services.
 - Automated tests for mission planning, watch persistence/cooldowns, authorization classification and Home Assistant service boundaries.

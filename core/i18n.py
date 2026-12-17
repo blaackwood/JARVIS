@@ -1334,3 +1334,30 @@ EN_TO_PT.update({
     "LIVE CONFIGURATION  \u00b7  LOCAL SECRETS STAY MASKED  \u00b7  CHANGES APPLY THROUGH THE ORIGINAL ENGINE":
         "CONFIGURA\u00c7\u00c3O AO VIVO  \u00b7  SEGREDOS LOCAIS PROTEGIDOS  \u00b7  ALTERA\u00c7\u00d5ES APLICADAS AO MOTOR ORIGINAL",
 })
+
+
+# JARVIS desktop updater labels.
+EN_TO_PT.update({
+    "Check for updates": "Verificar atualizacoes",
+    "JARVIS updates": "Atualizacoes do JARVIS",
+    "Automatic updates are available in the installed Windows version.":
+        "As atualizacoes automaticas estao disponiveis na versao instalada do Windows.",
+    "You are already using the latest version.":
+        "Voce ja esta usando a versao mais recente.",
+    "Update available": "Atualizacao disponivel",
+    "is available.": "esta disponivel.",
+    "Installed version": "Versao instalada",
+    "The official installer will be downloaded from GitHub and verified with SHA-256. JARVIS will then close, update and restart. Your memory, credentials and settings will be preserved.":
+        "O instalador oficial sera baixado do GitHub e verificado por SHA-256. O JARVIS sera fechado, atualizado e reiniciado. Sua memoria, credenciais e configuracoes serao preservadas.",
+    "Download and update": "Baixar e atualizar",
+    "Later": "Mais tarde",
+    "Could not check for updates": "Nao foi possivel verificar atualizacoes",
+    "Downloading and verifying the official JARVIS installer...":
+        "Baixando e verificando o instalador oficial do JARVIS...",
+    "Cancel": "Cancelar",
+    "JARVIS update": "Atualizacao do JARVIS",
+    "Could not start the update": "Nao foi possivel iniciar a atualizacao",
+    "Update download failed": "Falha ao baixar a atualizacao",
+    "Update download cancelled. Nothing was installed.":
+        "Download cancelado. Nenhuma atualizacao foi instalada.",
+})

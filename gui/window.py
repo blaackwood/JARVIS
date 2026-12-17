@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 
 from core.app_paths import app_data_dir
+from core.i18n import tr as _tr
 
 import psutil
 
@@ -33,7 +34,7 @@ from PyQt6.QtWidgets import (
     QMainWindow, QPushButton, QScrollArea, QSizePolicy, QSplitter,
     QGraphicsScene, QGraphicsView, QGraphicsPixmapItem,
     QStackedWidget, QTextEdit, QVBoxLayout, QWidget, QProgressBar, QSlider,
-    QSystemTrayIcon, QMenu, QStyle, QMessageBox,
+    QSystemTrayIcon, QMenu, QStyle, QMessageBox, QProgressDialog,
 )
 
 from gui.theme import (
@@ -145,6 +146,12 @@ class MainWindow(QMainWindow):
     _quiz_sig       = pyqtSignal(str, object, object)  # (topic, questions, grader)
     _quiz_hide_sig  = pyqtSignal()
     _review_sig     = pyqtSignal(str, str, object, object)  # document review payload
+    _update_check_result_sig = pyqtSignal(object)
+    _update_check_error_sig = pyqtSignal(object)
+    _update_progress_sig = pyqtSignal(int)
+    _update_download_done_sig = pyqtSignal(str)
+    _update_download_error_sig = pyqtSignal(str)
+    _update_download_cancelled_sig = pyqtSignal()
 
     def __init__(self, face_path: str):
         super().__init__()
@@ -485,6 +492,16 @@ class MainWindow(QMainWindow):
         self._quiz_sig.connect(self._show_quiz)
         self._quiz_hide_sig.connect(self._hide_quiz)
         self._review_sig.connect(self._show_review)
+        self._update_check_result_sig.connect(self._on_update_check_result)
+        self._update_check_error_sig.connect(self._on_update_check_error)
+        self._update_progress_sig.connect(self._on_update_download_progress)
+        self._update_download_done_sig.connect(self._on_update_download_done)
+        self._update_download_error_sig.connect(self._on_update_download_error)
+        self._update_download_cancelled_sig.connect(self._on_update_download_cancelled)
+        self._update_check_active = False
+        self._update_prompted_version = ""
+        self._update_progress_dialog = None
+        self._update_cancel_event = None
         self._cam_stop = threading.Event()
         self._cam_frame_callback = None
         self._cam_frame_callback_interval = 2.0
@@ -533,7 +550,6 @@ class MainWindow(QMainWindow):
         # Use the same JARVIS identity in the notification area.
         # An empty icon is preferable to the misleading generic computer icon.
         self._tray.setIcon(self._app_icon)
-        from core.i18n import tr as _tr
         self._tray_menu = QMenu(self)
         self._tray_show_action = QAction(_tr("Abrir JARVIS"), self)
         self._tray_show_action.triggered.connect(self._restore_from_tray)
@@ -541,6 +557,12 @@ class MainWindow(QMainWindow):
         self._tray_hibernate_action = QAction(_tr("Hibernar (Hey Jarvis)"), self)
         self._tray_hibernate_action.triggered.connect(self._hibernate_from_tray)
         self._tray_menu.addAction(self._tray_hibernate_action)
+        if _OS == "Windows":
+            self._tray_update_action = QAction(_tr("Check for updates"), self)
+            self._tray_update_action.triggered.connect(
+                lambda: self._check_for_updates(manual=True)
+            )
+            self._tray_menu.addAction(self._tray_update_action)
         self._tray_menu.addSeparator()
         self._tray_exit_action = QAction(_tr("Sair completamente"), self)
         self._tray_exit_action.triggered.connect(self._exit_from_tray)
@@ -549,6 +571,169 @@ class MainWindow(QMainWindow):
         self._tray.activated.connect(self._tray_activated)
         self._tray.show()
 
+        # Stable Windows releases are checked quietly in the background.
+        # First-run users can finish configuring their API key before a prompt.
+        if _OS == "Windows" and getattr(sys, "frozen", False):
+            self._update_auto_timer = QTimer(self)
+            self._update_auto_timer.setSingleShot(True)
+            self._update_auto_timer.timeout.connect(self._check_for_updates)
+            self._update_auto_timer.start(60_000)
+            self._update_poll_timer = QTimer(self)
+            self._update_poll_timer.timeout.connect(self._check_for_updates)
+            self._update_poll_timer.start(12 * 60 * 60 * 1000 + 120_000)
+
+    def _check_for_updates(self, manual: bool = False):
+        if not manual and not getattr(self, "_ready", False):
+            QTimer.singleShot(5 * 60 * 1000, self._check_for_updates)
+            return
+
+        if _OS != "Windows" or not getattr(sys, "frozen", False):
+            if manual:
+                QMessageBox.information(
+                    self,
+                    _tr("JARVIS updates"),
+                    _tr("Automatic updates are available in the installed Windows version."),
+                )
+            return
+
+        if getattr(self, "_update_check_active", False):
+            return
+        self._update_check_active = True
+
+        def worker():
+            try:
+                from core.updater import check_for_update
+
+                info = check_for_update(APP_VERSION, force=manual)
+                self._update_check_result_sig.emit((info, manual))
+            except Exception as exc:
+                self._update_check_error_sig.emit((str(exc), manual))
+
+        self._update_check_thread = threading.Thread(
+            target=worker, name="JARVIS-update-check", daemon=True
+        )
+        self._update_check_thread.start()
+
+    def _on_update_check_result(self, payload):
+        info, manual = payload
+        self._update_check_active = False
+        if info is None:
+            if manual:
+                QMessageBox.information(
+                    self,
+                    _tr("JARVIS updates"),
+                    f"{_tr('You are already using the latest version.')} ({APP_VERSION}).",
+                )
+            return
+
+        if info.version == self._update_prompted_version and not manual:
+            return
+        self._update_prompted_version = info.version
+
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setWindowTitle(_tr("Update available"))
+        box.setText(f"JARVIS {info.version} {_tr('is available.')}")
+        box.setInformativeText(
+            f"{_tr('Installed version')}: {APP_VERSION}\n\n"
+            + _tr(
+                "The official installer will be downloaded from GitHub and verified "
+                "with SHA-256. JARVIS will then close, update and restart. "
+                "Your memory, credentials and settings will be preserved."
+            )
+        )
+        update_button = box.addButton(
+            _tr("Download and update"), QMessageBox.ButtonRole.AcceptRole
+        )
+        box.addButton(_tr("Later"), QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(update_button)
+        box.exec()
+
+        if box.clickedButton() is update_button:
+            self._start_update_download(info)
+
+    def _on_update_check_error(self, payload):
+        message, manual = payload
+        self._update_check_active = False
+        if manual:
+            QMessageBox.warning(
+                self, _tr("Could not check for updates"), str(message)[:1200]
+            )
+
+    def _start_update_download(self, info):
+        self._update_cancel_event = threading.Event()
+        dialog = QProgressDialog(
+            _tr("Downloading and verifying the official JARVIS installer..."),
+            _tr("Cancel"), 0, 100, self,
+        )
+        dialog.setWindowTitle(f"{_tr('JARVIS update')} {info.version}")
+        dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        dialog.setMinimumDuration(0)
+        dialog.setValue(0)
+        dialog.canceled.connect(self._update_cancel_event.set)
+        self._update_progress_dialog = dialog
+        dialog.show()
+
+        def worker():
+            try:
+                from core.updater import download_release_installer
+
+                path = download_release_installer(
+                    info,
+                    progress=self._update_progress_sig.emit,
+                    cancel_event=self._update_cancel_event,
+                )
+                self._update_download_done_sig.emit(str(path))
+            except Exception as exc:
+                from core.updater import UpdateCancelled
+
+                if isinstance(exc, UpdateCancelled):
+                    self._update_download_cancelled_sig.emit()
+                else:
+                    self._update_download_error_sig.emit(str(exc))
+
+        self._update_download_thread = threading.Thread(
+            target=worker, name="JARVIS-update-download", daemon=True
+        )
+        self._update_download_thread.start()
+
+    def _on_update_download_progress(self, value: int):
+        dialog = self._update_progress_dialog
+        if dialog is not None and not dialog.wasCanceled():
+            dialog.setValue(max(0, min(100, int(value))))
+
+    def _close_update_progress(self):
+        dialog = self._update_progress_dialog
+        self._update_progress_dialog = None
+        if dialog is not None:
+            dialog.close()
+            dialog.deleteLater()
+
+    def _on_update_download_done(self, path: str):
+        self._close_update_progress()
+        try:
+            from core.updater import launch_installer
+
+            launch_installer(path)
+        except Exception as exc:
+            QMessageBox.warning(
+                self, _tr("Could not start the update"), str(exc)[:1200]
+            )
+            return
+
+        QApplication.quit()
+
+    def _on_update_download_error(self, message: str):
+        self._close_update_progress()
+        QMessageBox.warning(
+            self, _tr("Update download failed"), str(message)[:1200]
+        )
+
+    def _on_update_download_cancelled(self):
+        self._close_update_progress()
+        self._tray.showMessage(
+            "JARVIS", _tr("Update download cancelled. Nothing was installed.")
+        )
     def _restore_from_tray(self):
         self.showNormal()
         self.raise_()
