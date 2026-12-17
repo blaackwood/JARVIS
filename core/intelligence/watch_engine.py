@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import secrets
 import threading
 import time
@@ -37,10 +38,88 @@ def _write_json(path: Path, value) -> None:
             pass
 
 
+def _has_unresponsive_window(pid: int, window_rows: list[dict]) -> bool:
+    """True when at least one visible top-level window for pid is hung."""
+    try:
+        wanted = int(pid)
+    except (TypeError, ValueError):
+        return False
+    return any(
+        int(row.get("pid") or 0) == wanted and bool(row.get("visible")) and bool(row.get("hung"))
+        for row in window_rows if isinstance(row, dict)
+    )
+
+
+def _windows_process_unresponsive(pid: int) -> bool:
+    """Query Windows' IsHungAppWindow for visible top-level windows of a process."""
+    if platform.system() != "Windows":
+        raise WatchError("unresponsive-window detection requires Windows")
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    windows = []
+    callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.restype = wintypes.BOOL
+    user32.IsHungAppWindow.argtypes = [wintypes.HWND]
+    user32.IsHungAppWindow.restype = wintypes.BOOL
+
+    @callback_type
+    def visit(hwnd, _lparam):
+        process_id = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(process_id))
+        if process_id.value == int(pid) and user32.IsWindowVisible(hwnd):
+            windows.append({
+                "pid": int(process_id.value),
+                "visible": True,
+                "hung": bool(user32.IsHungAppWindow(hwnd)),
+            })
+        return True
+
+    user32.EnumWindows.argtypes = [callback_type, wintypes.LPARAM]
+    user32.EnumWindows.restype = wintypes.BOOL
+    if not user32.EnumWindows(visit, 0):
+        error = ctypes.get_last_error()
+        if error:
+            raise OSError(error, "EnumWindows failed")
+    return _has_unresponsive_window(pid, windows)
+
+
+def _next_calendar_event(events: list[dict], now):
+    """Return the nearest non-past calendar event with minutes until start."""
+    upcoming = []
+    for event in events or []:
+        if not isinstance(event, dict):
+            continue
+        raw_start = str(event.get("start") or "")
+        try:
+            from datetime import datetime
+            start_dt = datetime.fromisoformat(raw_start)
+            if start_dt.tzinfo is None:
+                start_dt = start_dt.replace(tzinfo=now.tzinfo)
+            minutes = (start_dt - now).total_seconds() / 60.0
+        except (TypeError, ValueError):
+            continue
+        if minutes >= 0:
+            upcoming.append((minutes, event))
+    if not upcoming:
+        return None
+    minutes, event = min(upcoming, key=lambda row: row[0])
+    return {
+        "minutes_until": round(minutes, 1),
+        "summary": str(event.get("summary") or "")[:240],
+        "start": str(event.get("start") or "")[:80],
+    }
+
+
 class WatchEngine:
     """Poll only user-created watches; screen and camera are not watch sources."""
 
-    SOURCES = {"system", "process", "home_assistant"}
+    SOURCES = {"system", "process", "home_assistant", "calendar"}
     MAX_EVENTS = 200
     MAX_NOTIFICATION_ATTEMPTS = 5
     INITIAL_RETRY_SECONDS = 15
@@ -202,9 +281,20 @@ class WatchEngine:
             if not 1 <= value <= 100:
                 raise WatchError("system threshold must be between 1 and 100")
         elif source == "process":
-            if condition not in {"running", "stopped"}:
-                raise WatchError("process watches use condition running or stopped")
+            if condition not in {"running", "stopped", "unresponsive"}:
+                raise WatchError("process watches use condition running, stopped or unresponsive")
+            if condition == "unresponsive" and platform.system() != "Windows":
+                raise WatchError("unresponsive-window detection is currently supported on Windows only")
             value = ""
+        elif source == "calendar":
+            if target != "next_event" or condition != "within_minutes":
+                raise WatchError("calendar watches use target next_event and condition within_minutes")
+            try:
+                value = int(value)
+            except (TypeError, ValueError):
+                raise WatchError("calendar threshold must be whole minutes from 1 to 10080") from None
+            if not 1 <= value <= 10080:
+                raise WatchError("calendar threshold must be between 1 and 10080 minutes")
         else:
             if "." not in target or condition not in {"equals", "not_equals"} or value is None:
                 raise WatchError("home_assistant watches need an entity_id, equals|not_equals and a state value")
@@ -435,6 +525,11 @@ class WatchEngine:
             return bool(current)
         if condition == "stopped":
             return not bool(current)
+        if condition == "unresponsive":
+            return bool(current)
+        if condition == "within_minutes":
+            return bool(current and current.get("start") and
+                        float(current.get("minutes_until", 10081)) <= float(watch["value"]))
         if condition == "equals":
             return str(current).casefold() == str(watch["value"]).casefold()
         if condition == "not_equals":
@@ -446,8 +541,15 @@ class WatchEngine:
         if watch["source"] == "system":
             return f"{watch['target']} is {current}% ({watch['condition']} {watch['value']}%)."
         if watch["source"] == "process":
-            state = "running" if current else "stopped"
+            state = "unresponsive" if watch["condition"] == "unresponsive" and current else (
+                "running" if current else "stopped"
+            )
             return f"Process {watch['target']} is now {state}."
+        if watch["source"] == "calendar":
+            title = str((current or {}).get("summary") or "Upcoming calendar event")[:160]
+            minutes = max(0, int(float((current or {}).get("minutes_until") or 0)))
+            start = str((current or {}).get("start") or "")[:40]
+            return f"Calendar event '{title}' starts in about {minutes} minutes ({start})."
         return f"{watch['target']} changed to {current!s} (watch: {watch['condition']} {watch['value']})."
 
     def _read_source(self, watch: dict):
@@ -462,13 +564,23 @@ class WatchEngine:
         if source == "process":
             import psutil
             wanted = target.casefold()
-            for proc in psutil.process_iter(["name"]):
+            matching = []
+            for proc in psutil.process_iter(["pid", "name"]):
                 try:
                     if str(proc.info.get("name") or "").casefold() == wanted:
-                        return True
+                        matching.append(int(proc.info.get("pid") or 0))
                 except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
                     continue
-            return False
+            if watch["condition"] == "unresponsive":
+                return any(_windows_process_unresponsive(pid) for pid in matching if pid > 0)
+            return bool(matching)
+        if source == "calendar":
+            from datetime import datetime, timedelta
+            from core.intelligence.caldav_calendar import CalDAVCalendarClient
+            now = datetime.now().astimezone()
+            end = now + timedelta(days=7)
+            events = CalDAVCalendarClient().list_events(now.isoformat(), end.isoformat(), limit=100)
+            return _next_calendar_event(events, now)
         from core.intelligence.home_assistant import HomeAssistantClient
         return HomeAssistantClient().get_state(target).get("state", "")
 

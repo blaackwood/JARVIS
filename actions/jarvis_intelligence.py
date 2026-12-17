@@ -172,9 +172,10 @@ TOOL = {
         "processes and Home Assistant entities; set a minimum sustained-condition duration, inspect watch health "
         "and review recent events. Notification delivery is persisted and retried with bounded exponential backoff. "
         "A watch can optionally start a mission "
-        "only when the user supplies its mission text. Missions checkpoint plans and progress, and every desktop "
-        "action goes through the existing authorization/confirmation policy. They cannot send messages, buy, "
-        "book or publish."
+        "only when the user supplies its mission text. Watches also support a CalDAV next-event reminder "
+        "and, on Windows, detection of an unresponsive desktop process window. Missions checkpoint plans "
+        "and progress, and every desktop action goes through the existing authorization/confirmation policy. "
+        "They cannot send messages, buy, book or publish."
     ),
     "parameters": {
         "type": "OBJECT",
@@ -199,10 +200,10 @@ TOOL = {
             "include_devices": {"type": "BOOLEAN"},
             "entity_id": {"type": "STRING"},
             "entity_domain": {"type": "STRING", "description": "Optional Home Assistant domain filter such as light or sensor."},
-            "source": {"type": "STRING", "enum": ["system", "process", "home_assistant"]},
-            "target": {"type": "STRING", "description": "cpu|memory|disk, process executable name, or Home Assistant entity_id"},
-            "condition": {"type": "STRING", "enum": ["above", "below", "running", "stopped", "equals", "not_equals"]},
-            "value": {"type": "STRING", "description": "Threshold number or Home Assistant state"},
+            "source": {"type": "STRING", "enum": ["system", "process", "home_assistant", "calendar"]},
+            "target": {"type": "STRING", "description": "cpu|memory|disk; process executable name; Home Assistant entity_id; or next_event for the CalDAV calendar source"},
+            "condition": {"type": "STRING", "enum": ["above", "below", "running", "stopped", "unresponsive", "equals", "not_equals", "within_minutes"]},
+            "value": {"type": "STRING", "description": "System percentage; Home Assistant state; or calendar reminder lead time in minutes (1-10080). Process unresponsive uses no value."},
             "name": {"type": "STRING"},
             "interval_seconds": {"type": "INTEGER"},
             "cooldown_seconds": {"type": "INTEGER"},
