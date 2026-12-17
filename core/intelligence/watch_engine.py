@@ -135,10 +135,93 @@ def _next_calendar_event(events: list[dict], now):
     }
 
 
+def _process_is_running(executable_name: str) -> bool:
+    """Check an exact executable name without reading command lines or arguments."""
+    import psutil
+
+    wanted = str(executable_name or "").strip().casefold()
+    if not wanted:
+        return False
+    for process in psutil.process_iter(["name"]):
+        try:
+            actual = str(process.info.get("name") or "").strip().casefold()
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+            continue
+        if actual == wanted:
+            return True
+    return False
+
+
+def _calendar_readiness_snapshot(watch: dict, now=None) -> dict | None:
+    """Combine a chosen calendar lead time with explicitly selected readiness checks."""
+    from datetime import datetime, timedelta
+    from core.intelligence.caldav_calendar import CalDAVCalendarClient
+
+    current_time = now or datetime.now().astimezone()
+    events = CalDAVCalendarClient().list_events(
+        current_time.isoformat(), (current_time + timedelta(days=7)).isoformat(), limit=100
+    )
+    event = _next_calendar_event(events, current_time)
+    if event is None:
+        return None
+
+    minutes_until = float(event["minutes_until"])
+    lead_minutes = int(watch.get("value") or 0)
+    within_lead = minutes_until <= lead_minutes
+    issues = []
+    battery_percent = None
+    process_running = None
+
+    if within_lead and watch.get("required_process"):
+        process_name = str(watch["required_process"])
+        try:
+            process_running = _process_is_running(process_name)
+        except Exception as exc:
+            issues.append(f"Could not verify {process_name} ({type(exc).__name__})")
+        else:
+            if not process_running:
+                issues.append(f"{process_name} is not running")
+
+    if within_lead and watch.get("minimum_battery_percent") is not None:
+        try:
+            import psutil
+            battery = psutil.sensors_battery()
+            if battery is None or battery.percent is None:
+                issues.append("Battery level is unavailable")
+            else:
+                raw_battery_percent = float(battery.percent)
+                if not math.isfinite(raw_battery_percent) or not 0 <= raw_battery_percent <= 100:
+                    issues.append("Battery level is invalid")
+                else:
+                    battery_percent = round(raw_battery_percent, 1)
+                    minimum = float(watch["minimum_battery_percent"])
+                    if battery_percent < minimum:
+                        issues.append(
+                            f"Battery is at {battery_percent:g}%, below the configured {minimum:g}% minimum"
+                        )
+        except Exception as exc:
+            issues.append(f"Could not verify battery level ({type(exc).__name__})")
+
+    start = str(event.get("start") or "")[:80]
+    summary = str(event.get("summary") or "")[:240]
+    return {
+        "event_key": f"{start}|{summary}"[:330],
+        "summary": summary,
+        "start": start,
+        "minutes_until": round(minutes_until, 1),
+        "within_lead": within_lead,
+        "required_process": str(watch.get("required_process") or ""),
+        "process_running": process_running,
+        "battery_percent": battery_percent,
+        "minimum_battery_percent": watch.get("minimum_battery_percent"),
+        "issues": issues,
+    }
+
+
 class WatchEngine:
     """Poll only user-created watches; screen and camera are not watch sources."""
 
-    SOURCES = {"system", "process", "home_assistant", "home_assistant_health", "iot_ecosystem_health", "calendar", "mqtt"}
+    SOURCES = {"system", "process", "home_assistant", "home_assistant_health", "iot_ecosystem_health", "calendar", "mqtt", "anticipation"}
     MAX_EVENTS = 200
     MAX_NOTIFICATION_ATTEMPTS = 5
     INITIAL_RETRY_SECONDS = 15
@@ -282,12 +365,13 @@ class WatchEngine:
     def add(self, source: str, target: str, condition: str, value=None,
             name: str = "", interval_seconds: int = 30,
             cooldown_seconds: int = 300, mission: str = "",
-            for_seconds: int = 0) -> dict:
+            for_seconds: int = 0, required_process: str = "",
+            minimum_battery_percent=None) -> dict:
         source = str(source or "").strip().lower()
         target = str(target or "").strip()
         condition = str(condition or "").strip().lower()
         if source not in self.SOURCES:
-            raise WatchError("source must be system, process, home_assistant, home_assistant_health, iot_ecosystem_health, calendar or mqtt")
+            raise WatchError("source must be system, process, home_assistant, home_assistant_health, iot_ecosystem_health, calendar, mqtt or anticipation")
         if not target or len(target) > 160:
             raise WatchError("target is required and must be at most 160 characters")
         if source == "system":
@@ -350,6 +434,32 @@ class WatchEngine:
                 raise WatchError("calendar threshold must be whole minutes from 1 to 10080") from None
             if not 1 <= value <= 10080:
                 raise WatchError("calendar threshold must be between 1 and 10080 minutes")
+        elif source == "anticipation":
+            if target != "calendar_readiness" or condition != "needs_preparation":
+                raise WatchError("anticipation watches use target calendar_readiness and condition needs_preparation")
+            if isinstance(value, bool):
+                raise WatchError("anticipation lead time must be whole minutes from 1 to 10080")
+            try:
+                lead_minutes = float(value)
+            except (TypeError, ValueError):
+                raise WatchError("anticipation lead time must be whole minutes from 1 to 10080") from None
+            if not math.isfinite(lead_minutes) or not lead_minutes.is_integer() or not 1 <= lead_minutes <= 10080:
+                raise WatchError("anticipation lead time must be whole minutes from 1 to 10080")
+            value = int(lead_minutes)
+            required_process = " ".join(str(required_process or "").split())
+            if len(required_process) > 120 or chr(92) in required_process or "/" in required_process:
+                raise WatchError("required_process must be an executable name, not a path, and at most 120 characters")
+            if minimum_battery_percent is not None:
+                if isinstance(minimum_battery_percent, bool):
+                    raise WatchError("minimum battery threshold must be a number from 1 to 100")
+                try:
+                    minimum_battery_percent = float(minimum_battery_percent)
+                except (TypeError, ValueError):
+                    raise WatchError("minimum battery threshold must be a number from 1 to 100") from None
+                if not math.isfinite(minimum_battery_percent) or not 1 <= minimum_battery_percent <= 100:
+                    raise WatchError("minimum battery threshold must be between 1 and 100")
+            if not required_process and minimum_battery_percent is None:
+                raise WatchError("anticipation requires at least one preparation check: required_process or minimum_battery_percent")
         elif source == "mqtt":
             if condition not in {"above", "below", "equals", "not_equals"} or value is None:
                 raise WatchError("MQTT watches use above|below for numeric values or equals|not_equals for state text, with an expected value")
@@ -411,6 +521,9 @@ class WatchEngine:
             "source": source, "target": target, "condition": condition,
             "value": value, "interval_seconds": interval_seconds,
             "cooldown_seconds": cooldown_seconds, "for_seconds": for_seconds,
+            "required_process": required_process if source == "anticipation" else "",
+            "minimum_battery_percent": minimum_battery_percent if source == "anticipation" else None,
+            "last_context_event_key": "",
             "mission": mission, "enabled": True, "created": now,
             "last_eval": 0.0, "last_success": 0.0, "last_trigger": 0.0,
             "last_match": False, "last_match_since": None,
@@ -477,6 +590,13 @@ class WatchEngine:
                     )
                     if live is None:
                         continue
+                    if live.get("source") == "anticipation" and isinstance(current, dict):
+                        event_key = str(current.get("event_key") or "")
+                        if event_key and event_key != str(live.get("last_context_event_key") or ""):
+                            live["last_context_event_key"] = event_key
+                            live["last_match"] = False
+                            live["last_match_since"] = None
+                            live["last_match_triggered"] = False
                     live["last_value"] = current
                     live["last_success"] = now
                     live["last_error"] = ""
@@ -622,6 +742,13 @@ class WatchEngine:
         if condition == "within_minutes":
             return bool(current and current.get("start") and
                         float(current.get("minutes_until", 10081)) <= float(watch["value"]))
+        if condition == "needs_preparation":
+            return bool(
+                watch.get("source") == "anticipation"
+                and isinstance(current, dict)
+                and current.get("within_lead") is True
+                and current.get("issues")
+            )
         if condition == "has_issues":
             if watch.get("source") == "iot_ecosystem_health":
                 return bool(
@@ -652,6 +779,16 @@ class WatchEngine:
             minutes = max(0, int(float((current or {}).get("minutes_until") or 0)))
             start = str((current or {}).get("start") or "")[:40]
             return f"Calendar event '{title}' starts in about {minutes} minutes ({start})."
+        if watch["source"] == "anticipation":
+            title = str((current or {}).get("summary") or "Upcoming calendar event")[:160]
+            minutes = max(0, int(float((current or {}).get("minutes_until") or 0)))
+            issues = (current or {}).get("issues") or []
+            details = "; ".join(str(item)[:180] for item in issues[:3])
+            start = str((current or {}).get("start") or "")[:40]
+            return (
+                f"Preparation check for '{title}': it starts in about {minutes} minutes ({start}). "
+                f"Attention needed: {details}."
+            )
         if watch["source"] == "home_assistant":
             return (
                 f"Home Assistant entity {watch['target']} is {current!s} "
@@ -704,6 +841,8 @@ class WatchEngine:
             return bool(matching)
         if source == "mqtt":
             return _read_mqtt_device_state(target)
+        if source == "anticipation":
+            return _calendar_readiness_snapshot(watch)
         if source == "iot_ecosystem_health":
             from core.intelligence.iot_health import check_iot_ecosystem_health
             return check_iot_ecosystem_health(stale_after_minutes=watch.get("value"))
