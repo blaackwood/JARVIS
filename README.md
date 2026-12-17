@@ -130,7 +130,8 @@ with Windows. Those options remain under the user's control in app settings.
   JARVIS Agent workbench.
 - **Remember and organize work:** local conversation history, semantic memory,
   project context, reminders, recurring routines, focus sessions, and
-  background tasks.
+  background tasks. Memory writes are atomic and include backup/quarantine
+  recovery; see [memory integrity and recovery](docs/memory-integrity.md).
 - **Work toward goals:** the Mission Commander turns an outcome into a
   checklist, carries out approved multi-step work, checkpoints progress and
   reports what was verified or blocked.

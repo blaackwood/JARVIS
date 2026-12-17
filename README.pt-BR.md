@@ -129,7 +129,8 @@ configurações do aplicativo.
   existentes com agentes e executar verificações.
 - **Memória e organização:** histórico local de conversas, memória semântica,
   contexto de projetos, lembretes, rotinas, sessões de foco e tarefas em
-  segundo plano.
+  segundo plano. A gravação é atômica e conta com backup/quarentena para
+  recuperação; consulte [integridade e recuperação da memória](docs/memory-integrity.md).
 - **Missões autônomas:** o Mission Commander transforma um objetivo em etapas,
   executa tarefas autorizadas, salva checkpoints e informa o que foi verificado
   ou ficou bloqueado.

@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import re
@@ -60,12 +61,127 @@ def _empty_memory() -> dict:
     }
 
 
-def _complete_memory_shape(data: dict) -> dict:
+def _quarantine_memory_sections(sections: list[dict]) -> bool:
+    """Preserve malformed memory sections outside the live store before repair."""
+    if not sections:
+        return True
+    quarantine_path = MEMORY_PATH.with_suffix(".quarantine.json")
+    payload = {"version": 1, "items": []}
+    if quarantine_path.exists():
+        try:
+            existing = json.loads(quarantine_path.read_text(encoding="utf-8-sig"))
+            if isinstance(existing, dict) and isinstance(existing.get("items"), list):
+                payload = existing
+            else:
+                raise ValueError("quarantine file has an invalid shape")
+        except Exception:
+            # Never overwrite a damaged quarantine file. Start a timestamped
+            # sibling so previously recovered material remains untouched.
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+            quarantine_path = MEMORY_PATH.with_name(
+                f"{MEMORY_PATH.stem}.quarantine-{stamp}.json"
+            )
+
+    known = {
+        str(item.get("fingerprint") or "")
+        for item in payload.get("items", [])
+        if isinstance(item, dict)
+    }
+    for section in sections:
+        try:
+            canonical = json.dumps(
+                {"section": section["section"], "value": section["value"]},
+                ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str,
+            )
+            fingerprint = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+            if fingerprint in known:
+                continue
+            payload["items"].append({
+                "section": section["section"],
+                "reason": section["reason"],
+                "fingerprint": fingerprint,
+                "quarantined_at": datetime.now().isoformat(timespec="seconds"),
+                "source_file": MEMORY_PATH.name,
+                "value": section["value"],
+            })
+            known.add(fingerprint)
+        except (KeyError, TypeError, ValueError) as exc:
+            print(f"[Memory] Quarantine item skipped: {type(exc).__name__}")
+            return False
+
+    try:
+        encoded = json.dumps(payload, indent=2, ensure_ascii=False).encode("utf-8")
+        _atomic_write_bytes(quarantine_path, encoded)
+        return True
+    except (OSError, TypeError, ValueError) as exc:
+        print(f"[Memory] Quarantine write failed; primary memory was not repaired: {exc}")
+        return False
+
+
+def _complete_memory_shape(data: dict) -> tuple[dict, list[dict]]:
+    """Return a safe shape and the malformed sections that must be preserved."""
     base = _empty_memory()
-    for key in base:
-        if key not in data:
-            data[key] = [] if key == "sessions" else {}
-    return data
+    normalized = dict(data)
+    pending = normalized.pop("_quarantine_pending", [])
+    if isinstance(pending, list):
+        malformed = [
+            item if isinstance(item, dict) and {"section", "reason", "value"} <= set(item)
+            else {
+                "section": "_quarantine_pending",
+                "reason": "invalid_pending_record",
+                "value": item,
+            }
+            for item in pending
+        ]
+    elif pending:
+        malformed = [{
+            "section": "_quarantine_pending",
+            "reason": "invalid_pending_marker",
+            "value": pending,
+        }]
+    else:
+        malformed = []
+    for key, default in base.items():
+        expected = list if isinstance(default, list) else dict
+        if key not in normalized:
+            normalized[key] = [] if expected is list else {}
+        elif not isinstance(normalized[key], expected):
+            malformed.append({
+                "section": key,
+                "reason": f"expected_{'array' if expected is list else 'object'}",
+                "value": normalized[key],
+            })
+            normalized[key] = [] if expected is list else {}
+
+    # Some optional runtime integrations keep a monitor map in the same file.
+    # Validate it when present without making it mandatory for older stores.
+    if "monitors" in normalized and not isinstance(normalized["monitors"], dict):
+        malformed.append({
+            "section": "monitors",
+            "reason": "expected_object",
+            "value": normalized["monitors"],
+        })
+        normalized["monitors"] = {}
+    return normalized, malformed
+
+
+def _load_repaired_memory(data: dict) -> dict:
+    """Safely normalize a loaded store without overwriting unquarantined data."""
+    normalized, malformed = _complete_memory_shape(data)
+    if not malformed:
+        return normalized
+    if not _quarantine_memory_sections(malformed):
+        # Keep a retry marker only in memory. The original file remains intact,
+        # and save_memory() must retry quarantine before it can replace it.
+        normalized["_quarantine_pending"] = malformed
+        return normalized
+    try:
+        _write_memory_file(normalized, previous_sections_quarantined=True)
+    except OSError as repair_error:
+        # Quarantine succeeded, so the original fragments are safe even if the
+        # primary cannot be rewritten right now.
+        print(f"[Memory] Primary shape repair failed; quarantine is preserved: {repair_error}")
+    return normalized
 
 
 def _atomic_write_bytes(path: Path, payload: bytes) -> None:
@@ -88,22 +204,58 @@ def _atomic_write_bytes(path: Path, payload: bytes) -> None:
             pass
 
 
-def _write_memory_file(memory: dict) -> None:
-    """Persist memory atomically, retaining the previous valid JSON as .bak."""
+def _preserve_corrupt_primary(previous: bytes) -> Path:
+    """Keep an unreadable/non-object primary before any future replacement."""
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    preserved_path = MEMORY_PATH.with_name(
+        f"{MEMORY_PATH.stem}.corrupt-{stamp}{MEMORY_PATH.suffix}"
+    )
+    _atomic_write_bytes(preserved_path, previous)
+    print(f"[Memory] ⚠️ Preserved a corrupt primary as {preserved_path.name}.")
+    return preserved_path
+
+
+def _write_memory_file(
+    memory: dict, *, previous_sections_quarantined: bool = False
+) -> None:
+    """Persist atomically, preserving prior data and malformed sections.
+
+    previous_sections_quarantined is reserved for the load/repair path after it
+    has successfully persisted every malformed section to the quarantine file.
+    """
     MEMORY_PATH.parent.mkdir(parents=True, exist_ok=True)
     backup_path = MEMORY_PATH.with_suffix(MEMORY_PATH.suffix + ".bak")
     if MEMORY_PATH.exists():
         try:
             previous = MEMORY_PATH.read_bytes()
+        except OSError as read_error:
+            raise OSError(
+                "Could not read the existing memory file; it was left untouched."
+            ) from read_error
+        try:
             parsed = json.loads(previous.decode("utf-8-sig"))
+        except (UnicodeError, json.JSONDecodeError):
+            # A syntactically corrupt file is not a valid .bak candidate. Keep
+            # its exact bytes in a separate recovery file before replacing it.
+            _preserve_corrupt_primary(previous)
+        else:
             if isinstance(parsed, dict):
+                if not previous_sections_quarantined:
+                    _normalized_previous, malformed_previous = _complete_memory_shape(parsed)
+                    if malformed_previous and not _quarantine_memory_sections(malformed_previous):
+                        raise OSError(
+                            "The existing memory contains malformed sections that could not be quarantined; primary memory was not replaced."
+                        )
                 try:
                     _atomic_write_bytes(backup_path, previous)
                 except OSError as backup_error:
-                    print(f"[Memory] ⚠️ Backup write failed: {backup_error}")
-        except (OSError, UnicodeError, json.JSONDecodeError):
-            # A corrupt primary must never replace the last known-good backup.
-            pass
+                    # Do not trade the only valid primary for a new write when
+                    # the previous version cannot be retained.
+                    raise OSError(
+                        "Could not preserve the previous memory backup; primary memory was not replaced."
+                    ) from backup_error
+            else:
+                _preserve_corrupt_primary(previous)
     payload = json.dumps(memory, indent=2, ensure_ascii=False).encode("utf-8")
     _atomic_write_bytes(MEMORY_PATH, payload)
 
@@ -114,7 +266,7 @@ def load_memory() -> dict:
             try:
                 data = json.loads(MEMORY_PATH.read_text(encoding="utf-8"))
                 if isinstance(data, dict):
-                    return _complete_memory_shape(data)
+                    return _load_repaired_memory(data)
                 print("[Memory] ⚠️ Primary memory has an invalid JSON shape.")
             except Exception as e:
                 print(f"[Memory] ⚠️ Load error: {e}")
@@ -124,12 +276,13 @@ def load_memory() -> dict:
             try:
                 recovered = json.loads(backup_path.read_text(encoding="utf-8"))
                 if isinstance(recovered, dict):
-                    recovered = _complete_memory_shape(recovered)
+                    recovered = _load_repaired_memory(recovered)
                     print("[Memory] ♻️ Restoring memory from the last known-good backup.")
-                    try:
-                        _write_memory_file(recovered)
-                    except OSError as restore_error:
-                        print(f"[Memory] ⚠️ Automatic restore failed: {restore_error}")
+                    if "_quarantine_pending" not in recovered:
+                        try:
+                            _write_memory_file(recovered)
+                        except OSError as restore_error:
+                            print(f"[Memory] ⚠️ Automatic restore failed: {restore_error}")
                     return recovered
             except Exception as backup_error:
                 print(f"[Memory] ⚠️ Backup recovery failed: {backup_error}")
@@ -183,6 +336,11 @@ def save_memory(memory: dict) -> None:
     if not isinstance(memory, dict):
         return
     with _lock:
+        memory, malformed = _complete_memory_shape(memory)
+        if malformed and not _quarantine_memory_sections(malformed):
+            raise OSError(
+                "Memory contains malformed sections and they could not be preserved in quarantine; the primary file was not replaced."
+            )
         memory = _trim_to_limit(memory)
         _write_memory_file(memory)
 
@@ -727,7 +885,7 @@ def save_session_summary(summary: str, language: str = "") -> None:
             entry["language"] = language
         sessions.append(entry)
         memory["sessions"] = sessions[-_SESSION_MAX:]
-        _write_memory_file(memory)
+        save_memory(memory)
     print(f"[Memory] 📝 Session saved ({entry['date']})")
 
 
@@ -749,7 +907,7 @@ def get_last_session_for_briefing() -> dict | None:
                 if entry.get("briefed_at"):
                     continue
                 entry["briefed_at"] = datetime.now().isoformat(timespec="seconds")
-                _write_memory_file(memory)
+                save_memory(memory)
                 return dict(entry)
             return None
         except Exception as e:
