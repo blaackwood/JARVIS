@@ -777,6 +777,7 @@ class JARVISWorkspace(QWidget):
 
     def _build_setup_panel(self, parent):
         from gui.theme import _read_full_config
+        from memory.config_manager import has_gemini_key
         import platform
 
         cfg = _read_full_config()
@@ -803,7 +804,7 @@ class JARVISWorkspace(QWidget):
         help_link.setStyleSheet(f"color:{CYAN};font-size:9px;background:transparent;")
         form.addWidget(help_link)
 
-        if cfg.get("gemini_api_key"):
+        if has_gemini_key():
             saved = self._status_label(
                 "A key is already present in this local profile. Enter the key "
                 "you want this installation to use; the saved value is never shown."
@@ -827,8 +828,8 @@ class JARVISWorkspace(QWidget):
         self._field(form, "Operating system", os_box)
 
         status = self._status_label(
-            "The key is checked with Google before it is saved. It stays on this "
-            "computer in config/api_keys.json and must never be committed to Git."
+            "The key is checked with Google and saved in your operating-system "
+            "credential vault (Windows Credential Locker, macOS Keychain or Linux Secret Service)."
         )
         root.addWidget(status)
 

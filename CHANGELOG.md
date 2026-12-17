@@ -12,7 +12,9 @@ All notable changes to JARVIS are documented here.
 ### Security and privacy
 - Background missions use the existing ActionRegistry authorization and confirmation path; messaging, purchases, bookings and publishing tools are excluded.
 - Screen/camera capture is not continuous. Environmental polling starts only after the user creates a watch.
-- Home Assistant tokens are read from process environment variables and are never written into project configuration.
+- Home Assistant credentials use the operating system's credential vault.
+- Gemini API keys are migrated from legacy plaintext config into the native OS credential vault; desktop, actions and auxiliary services now read them through one secure credential API.
+- Cloud settings synchronization no longer transfers the desktop Gemini API key to the remote server.
 ## [0.2.1] - 2026-12-16
 
 ### Added
@@ -53,7 +55,7 @@ First public Windows installer release.
 - The installer does not enable wake-word listening or register Windows auto-start.
 - Users can opt in to those settings from the application.
 - No developer API key, personal memory, conversation history, or private local configuration is shipped.
-- Each user supplies their own Gemini API key. This release stores it locally in `config/api_keys.json` in plain text; protect the Windows account and never share that file.
+- Gemini API credentials are stored in the operating system's native credential vault; legacy plaintext config keys are migrated only after a verified vault write.
 - The installer is not code-signed; Windows SmartScreen may display an unrecognized-app warning.
 
 ### Requirements and optional integrations

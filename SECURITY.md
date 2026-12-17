@@ -4,8 +4,18 @@
 
 - Each installation must use its owner's Gemini API key.
 - The setup screen validates the key with Google before saving it.
-- The current config manager stores the key in plain text in
-  config/api_keys.json. Protect the OS account and local disk.
+- The Gemini API key is stored in the operating system's native credential
+  vault: Windows Credential Locker, macOS Keychain, or Linux Secret Service /
+  KWallet. The key is not intentionally written to config/api_keys.json.
+- Legacy plaintext keys migrate on first access. The old JSON field is removed
+  only after the vault confirms that the new value was stored. If the native
+  vault is unavailable or a file/third-party backend is selected, migration
+  and saving fail closed; the legacy file is preserved rather than rewritten
+  with another plaintext copy.
+- The optional headless cloud body has a separate credential store. Its
+  Gemini key is not copied from the desktop during settings synchronization;
+  configure a supported Linux Secret Service or KWallet backend for that
+  service account before saving a cloud-side Gemini credential.
 - config/api_keys.json*, provider secrets, .env files, Cloudflare .dev.vars,
   and local key files are ignored by Git.
 - Never attach local config, logs, task-state folders, screenshots or memory
@@ -36,12 +46,11 @@ unless a specific feature genuinely requires it.
 
 ## Home Assistant credentials
 
-- Home Assistant is optional and is not enabled unless both
-  JARVIS_HOME_ASSISTANT_URL and JARVIS_HOME_ASSISTANT_TOKEN are present in
-  the JARVIS process environment.
+- Home Assistant is optional. The JARVIS interface stores its URL in local
+  preferences and the long-lived access token in the operating system's native
+  credential vault. Legacy process-environment settings remain supported.
 - The adapter does not write the token to config/api_keys.json, memory,
-  mission plans or logs. Configure it in the operating system's environment
-  settings and never commit it.
+  mission plans or logs. Never commit or share the token.
 - Only allow-listed light, switch, climate, media-player and fan services are
   exposed. Switch, climate and fan commands require a per-action JARVIS HUD
   confirmation. Locks, alarms, covers, garage doors and arbitrary services are

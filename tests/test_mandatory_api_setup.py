@@ -33,18 +33,21 @@ class MandatorySetupGateTests(unittest.TestCase):
     def test_local_only_choice_cannot_skip_first_run_key_requirement(self):
         from gui.window import MainWindow
         settings = {"os_system": "Windows", "local_only": True}
-        with patch("gui.window._read_full_config", return_value=settings):
+        with patch("gui.window._read_full_config", return_value=settings), patch(
+            "memory.config_manager.has_gemini_key", return_value=False
+        ):
             self.assertFalse(MainWindow._check_config(None))
 
-    def test_own_key_satisfies_setup_even_if_alternate_engine_is_selected(self):
+    def test_vault_key_satisfies_setup_even_if_alternate_engine_is_selected(self):
         from gui.window import MainWindow
         settings = {
             "os_system": "Windows",
-            "gemini_api_key": "A" * 40,
             "local_only": True,
             "providers": {"mode": "pipeline"},
         }
-        with patch("gui.window._read_full_config", return_value=settings):
+        with patch("gui.window._read_full_config", return_value=settings), patch(
+            "memory.config_manager.has_gemini_key", return_value=True
+        ):
             self.assertTrue(MainWindow._check_config(None))
 
 

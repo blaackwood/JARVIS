@@ -193,9 +193,13 @@ setup and limitations, and docs/intelligence-core.md for the broader system.
   or camera content may be sent to the active provider when you request those
   features.
 
-The key is stored in config/api_keys.json and this version keeps it in plain
-text inside your installation. Protect your Windows account and never share
-that file. See SECURITY.md for details.
+The Gemini API key is stored in the operating system's native credential
+vault (Windows Credential Locker, macOS Keychain, or Linux Secret Service /
+KWallet). It is not written to config/api_keys.json. Existing plaintext keys
+are migrated on first access and removed from the JSON file only after the
+vault confirms the new copy. If no supported vault is available, JARVIS fails
+closed and preserves the legacy file instead of saving a plaintext key.
+See SECURITY.md for details.
 
 ## Optional components
 

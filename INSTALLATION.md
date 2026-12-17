@@ -59,9 +59,11 @@ the key into the setup field and validate it. The first-run gate does not
 accept a blank key. Selecting an alternate/local provider later does not
 erase the key required for initial provisioning.
 
-The key is written to config/api_keys.json. The file is excluded by Git,
-but this implementation stores it in plain text. Protect your operating
-system account and never share or commit that file.
+The Gemini key is stored in the operating system's native credential vault
+(Windows Credential Locker, macOS Keychain, or Linux Secret Service/KWallet),
+not in config/api_keys.json. Existing plaintext keys are migrated on first
+access after the vault confirms storage. If no supported native vault is
+available, saving/migration stops and the legacy file is preserved.
 
 ## Install from source
 

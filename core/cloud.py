@@ -108,7 +108,7 @@ WORKSPACE = BASE_DIR / "workspace"
 # the keyboard) are not "disabled" there, but absent.
 MANIFEST = (
     "core/__init__.py", "core/cloud.py", "core/caldav_bridge.py", "core/action_loader.py", "core/confirm.py",
-    "core/gemini.py", "core/lazyimport.py", "core/outcome.py", "core/plugin_loader.py",
+    "core/gemini.py", "core/credential_store.py", "core/lazyimport.py", "core/outcome.py", "core/plugin_loader.py",
     "core/prompt.txt", "core/undo.py",
     # the engines both bodies run
     "core/tasks/__init__.py", "core/tasks/agents.py", "core/tasks/brain.py",
@@ -130,9 +130,12 @@ MANIFEST = (
 )
 
 # No PyQt6, sounddevice or pyautogui: nothing on the server has a screen.
+# Cloud credentials are configured separately in the service account's native
+# Linux keyring; the desktop secret is intentionally not copied over the link.
 REQUIREMENTS = (
     "google-genai>=2.8.0,<3", "httpx>=0.27,<1", "requests>=2.31,<3",
     "cryptography>=42,<50", "psutil>=5.9,<8", "beautifulsoup4>=4.12,<5", "ddgs>=9,<10",
+    "keyring>=25,<27", "secretstorage>=3.3; sys_platform == 'linux'",
     "pdfplumber", "PyPDF2", "python-docx", "python-pptx", "pillow>=10,<13", "openpyxl", "radicale>=3.5.0,<4", "bcrypt>=4,<6",
 )
 
@@ -140,7 +143,8 @@ REQUIREMENTS = (
 # file missing from MANIFEST, or a package from REQUIREMENTS, fails the install
 # with its name, instead of failing the first task at three in the morning.
 IMPORT_CHECK = (
-    "core.cloud", "core.caldav_bridge", "radicale", "bcrypt", "core.gemini", "core.outcome", "core.action_loader",
+    "core.cloud", "core.caldav_bridge", "radicale", "bcrypt", "core.gemini",
+    "core.credential_store", "keyring", "core.outcome", "core.action_loader",
     "core.tasks.brain", "core.tasks.engine", "core.tasks.research", "core.tasks.tools",
     "core.tasks.web", "core.routines.engine", "core.routines.rules",
     "actions.web_search", "actions.file_processor", "actions.background_monitor",
@@ -171,6 +175,17 @@ def _say(text: str) -> None:
 
 def new_secret() -> str:
     return secrets.token_urlsafe(32)
+
+
+def _safe_remote_settings_patch(settings: object) -> dict[str, str]:
+    """Allow only non-secret identity fields across the desktop/cloud boundary."""
+    if not isinstance(settings, dict):
+        return {}
+    return {
+        key: str(settings[key]).strip()
+        for key in ("assistant_name", "user_name")
+        if str(settings.get(key) or "").strip()
+    }
 
 
 def make_pair_code(host: str, port: int, secret: str, fingerprint: str) -> str:
@@ -2709,15 +2724,12 @@ class Runtime:
                 "jobs_running": self.running_jobs(), "routines": len(self.routines.list())}
 
     def apply_sync(self, body: dict) -> dict:
-        from core import gemini
         from memory.config_manager import _patch_config, get_plugin_config, save_plugin_config
 
         s = body.get("settings") or {}
-        patch = {k: str(s[k]).strip() for k in ("assistant_name", "user_name", "gemini_api_key")
-                 if str(s.get(k) or "").strip()}
+        patch = _safe_remote_settings_patch(s)
         if patch:
             _patch_config(**patch)
-            gemini.api_key(refresh=True)
         if s.get("tz_offset_min") is not None:
             self.set_tz(s["tz_offset_min"])
 

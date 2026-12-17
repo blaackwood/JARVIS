@@ -88,39 +88,103 @@ def _read_for_write() -> dict:
         pass
     return {}
 
+_GEMINI_KEY_SERVICE = "JARVIS.Gemini"
+_GEMINI_KEY_ACCOUNT = "primary"
+
+
+def _get_vault_secret() -> str:
+    from core.credential_store import get_secret
+    return get_secret(_GEMINI_KEY_SERVICE, _GEMINI_KEY_ACCOUNT)
+
+
+def _set_vault_secret(value: str) -> None:
+    from core.credential_store import set_secret
+    set_secret(_GEMINI_KEY_SERVICE, value, _GEMINI_KEY_ACCOUNT)
+
+
+def _delete_vault_secret() -> None:
+    from core.credential_store import delete_secret
+    delete_secret(_GEMINI_KEY_SERVICE, _GEMINI_KEY_ACCOUNT)
+
+
 @_locked
 def save_api_keys(gemini_api_key: str) -> None:
+    """Store the Gemini API key in the native OS vault, never in JSON.
+
+    The vault write is verified before the legacy JSON field is removed. If
+    the vault is unavailable, the existing file is left untouched and the
+    caller receives a safe error instead of silently falling back to plaintext.
+    """
     ensure_config_dir()
-
+    value = str(gemini_api_key or "").strip()
     data = _read_for_write()
+    if value:
+        _set_vault_secret(value)
+        data.pop("gemini_api_key", None)
+        data.pop("local_only", None)  # supplying a key opts back into Gemini
+        _write_config(data)
+        return
 
-    data["gemini_api_key"] = gemini_api_key.strip()
-    if data["gemini_api_key"]:
-        data.pop("local_only", None)     # a key given is a choice to use Gemini again
+    # Remove the legacy copy before deleting the vault item. A failed vault
+    # deletion can leave a credential to report, but cannot cause re-import.
+    data.pop("gemini_api_key", None)
     _write_config(data)
+    _delete_vault_secret()
+
 
 def load_api_keys() -> dict:
+    """Load non-secret settings. Gemini credentials are deliberately excluded.
+
+    Legacy plaintext keys remain untouched here so a missing/unlocked vault
+    cannot destroy them; get_gemini_key() performs the verified migration.
+    """
     if not CONFIG_FILE.exists():
         return {}
     for attempt in range(3):
         try:
             data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else {}
+            if not isinstance(data, dict):
+                return {}
+            data.pop("gemini_api_key", None)
+            return data
         except Exception as e:
             if attempt == 2:
-                # Plain text: an emoji here raised UnicodeEncodeError on a
-                # Windows console, turning a failed read into a crash.
                 print(f"[Config] Failed to load api_keys.json: {e}")
                 return {}
             time.sleep(0.05)
     return {}
 
-def get_gemini_key() -> str | None:
-    return load_api_keys().get("gemini_api_key")
+
+def _migrate_legacy_gemini_key(data: dict | None = None) -> str:
+    """Migrate a legacy JSON key after the OS vault confirms the stored value."""
+    current = data if isinstance(data, dict) else _read_for_write()
+    legacy = str(current.get("gemini_api_key") or "").strip()
+    stored = _get_vault_secret()
+    if not legacy:
+        return stored
+    if not stored:
+        _set_vault_secret(legacy)
+        stored = legacy
+    current.pop("gemini_api_key", None)
+    _write_config(current)
+    return stored
+
+
+@_locked
+def get_gemini_key() -> str:
+    """Return the OS-vault key and migrate a legacy JSON value when present."""
+    return _migrate_legacy_gemini_key()
+
+
+def has_gemini_key() -> bool:
+    try:
+        return len(get_gemini_key().strip()) >= 20
+    except Exception:
+        return False
+
 
 def is_configured() -> bool:
-    key = get_gemini_key()
-    return bool(key and len(key) > 15)
+    return has_gemini_key()
 
 
 def get_assistant_name() -> str:
@@ -355,20 +419,26 @@ def save_brief_enabled(enabled: bool) -> None:
 
 @_locked
 def _patch_config(**fields) -> None:
-    """Read-modify-write one or more keys in api_keys.json.
+    """Read-modify-write settings without losing an unmigrated legacy key."""
+    has_gemini_key = "gemini_api_key" in fields
+    gemini_key = fields.pop("gemini_api_key", None)
+    if has_gemini_key:
+        save_api_keys(gemini_key or "")
 
-    Every setter in this file open-coded this. Collapsing it here means a new
-    setting is one line, and there is one place where a corrupt config file is
-    handled instead of nine."""
     ensure_config_dir()
     data = _read_for_write()
+    if not has_gemini_key and str(data.get("gemini_api_key") or "").strip():
+        # Any unrelated setting update must migrate the legacy key first.
+        # If the vault is locked/unavailable, abort before touching the JSON.
+        _migrate_legacy_gemini_key(data)
+        data = _read_for_write()
+    data.pop("gemini_api_key", None)
     data.update(fields)
     _write_config(data)
 
 
 def update_config(**fields) -> None:
-    """Set one or more top-level settings, leaving every other one as it is.
-    For code outside this file that used to rewrite api_keys.json itself."""
+    """Set settings without ever writing the Gemini credential to JSON."""
     _patch_config(**fields)
 
 
