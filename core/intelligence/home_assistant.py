@@ -142,7 +142,7 @@ class HomeAssistantClient:
         if not self.configured:
             return {
                 "configured": False,
-                "message": "Configure the Home Assistant URL and long-lived token in the JARVIS IoT workspace.",
+                "message": "Configure the Home Assistant URL and long-lived token in the JARVIS IoT workspace, or use the legacy JARVIS_HOME_ASSISTANT_URL and JARVIS_HOME_ASSISTANT_TOKEN environment variables.",
             }
         try:
             self._request("/api/")
