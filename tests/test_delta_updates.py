@@ -99,7 +99,7 @@ def test_mac_delta_preserves_symlink_entries(tmp_path: Path):
     assert link["target"] == "Python.framework/Versions/3.13/Python"
 
 
-@pytest.mark.parametrize("bad_path", ["../outside.txt", "/absolute.txt", "config/api_keys.json", "config/iot_settings.json", "memory/history.json", "workspace/notes.txt", "uploads/user.pdf", "agents/custom.md", ".agents/skills/private.md", "plugins/custom.py", "tools/custom.py"])
+@pytest.mark.parametrize("bad_path", ["../outside.txt", "/absolute.txt", "config/api_keys.json", "config/iot_settings.json", "memory/history.json", "workspace/notes.txt", "uploads/user.pdf", "agents/custom.md", ".agents/skills/private.md", "plugins/custom.py", "tools/custom.py", "ms-playwright/custom-browser/chrome.exe"])
 def test_windows_delta_rejects_unsafe_or_user_data_paths(tmp_path: Path, bad_path: str):
     payload = b"bad"
     manifest = {
@@ -193,6 +193,7 @@ def test_generated_windows_helper_confines_paths_and_checks_archive_hash(tmp_pat
     assert "Get-SafeDestination" in generated
     assert "ReparsePoint" in generated
     assert "ms-playwright" in generated
+    assert "chromium_headless_shell-*" in generated
     assert "PreserveExisting" in generated
     assert "user-editable content" in generated
     assert "config/jarvis.ico" in generated
@@ -270,7 +271,7 @@ def test_builder_rejects_file_directory_type_transitions(
         )
 
 
-def test_windows_delta_preserves_custom_content_and_browser_cache(tmp_path: Path):
+def test_windows_delta_preserves_user_browser_cache_and_updates_bundled_headless_shell(tmp_path: Path):
     base, current = tmp_path / "base", tmp_path / "current"
     _write(base / "JARVIS.exe", b"old")
     _write(current / "JARVIS.exe", b"new")
@@ -283,6 +284,8 @@ def test_windows_delta_preserves_custom_content_and_browser_cache(tmp_path: Path
         _write(base / relative, b"user-owned content")
     _write(base / "ms-playwright" / "custom-browser" / "chrome.exe", b"user browser")
     _write(current / "ms-playwright" / "custom-browser" / "chrome.exe", b"user browser updated locally")
+    _write(base / "ms-playwright" / "chromium_headless_shell-123" / "chrome.exe", b"old bundled headless shell")
+    _write(current / "ms-playwright" / "chromium_headless_shell-125" / "chrome.exe", b"new bundled headless shell")
 
     result = build_delta(
         base, current, tmp_path / "preserve-custom.zip",
@@ -290,8 +293,8 @@ def test_windows_delta_preserves_custom_content_and_browser_cache(tmp_path: Path
         platform_name="windows", architecture="x86_64",
     )
     changed = {entry["path"] for entry in result["manifest"]["files"]}
-    assert changed == {"JARVIS.exe"}
-    assert result["manifest"]["removed"] == []
+    assert changed == {"JARVIS.exe", "ms-playwright/chromium_headless_shell-125/chrome.exe"}
+    assert result["manifest"]["removed"] == ["ms-playwright/chromium_headless_shell-123/chrome.exe"]
 
 
 def test_windows_delta_rejects_case_colliding_paths(tmp_path: Path):

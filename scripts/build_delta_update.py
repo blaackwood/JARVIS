@@ -22,7 +22,7 @@ EXCLUDED_WINDOWS = re.compile(r"^unins\d+\.(?:exe|dat|msg)$", re.IGNORECASE)
 WINDOWS_USER_DATA_ROOTS = {
     "memory", "reports", "logs", "user_data", "updates",
     "workspace", "uploads", "cloud_state", "sessions", "history",
-    "histories", "recordings", "cache", "tmp", "ms-playwright",
+    "histories", "recordings", "cache", "tmp",
 }
 WINDOWS_MERGE_ONLY_ROOTS = {"agents", "plugins", ".agents", "tools"}
 MACOS_MERGE_ONLY_ROOTS = {"agents", "plugins", ".agents", "tools", "config"}
@@ -31,6 +31,8 @@ MACOS_MERGE_ONLY_ROOTS = {"agents", "plugins", ".agents", "tools", "config"}
 
 def is_windows_user_data(path: str) -> bool:
     parsed = PurePosixPath(path)
+    if parsed.parts[0].lower() == "ms-playwright":
+        return len(parsed.parts) > 1 and not parsed.parts[1].lower().startswith("chromium_headless_shell-")
     if parsed.parts[0].lower() in WINDOWS_USER_DATA_ROOTS:
         return True
     if parsed.parts[0].lower() == "config":

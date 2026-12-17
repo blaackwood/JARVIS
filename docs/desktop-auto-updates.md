@@ -47,7 +47,7 @@ installation directory. It closes JARVIS, stages the changed files, verifies
 each payload hash, backs up files being replaced or removed, applies the
 delta, then starts JARVIS again. If an operation or immediate restart fails,
 the previous files are restored. Application memory, conversation history,
-credentials, settings, reports, workspace data and the Playwright browser cache are not part of the delta.
+credentials, settings, reports, workspace data and user-added Playwright browser caches are not part of the delta. The bundled Chromium Headless Shell under ms-playwright/chromium_headless_shell-* is application runtime and is updated only when its files change; other browser-cache folders are left untouched.
 Existing files under custom agents, plugins, skills and tools are never
 overwritten or removed. Newly introduced built-in files in those directories
 are added only when the destination file does not already exist.
