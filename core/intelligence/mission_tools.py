@@ -138,6 +138,26 @@ _MEMORY_SEARCH_DECL = {
         "required": ["query"],
     },
 }
+_FOREGROUND_DECL = {
+    "name": "mission_request_foreground",
+    "description": (
+        "Available only while JARVIS is hibernated. When an in-progress mission step needs an "
+        "interactive capability that is not exposed to the read-only worker (for example opening "
+        "an app, interacting with the screen, editing the user's files, running code, controlling "
+        "a device, or sending an explicitly requested message), call this tool instead of marking "
+        "the step blocked or finishing a partial report. The worker saves the checkpoint and the "
+        "mission automatically resumes with the full live toolset when the user wakes JARVIS. "
+        "Do not use this for forbidden actions such as email, purchases, bookings or publishing."
+    ),
+    "parameters": {
+        "type": "OBJECT",
+        "properties": {
+            "step_id": {"type": "STRING", "description": "The in_progress step that requires the live interface."},
+            "reason": {"type": "STRING", "description": "What interactive capability is needed and why; 1-500 characters."},
+        },
+        "required": ["step_id", "reason"],
+    },
+}
 
 _WEB_CONTEXT_TOOLS = {"search_web", "web_search", "fetch_page"}
 
@@ -156,6 +176,7 @@ class MissionTools(TaskTools):
         self._base_names = set(self.names)
         self._base_declarations = super().declarations()
         self.worker_mode = bool(worker_mode)
+        self.foreground_request: dict | None = None
         self.registry = registry
         self.player = player
         self.task_id = str(task_id or "")
@@ -174,6 +195,8 @@ class MissionTools(TaskTools):
             "mission_verify", "mission_recovery", "mission_memory",
         ]))
         self.plan_path = self.workdir / "mission.json"
+        if self.worker_mode:
+            self.names.append("mission_request_foreground")
 
     @property
     def has_web(self) -> bool:
@@ -205,9 +228,10 @@ class MissionTools(TaskTools):
         declarations.append(dict(_VERIFY_DECL))
         declarations.append(dict(_RECOVERY_DECL))
         declarations.append(dict(_MEMORY_SEARCH_DECL))
-        if not self.worker_mode:
-            from core.intelligence.mission_delegation import DELEGATE_DECL
-            declarations.append(dict(DELEGATE_DECL))
+        from core.intelligence.mission_delegation import DELEGATE_DECL
+        declarations.append(dict(DELEGATE_DECL))
+        if self.worker_mode:
+            declarations.append(dict(_FOREGROUND_DECL))
         return declarations
 
     def execute(self, name: str, args: dict) -> str:
@@ -218,6 +242,8 @@ class MissionTools(TaskTools):
         if name == "mission_delegate":
             from core.intelligence.mission_delegation import run_specialist
             return run_specialist(self.workdir, args, select_context_mode=self._select_context_mode, worker_mode=self.worker_mode)
+        if name == "mission_request_foreground":
+            return self._request_foreground(args)
         if name == "mission_plan":
             return self._plan(args)
         if name == "mission_verify":
@@ -306,6 +332,27 @@ class MissionTools(TaskTools):
             reason = f"{type(exc).__name__}: {exc}"
             failure = self._record_failure(name, args, reason)
             return outcome.failed(name, f"{reason}; recovery failure {failure['id']} recorded")
+
+    def _request_foreground(self, args: dict) -> str:
+        if not self.worker_mode:
+            return outcome.failed("mission_request_foreground", "this handoff is only available to the hibernated worker")
+        plan = self._load_plan()
+        step_id = str(args.get("step_id") or "").strip()
+        step = next((item for item in plan.get("steps", []) if item.get("id") == step_id), None)
+        if step is None:
+            return outcome.failed("mission_request_foreground", "step_id was not found; read the mission plan first")
+        if step.get("status") != "in_progress":
+            return outcome.failed("mission_request_foreground", "mark the required step in_progress before requesting the live interface")
+        reason = " ".join(str(args.get("reason") or "").split())
+        if not reason or len(reason) > 500:
+            return outcome.failed("mission_request_foreground", "reason must contain 1-500 characters")
+        self.foreground_request = {
+            "step_id": step_id,
+            "step_title": str(step.get("title") or "")[:180],
+            "reason": reason,
+            "requested_at": time.time(),
+        }
+        return "status=foreground_required " + json.dumps(self.foreground_request, ensure_ascii=False)
 
     def _read_context_mode(self) -> str:
         try:

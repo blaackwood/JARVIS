@@ -62,12 +62,21 @@ unavailable to missions.
 
 When JARVIS hibernates, the detached task worker can continue a Mission
 Commander task without the live HUD. In that mode the mission retains its plan,
-web research and task-local notes/files, and receives only read-only screen,
-file and Home Assistant tools. Opening applications, changing files outside
-the task workspace, controlling devices, typing or clicking controls, and
-running code are unavailable until the main interface resumes. This prevents
-a background process from attempting an action that needs a visible human
-approval prompt.
+web research, specialist reports and task-local notes/files. The worker's own
+actions remain read-only: it can inspect the screen, files, calendar and device
+states, but cannot open applications, edit user files, run code, type or click
+controls, or control devices. It may delegate bounded analysis to specialist
+profiles; each specialist receives only TaskTools inside its own isolated
+subfolder, never the live ActionRegistry or desktop/device controls.
+
+If an in-progress mission step needs an interactive capability, the worker
+uses `mission_request_foreground` with the step and reason. The engine saves
+the complete model/tool checkpoint, parks that mission, and keeps other safe
+worker tasks independent. When the user wakes JARVIS, the live desktop attaches
+its ActionRegistry first and automatically resumes only missions marked as
+waiting for the foreground interface. The resumed mission receives the normal
+live allow-list and confirmation prompts; ordinary user-paused tasks are not
+automatically resumed. Prohibited external commitments remain unavailable.
 ## Perception and privacy
 
 `jarvis_intelligence(action="observe")` returns a point-in-time snapshot. It
@@ -201,7 +210,7 @@ are marked as untrusted data before being passed to the assistant.
 
 ## Specialist delegation
 
-An active Mission Commander mission can use `mission_delegate` for a bounded analytical subtask. The selected specialist profile runs in its own subfolder beneath the mission workspace and receives only the TaskTools allowed by that profile. Delegates never receive the Mission Commander's ActionRegistry, desktop controls or Home Assistant controls. Web-capable and private-memory specialists respect the parent mission's mutually exclusive context mode. Specialist reports are untrusted analysis; the Mission Commander must independently verify important outcomes. Delegation is unavailable to a hibernated read-only worker.
+An active Mission Commander mission can use `mission_delegate` for a bounded analytical subtask. The selected specialist profile runs in its own subfolder beneath the mission workspace and receives only the TaskTools allowed by that profile. Delegates never receive the Mission Commander's ActionRegistry, desktop controls or Home Assistant controls. Web-capable and private-memory specialists respect the parent mission's mutually exclusive context mode. Specialist reports are untrusted analysis; the Mission Commander must independently verify important outcomes. Delegation is also available to a hibernated worker because specialists receive only isolated TaskTools, never live desktop or device controls.
 
 
 ## External calendar (read-only)

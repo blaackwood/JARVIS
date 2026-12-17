@@ -99,6 +99,12 @@ _MISSION_WORKER_RULES = """
   unverified, say so; do not convert a request into a success claim.
 - If confirmation is required, stop that operation until the human approves it.
   Continue independent safe steps, and explain what is waiting for approval.
+- If mission_request_foreground is offered, use it when an in-progress step needs
+  an interactive capability withheld from the hibernated read-only worker. Do not
+  mark that step blocked or finish a partial report merely because the interface
+  is asleep: request foreground continuation so the checkpoint resumes with the
+  live ActionRegistry when the user wakes JARVIS. Never use this handoff for
+  prohibited email, purchasing, booking, publishing or payment actions.
 - Never start another background task or mission from inside this mission.
 - Finish with what was done, what was verified, what remains, and the report path.
 """
@@ -358,13 +364,32 @@ class TaskEngine:
                 return True
             if task.get("status") != "paused":
                 return False
+            foreground_handoff = bool(task.get("resume_on_foreground"))
             self.store.update(tid, status="queued", paused_at=0.0,
                               pause_requested_at=0.0, resume_pending=False,
+                              resume_on_foreground=False, pause_reason="",
+                              foreground_request=None,
                               finished=0.0, not_before=0.0, quota_until=0.0)
-            self._event(tid, "state", "resumed by user")
-            self._notify("resumed", tid, "")
+            event = ("resumed after foreground handoff" if foreground_handoff
+                     else "resumed by user")
+            self._event(tid, "state", event)
+            self._notify("resumed", tid, event)
             self._wake.set()
             return True
+
+    def resume_foreground_waiters(self) -> list[str]:
+        """Resume only missions that explicitly yielded to the sleeping UI.
+
+        The desktop calls this after attaching the live ActionRegistry. Ordinary
+        user-paused tasks are left untouched.
+        """
+        resumed = []
+        for task in self.store.all():
+            if task.get("status") != "paused" or not task.get("resume_on_foreground"):
+                continue
+            if self.resume(task["id"]):
+                resumed.append(task["id"])
+        return resumed
 
     def cancel(self, tid: str, finish: bool = False) -> bool:
         t = self.store.get(tid)
@@ -748,6 +773,25 @@ class TaskEngine:
             used_s += self._clock() - round_began
             self.store.save_turns(tid, turns)
             self._account(tid, used_s, rounds)
+
+            # A hibernated Mission Commander can safely research and delegate,
+            # but interactive actions require the visible UI and its approval
+            # surface. Persist the tool result first, then park the task so the
+            # live engine can resume this exact conversation with full tools.
+            foreground_request = getattr(tools, "foreground_request", None)
+            if isinstance(foreground_request, dict) and foreground_request:
+                reason = str(foreground_request.get("reason") or "interactive action required")[:500]
+                self.store.update(
+                    tid,
+                    status="paused",
+                    paused_at=self._clock(),
+                    resume_on_foreground=True,
+                    pause_reason="foreground_required",
+                    foreground_request=foreground_request,
+                )
+                self._event(tid, "state", "waiting for live JARVIS interface: " + reason[:180])
+                self._notify("foreground_required", tid, reason)
+                return
 
     @staticmethod
     def _arg_hint(args) -> str:
