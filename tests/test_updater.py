@@ -337,8 +337,10 @@ def test_macos_updater_scripts_wait_then_install_and_restart(tmp_path: Path):
 
     assert command[0] == "/bin/bash"
     assert runner_path.exists()
-    assert runner_path.stat().st_mode & 0o777 == 0o700
-    assert install_path.stat().st_mode & 0o777 == 0o700
+    if sys.platform != "win32":
+        assert runner_path.stat().st_mode & 0o777 == 0o700
+    if sys.platform != "win32":
+        assert install_path.stat().st_mode & 0o777 == 0o700
     assert 'while /bin/kill -0 "$APP_PID"' in runner
     assert "with administrator privileges" in runner
     assert '/usr/bin/open -a "$TARGET"' in runner

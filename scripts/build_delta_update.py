@@ -42,6 +42,7 @@ def is_windows_merge_only_path(path: str) -> bool:
     parsed = PurePosixPath(path)
     if not parsed.parts:
         return False
+    lowered = path.lower()
     if parsed.parts[0].lower() == "config":
         return lowered != "config/jarvis.ico"
     return parsed.parts[0].lower() in WINDOWS_MERGE_ONLY_ROOTS

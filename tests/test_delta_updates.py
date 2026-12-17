@@ -150,7 +150,10 @@ def test_delta_rejects_payload_hash_mismatch(tmp_path: Path):
 def test_generated_macos_delta_helpers_pass_bash_syntax_check(tmp_path: Path):
     import shutil
     import subprocess
+    import sys
 
+    if sys.platform == "win32":
+        pytest.skip("macOS shell syntax is validated on Unix/macOS runners.")
     if not shutil.which("bash"):
         pytest.skip("bash is unavailable")
     app_bundle = tmp_path / "JARVIS.app"
