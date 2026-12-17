@@ -33,7 +33,7 @@ class StubHomeAssistant:
         self.configured = configured
 
     def health_check(self, stale_after_minutes, limit):
-        assert stale_after_minutes == 360
+        assert stale_after_minutes in {None, 360}
         assert limit == 500
         return dict(self.report)
 

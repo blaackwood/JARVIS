@@ -974,8 +974,8 @@ def test_hibernated_mission_worker_is_strictly_read_only(tmp_path):
                                           "command": "turn_on"}).startswith("status=failed ")
     assert tools.execute("open_app", {"app_name": "Browser"}).startswith("status=failed ")
     assert [name for name, _, _ in registry.calls] == [
-        "screen_perception", "file_controller", "home_assistant", "mqtt_control",
-        "iot_ecosystem_health", "calendar"
+        "iot_ecosystem_health", "screen_perception", "file_controller",
+        "home_assistant", "mqtt_control", "calendar"
     ]
 
 def test_authorization_classifies_missions_conservatively():
