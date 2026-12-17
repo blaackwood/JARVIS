@@ -193,8 +193,7 @@ def _smart_type(text: str, clear_first: bool = True) -> str:
     if len(text) > 20 and _require_pyperclip():
         pyperclip.copy(text)
         time.sleep(0.1)
-        paste_key = "command" if _get_os() == "mac" else "ctrl"
-        pyautogui.hotkey(paste_key, "v")
+        pyautogui.hotkey(_shortcut_modifier(), "v")
         return f"Smart-typed (clipboard): {text[:60]}{'…' if len(text) > 60 else ''}"
 
     pyautogui.typewrite(text, interval=0.04)
@@ -224,16 +223,29 @@ def _click(x=None, y=None, button: str = "left", clicks: int = 1) -> str:
     return f"Clicked at current position [{button}]"
 
 
+def _normalise_key(key: str) -> str:
+    """Map shortcut aliases to the native modifier for the running OS."""
+    from core.screenact import normalise_key
+    return normalise_key(key)
+
+
+def _shortcut_modifier() -> str:
+    """The primary copy/paste modifier: Command on macOS, Ctrl elsewhere."""
+    return _normalise_key("ctrl")
+
+
 def _hotkey(*keys) -> str:
     _require_pyautogui()
-    pyautogui.hotkey(*keys)
-    return f"Hotkey: {'+'.join(keys)}"
+    native_keys = tuple(_normalise_key(key) for key in keys)
+    pyautogui.hotkey(*native_keys)
+    return f"Hotkey: {'+'.join(native_keys)}"
 
 
 def _press(key: str) -> str:
     _require_pyautogui()
-    pyautogui.press(key)
-    return f"Pressed: {key}"
+    native_key = _normalise_key(key)
+    pyautogui.press(native_key)
+    return f"Pressed: {native_key}"
 
 
 def _scroll(direction: str = "down", amount: int = 3) -> str:
@@ -274,8 +286,7 @@ def _clipboard_paste(text: str) -> str:
         pyperclip.copy(text)
         time.sleep(0.1)
         _require_pyautogui()
-        paste_key = "command" if _get_os() == "mac" else "ctrl"
-        pyautogui.hotkey(paste_key, "v")
+        pyautogui.hotkey(_shortcut_modifier(), "v")
         return f"Pasted: {text[:60]}{'…' if len(text) > 60 else ''}"
     return "pyperclip not available"
 
@@ -290,8 +301,7 @@ def _screenshot(save_path: str | None = None) -> str:
 
 def _clear_field() -> str:
     _require_pyautogui()
-    select_key = "command" if _get_os() == "mac" else "ctrl"
-    pyautogui.hotkey(select_key, "a")
+    pyautogui.hotkey(_shortcut_modifier(), "a")
     time.sleep(0.1)
     pyautogui.press("delete")
     return "Field cleared"
@@ -635,7 +645,7 @@ def computer_control(
       text          : text to type or paste
       x, y          : screen coordinates
       button        : 'left' | 'right' (default: left)
-      keys          : hotkey string, e.g. 'ctrl+c'
+      keys          : hotkey string; ctrl/cmd aliases adapt to the host OS
       key           : single key name, e.g. 'enter'
       direction     : 'up' | 'down' | 'left' | 'right'
       amount        : scroll amount (default: 3)
@@ -875,11 +885,11 @@ TOOL = {
             },
             "keys": {
                 "type": "STRING",
-                "description": "Key combination e.g. 'ctrl+c'"
+                "description": "Key combination, e.g. 'ctrl+c'. The shortcut modifier is mapped to Command on macOS and Ctrl on Windows/Linux."
             },
             "key": {
                 "type": "STRING",
-                "description": "Single key e.g. 'enter'"
+                "description": "Single key or modifier alias e.g. 'enter', 'ctrl', 'cmd'. Platform shortcut aliases are mapped to the native key."
             },
             "direction": {
                 "type": "STRING",
