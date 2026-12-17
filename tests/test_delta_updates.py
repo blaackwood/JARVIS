@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
+import subprocess
 import zipfile
 from pathlib import Path
 
@@ -75,13 +77,14 @@ def test_mac_delta_tracks_changed_files_and_excludes_code_signature(tmp_path: Pa
 def test_mac_delta_preserves_symlink_entries(tmp_path: Path):
     base = tmp_path / "base"
     current = tmp_path / "current"
-    (base / "Contents" / "Frameworks").mkdir(parents=True)
-    (current / "Contents" / "Frameworks").mkdir(parents=True)
+    for root in (base, current):
+        (root / "Contents" / "Resources").mkdir(parents=True)
+        (root / "Contents" / "Frameworks").mkdir(parents=True)
     _write(base / "Contents" / "Info.plist", b"old")
     _write(current / "Contents" / "Info.plist", b"new")
     try:
-        os.symlink("Python.framework/Versions/Current/Python", base / "Contents" / "Frameworks" / "Python")
-        os.symlink("Python.framework/Versions/3.13/Python", current / "Contents" / "Frameworks" / "Python")
+        os.symlink("../Frameworks/HIServices", base / "Contents" / "Resources" / "HIServices")
+        os.symlink("../Frameworks/HIServices-v2", current / "Contents" / "Resources" / "HIServices")
     except (OSError, NotImplementedError):
         pytest.skip("Symlink creation is unavailable on this Windows runner.")
 
@@ -95,8 +98,62 @@ def test_mac_delta_preserves_symlink_entries(tmp_path: Path):
         system="Darwin", machine="x86_64",
     )
     link = next(item for item in manifest["files"] if item["type"] == "symlink")
-    assert link["path"] == "Contents/Frameworks/Python"
-    assert link["target"] == "Python.framework/Versions/3.13/Python"
+    assert link["path"] == "Contents/Resources/HIServices"
+    assert link["target"] == "../Frameworks/HIServices-v2"
+    assert incremental._safe_symlink_target(
+        "Contents/Resources/HIServices", "../Frameworks/HIServices-v2"
+    )
+    assert not incremental._safe_symlink_target(
+        "Contents/Resources/HIServices", "../../../outside"
+    )
+
+
+def test_mac_delta_rejects_symlink_that_escapes_app_bundle(tmp_path: Path):
+    base = tmp_path / "base"
+    current = tmp_path / "current"
+    (base / "Contents").mkdir(parents=True)
+    (current / "Contents" / "Resources").mkdir(parents=True)
+    _write(base / "Contents" / "Info.plist", b"old")
+    _write(current / "Contents" / "Info.plist", b"new")
+    try:
+        os.symlink("../../../outside", current / "Contents" / "Resources" / "escape")
+    except (OSError, NotImplementedError):
+        pytest.skip("Symlink creation is unavailable on this Windows runner.")
+
+    with pytest.raises(ValueError, match="Unsafe symbolic link"):
+        build_delta(
+            base, current, tmp_path / "unsafe-symlink.zip",
+            from_version="0.3.2", to_version="0.3.3",
+            platform_name="macos", architecture="arm64",
+        )
+
+
+def test_macos_generated_delta_helper_checks_symlink_safety(tmp_path: Path):
+    bash = shutil.which("bash")
+    if not bash:
+        pytest.skip("Bash is unavailable on this runner.")
+
+    app_bundle = tmp_path / "JARVIS.app"
+    (app_bundle / "Contents").mkdir(parents=True)
+    archive_path = tmp_path / "update.delta.zip"
+    updates_dir = tmp_path / "updates"
+    install_script, runner_script = incremental.write_macos_delta_helpers(
+        archive_path, app_bundle, "0.3.3", "0.3.2", "a" * 64, updates_dir,
+    )
+
+    for script in (install_script, runner_script):
+        subprocess.run([bash, "-n", str(script)], check=True, capture_output=True, text=True)
+
+    function = next(
+        line for line in install_script.read_text(encoding="utf-8").splitlines()
+        if line.startswith("safe_symlink_target() {")
+    )
+    validation = "\n".join((
+        function,
+        'safe_symlink_target "Contents/Resources/HIServices" "../Frameworks/HIServices"',
+        '! safe_symlink_target "Contents/Resources/HIServices" "../../../outside"',
+    ))
+    subprocess.run([bash, "-c", validation], check=True, capture_output=True, text=True)
 
 
 @pytest.mark.parametrize("bad_path", ["../outside.txt", "/absolute.txt", "config/api_keys.json", "config/iot_settings.json", "memory/history.json", "workspace/notes.txt", "uploads/user.pdf", "agents/custom.md", ".agents/skills/private.md", "plugins/custom.py", "tools/custom.py", "ms-playwright/custom-browser/chrome.exe"])
