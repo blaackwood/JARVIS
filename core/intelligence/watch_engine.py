@@ -89,6 +89,24 @@ def _windows_process_unresponsive(pid: int) -> bool:
     return _has_unresponsive_window(pid, windows)
 
 
+def _mqtt_device_info(alias: str) -> dict:
+    """Validate an MQTT alias against the configured local registry."""
+    from core.intelligence.mqtt_bridge import MQTTBridge, MQTTBridgeError
+    try:
+        bridge = MQTTBridge()
+        if not bridge.configured:
+            raise WatchError("MQTT is not configured with a broker and device registry.")
+        return bridge.device_info(alias)
+    except MQTTBridgeError as exc:
+        raise WatchError(str(exc)) from None
+
+
+def _read_mqtt_device_state(alias: str) -> str:
+    """Read one allow-listed MQTT state value; callers treat it as external data."""
+    from core.intelligence.mqtt_bridge import MQTTBridge
+    return MQTTBridge().get_state(alias).get("state", "")
+
+
 def _next_calendar_event(events: list[dict], now):
     """Return the nearest non-past calendar event with minutes until start."""
     upcoming = []
@@ -119,7 +137,7 @@ def _next_calendar_event(events: list[dict], now):
 class WatchEngine:
     """Poll only user-created watches; screen and camera are not watch sources."""
 
-    SOURCES = {"system", "process", "home_assistant", "calendar"}
+    SOURCES = {"system", "process", "home_assistant", "calendar", "mqtt"}
     MAX_EVENTS = 200
     MAX_NOTIFICATION_ATTEMPTS = 5
     INITIAL_RETRY_SECONDS = 15
@@ -268,7 +286,7 @@ class WatchEngine:
         target = str(target or "").strip()
         condition = str(condition or "").strip().lower()
         if source not in self.SOURCES:
-            raise WatchError("source must be system, process, home_assistant or calendar")
+            raise WatchError("source must be system, process, home_assistant, calendar or mqtt")
         if not target or len(target) > 160:
             raise WatchError("target is required and must be at most 160 characters")
         if source == "system":
@@ -295,6 +313,19 @@ class WatchEngine:
                 raise WatchError("calendar threshold must be whole minutes from 1 to 10080") from None
             if not 1 <= value <= 10080:
                 raise WatchError("calendar threshold must be between 1 and 10080 minutes")
+        elif source == "mqtt":
+            if condition not in {"above", "below", "equals", "not_equals"} or value is None:
+                raise WatchError("MQTT watches use above|below for numeric values or equals|not_equals for state text, with an expected value")
+            if len(str(value)) > 80:
+                raise WatchError("MQTT expected value is too long")
+            _mqtt_device_info(target)
+            if condition in {"above", "below"}:
+                try:
+                    value = float(value)
+                except (TypeError, ValueError):
+                    raise WatchError("MQTT above/below watches require a numeric threshold") from None
+            else:
+                value = str(value)
         else:
             if "." not in target or condition not in {"equals", "not_equals"} or value is None:
                 raise WatchError("home_assistant watches need an entity_id, equals|not_equals and a state value")
@@ -574,6 +605,8 @@ class WatchEngine:
             if watch["condition"] == "unresponsive":
                 return any(_windows_process_unresponsive(pid) for pid in matching if pid > 0)
             return bool(matching)
+        if source == "mqtt":
+            return _read_mqtt_device_state(target)
         if source == "calendar":
             from datetime import datetime, timedelta
             from core.intelligence.caldav_calendar import CalDAVCalendarClient

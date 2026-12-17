@@ -187,6 +187,17 @@ class MQTTBridge:
             for device in self.devices.values()
         ]
 
+    def device_info(self, alias: str) -> dict:
+        """Validate an alias against the local registry without opening a broker connection."""
+        device = self._device(alias)
+        return {
+            "alias": device.alias,
+            "name": device.name,
+            "kind": device.kind,
+            "readable": True,
+            "controllable": device.controllable,
+        }
+
     def get_state(self, alias: str) -> dict:
         device = self._device(alias)
         result = {"received": threading.Event(), "value": "", "error": ""}
