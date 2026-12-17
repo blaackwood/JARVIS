@@ -65,7 +65,7 @@ TOOL = {
     "name": "mqtt_control",
     "description": (
         "Access only devices explicitly imported into the local JARVIS IoT registry (or explicitly configured through JARVIS_MQTT_DEVICES_JSON). "
-        "Use status to inspect broker configuration, health for a read-only diagnostic of broker connectivity, authentication/ACL, subscriptions and device-reported states, discover to read Home Assistant MQTT discovery config topics as safe import suggestions, "
+        "Use status to inspect broker configuration, health for a read-only diagnostic of broker connectivity, authentication/ACL, subscriptions, device state, MQTT LWT availability and timestamped-heartbeat freshness, discover to read Home Assistant MQTT discovery config topics as safe import suggestions, "
         "list to see configured device aliases, and get to read a device state topic. Discovery never imports devices automatically. "
         "Controllable entries must declare an allowed kind "
         "(light, switch, fan or demo); sensors are read-only and safety-sensitive kinds are rejected. "

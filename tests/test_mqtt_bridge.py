@@ -58,11 +58,13 @@ class FakeClient:
     def __init__(
         self, message=b"21.5", *, respond_to_commands=True,
         discovery_messages=None, retained_state_on_publish=None,
+        topic_messages=None,
     ):
         self.message = message
         self.respond_to_commands = respond_to_commands
         self.discovery_messages = list(discovery_messages or [])
         self.retained_state_on_publish = retained_state_on_publish
+        self.topic_messages = dict(topic_messages or {})
         self.on_connect = None
         self.on_message = None
         self.on_subscribe = None
@@ -113,9 +115,18 @@ class FakeClient:
                             SimpleNamespace(topic=discovered_topic, payload=payload),
                         )
             else:
-                self.on_message(
-                    self, None, SimpleNamespace(topic=topic, payload=self.message, retain=True)
-                )
+                if topic in self.topic_messages:
+                    observation = self.topic_messages[topic]
+                    if observation is not None:
+                        payload, retained = observation
+                        self.on_message(
+                            self, None,
+                            SimpleNamespace(topic=topic, payload=payload, retain=retained),
+                        )
+                else:
+                    self.on_message(
+                        self, None, SimpleNamespace(topic=topic, payload=self.message, retain=True)
+                    )
         return (0, 1)
 
     def publish(self, topic, payload, qos=0, retain=False):
@@ -161,10 +172,266 @@ def test_device_registry_accepts_fixed_sensor_and_command_topics():
     }))
     assert devices["lamp"].controllable is True
     assert devices["sensor"].controllable is False
+    assert devices["sensor"].availability_topic == ""
+    assert devices["sensor"].heartbeat_topic == ""
+    assert devices["sensor"].heartbeat_timeout_seconds == 180
     assert devices["lamp"].payload_on == "ON"
     assert devices["lamp"].payload_off == "OFF"
     assert devices["lamp"].state_on == "ON"
     assert devices["lamp"].state_off == "OFF"
+
+
+def test_device_registry_parses_lwt_and_timestamped_heartbeat_settings():
+    devices = _parse_devices(json.dumps({
+        "desk_lamp": {
+            "kind": "light",
+            "state_topic": "devices/lamp/state",
+            "command_topic": "devices/lamp/set",
+            "availability_topic": "devices/lamp/availability",
+            "availability_online_payload": "online",
+            "availability_offline_payload": "offline",
+            "heartbeat_topic": "devices/lamp/heartbeat",
+            "heartbeat_timeout_seconds": 90,
+        },
+    }))
+    lamp = devices["desk_lamp"]
+    assert lamp.availability_topic == "devices/lamp/availability"
+    assert lamp.availability_online_payload == "online"
+    assert lamp.availability_offline_payload == "offline"
+    assert lamp.heartbeat_topic == "devices/lamp/heartbeat"
+    assert lamp.heartbeat_timeout_seconds == 90
+
+
+@pytest.mark.parametrize("field,value", [
+    ("heartbeat_timeout_seconds", 9),
+    ("heartbeat_timeout_seconds", 86401),
+    ("heartbeat_timeout_seconds", True),
+    ("heartbeat_timeout_seconds", 30.5),
+    ("availability_online_payload", "offline"),
+    ("availability_offline_payload", "ONLINE"),
+    ("availability_online_payload", chr(0)),
+    ("availability_topic", "devices/+/availability"),
+    ("heartbeat_topic", "devices/#"),
+])
+def test_device_registry_rejects_invalid_lwt_and_heartbeat_settings(field, value):
+    row = {
+        "kind": "sensor",
+        "state_topic": "devices/test/state",
+        "availability_topic": "devices/test/availability",
+        "heartbeat_topic": "devices/test/heartbeat",
+    }
+    row[field] = value
+    with pytest.raises(MQTTBridgeError):
+        _parse_devices(json.dumps({"test_sensor": row}))
+
+
+def test_device_registry_rejects_monitor_topic_role_conflicts_and_command_overlap():
+    with pytest.raises(MQTTBridgeError, match="distinct"):
+        _parse_devices(json.dumps({
+            "sensor": {
+                "state_topic": "devices/test/state",
+                "availability_topic": "devices/test/state",
+            },
+        }))
+    with pytest.raises(MQTTBridgeError, match="roles"):
+        _parse_devices(json.dumps({
+            "one": {
+                "state_topic": "devices/one/state",
+                "heartbeat_topic": "devices/shared/telemetry",
+            },
+            "two": {
+                "state_topic": "devices/shared/telemetry",
+            },
+        }))
+    with pytest.raises(MQTTBridgeError, match="command topic"):
+        _parse_devices(json.dumps({
+            "lamp": {
+                "kind": "light",
+                "state_topic": "devices/lamp/state",
+                "command_topic": "devices/sensor/heartbeat",
+            },
+            "sensor": {
+                "kind": "sensor",
+                "state_topic": "devices/sensor/state",
+                "heartbeat_topic": "devices/sensor/heartbeat",
+            },
+        }))
+
+
+def test_heartbeat_timestamp_parser_accepts_epoch_milliseconds_and_iso8601():
+    from datetime import datetime, timezone
+    from core.intelligence.mqtt_bridge import _parse_heartbeat_timestamp
+
+    now = 1_800_000_000.0
+    samples = [
+        (str(int(now - 30)).encode(), 30),
+        (str(int((now - 30) * 1000)).encode(), 30),
+        (json.dumps({"timestamp": now - 30}).encode(), 30),
+        (datetime.fromtimestamp(now - 30, timezone.utc).isoformat(), 30),
+    ]
+    for payload, expected_age in samples:
+        stamp, error = _parse_heartbeat_timestamp(payload, now_epoch=now)
+        assert error == ""
+        assert round(now - stamp.timestamp()) == expected_age
+
+
+@pytest.mark.parametrize("payload,expected_error", [
+    (b"", "empty_or_oversized"),
+    (bytes([255]), "invalid_utf8"),
+    (b'{"device":"esp32"}', "timestamp_missing"),
+    (b"not-a-timestamp", "timestamp_invalid"),
+    (b"NaN", "timestamp_invalid"),
+    (b"true", "timestamp_invalid"),
+    (b"2026-12-17T01:00:00", "timezone_missing"),
+    (b"1800000100", "timestamp_in_future"),
+])
+def test_heartbeat_timestamp_parser_rejects_missing_invalid_or_future_times(
+    payload, expected_error
+):
+    from core.intelligence.mqtt_bridge import _parse_heartbeat_timestamp
+
+    stamp, error = _parse_heartbeat_timestamp(payload, now_epoch=1_800_000_000.0)
+    assert stamp is None
+    assert error == expected_error
+
+
+def test_mqtt_health_check_uses_lwt_offline_as_authoritative_presence_signal():
+    now = 1_800_000_000.0
+    devices = {
+        "desk_lamp": {
+            "kind": "light",
+            "state_topic": "devices/lamp/state",
+            "command_topic": "devices/lamp/set",
+            "availability_topic": "devices/lamp/availability",
+            "heartbeat_topic": "devices/lamp/heartbeat",
+            "heartbeat_timeout_seconds": 90,
+        }
+    }
+    client = FakeClient(topic_messages={
+        "devices/lamp/availability": (b"offline", True),
+        "devices/lamp/heartbeat": (str(int(now - 10)).encode(), True),
+    })
+    bridge = MQTTBridge(
+        env=_env(devices=devices),
+        client_factory=lambda: (client, FakeMQTT()),
+        timeout=0.2,
+    )
+    report = bridge.health_check(now_epoch=now)
+
+    row = report["devices"][0]
+    assert report["status"] == "attention"
+    assert report["counts"]["availability_offline"] == 1
+    assert report["counts"]["heartbeat_stale"] == 0
+    assert report["affected_devices"] == 1
+    assert row["availability_status"] == "offline"
+    assert row["heartbeat_status"] == "fresh"
+    assert row["status"] == "offline"
+    assert all(topic != "devices/lamp/set" for topic, _qos in client.subscriptions)
+    assert client.published == []
+
+
+def test_mqtt_health_check_detects_stale_retained_heartbeat_despite_online_lwt():
+    now = 1_800_000_000.0
+    devices = {
+        "office_pi": {
+            "kind": "sensor",
+            "state_topic": "devices/pi/state",
+            "availability_topic": "devices/pi/availability",
+            "heartbeat_topic": "devices/pi/heartbeat",
+            "heartbeat_timeout_seconds": 90,
+        }
+    }
+    client = FakeClient(topic_messages={
+        "devices/pi/availability": (b"online", True),
+        "devices/pi/heartbeat": (str(int(now - 240)).encode(), True),
+    })
+    bridge = MQTTBridge(
+        env=_env(devices=devices),
+        client_factory=lambda: (client, FakeMQTT()),
+        timeout=0.2,
+    )
+    report = bridge.health_check(now_epoch=now)
+
+    row = report["devices"][0]
+    assert row["availability_status"] == "online"
+    assert row["availability_delivery"] == "retained"
+    assert row["availability_note"] == "retained_online_snapshot"
+    assert row["heartbeat_status"] == "stale"
+    assert row["heartbeat_age_seconds"] == 240.0
+    assert row["status"] == "heartbeat_stale"
+    assert report["counts"]["heartbeat_stale"] == 1
+    assert report["affected_devices"] == 1
+    assert client.published == []
+
+
+def test_mqtt_health_check_reports_fresh_timestamped_heartbeat_as_online():
+    now = 1_800_000_000.0
+    devices = {
+        "office_pi": {
+            "kind": "sensor",
+            "state_topic": "devices/pi/state",
+            "availability_topic": "devices/pi/availability",
+            "heartbeat_topic": "devices/pi/heartbeat",
+            "heartbeat_timeout_seconds": 90,
+        }
+    }
+    client = FakeClient(topic_messages={
+        "devices/pi/availability": (b"online", True),
+        "devices/pi/heartbeat": (json.dumps({"ts": now - 15}).encode(), True),
+    })
+    bridge = MQTTBridge(
+        env=_env(devices=devices),
+        client_factory=lambda: (client, FakeMQTT()),
+        timeout=0.2,
+    )
+    report = bridge.health_check(now_epoch=now)
+
+    row = report["devices"][0]
+    assert row["status"] == "online"
+    assert row["heartbeat_status"] == "fresh"
+    assert row["heartbeat_age_seconds"] == 15.0
+    assert row["heartbeat_delivery"] == "retained"
+    assert report["issue_count"] == 0
+    assert client.published == []
+
+
+def test_mqtt_health_check_distinguishes_missing_and_invalid_heartbeat():
+    now = 1_800_000_000.0
+    devices = {
+        "missing_pi": {
+            "kind": "sensor",
+            "state_topic": "devices/missing/state",
+            "heartbeat_topic": "devices/missing/heartbeat",
+            "heartbeat_timeout_seconds": 60,
+        },
+        "invalid_pi": {
+            "kind": "sensor",
+            "state_topic": "devices/invalid/state",
+            "heartbeat_topic": "devices/invalid/heartbeat",
+            "heartbeat_timeout_seconds": 60,
+        },
+    }
+    client = FakeClient(topic_messages={
+        "devices/missing/heartbeat": None,
+        "devices/invalid/heartbeat": (b'{"device":"pi"}', True),
+    })
+    bridge = MQTTBridge(
+        env=_env(devices=devices),
+        client_factory=lambda: (client, FakeMQTT()),
+        timeout=1,
+    )
+    bridge.timeout = 0.05
+    report = bridge.health_check(now_epoch=now)
+
+    rows = {row["alias"]: row for row in report["devices"]}
+    assert rows["missing_pi"]["heartbeat_status"] == "missing"
+    assert rows["missing_pi"]["status"] == "heartbeat_missing"
+    assert rows["invalid_pi"]["heartbeat_status"] == "invalid"
+    assert rows["invalid_pi"]["heartbeat_error"] == "timestamp_missing"
+    assert report["counts"]["heartbeat_missing"] == 1
+    assert report["counts"]["heartbeat_invalid"] == 1
+    assert report["affected_devices"] == 2
+    assert client.published == []
 
 
 @pytest.mark.parametrize("topic", [
@@ -442,6 +709,9 @@ def test_mqtt_discovery_reads_retained_home_assistant_configs_as_safe_suggestion
             "command_topic": "devices/desk_lamp/set",
             "payload_on": "ON", "payload_off": "OFF",
             "state_on": "online", "state_off": "offline",
+            "availability_topic": "devices/desk_lamp/availability",
+            "payload_available": "online",
+            "payload_not_available": "offline",
             "device": {"name": "ESP32 Desk"},
         }).encode()),
         ("homeassistant/sensor/office_temperature/config", json.dumps({
@@ -469,6 +739,9 @@ def test_mqtt_discovery_reads_retained_home_assistant_configs_as_safe_suggestion
     assert light["alias"] == "esp32_desk_lamp"
     assert light["state_on"] == "online"
     assert light["command_topic"] == "devices/desk_lamp/set"
+    assert light["availability_topic"] == "devices/desk_lamp/availability"
+    assert light["availability_online_payload"] == "online"
+    assert light["availability_offline_payload"] == "offline"
     assert sensor["state_topic"] == "raspberry/office/temperature"
     assert sensor["read_only"] is True
     assert len(client.subscriptions) == 2
@@ -723,6 +996,173 @@ def test_mqtt_health_check_reports_unconfigured_and_truncated_inventory():
     assert report["checked_devices"] == 1
     assert report["issue_count"] == 1
     assert len(report["devices"]) == 1
+    assert client.published == []
+
+
+
+
+def test_mqtt_health_check_does_not_treat_retained_online_lwt_as_current_presence():
+    now = 1_800_000_000.0
+    devices = {
+        "office_pi": {
+            "kind": "sensor",
+            "state_topic": "devices/pi/state",
+            "availability_topic": "devices/pi/availability",
+        }
+    }
+    client = FakeClient(topic_messages={
+        "devices/pi/availability": (b"online", True),
+    })
+    bridge = MQTTBridge(
+        env=_env(devices=devices),
+        client_factory=lambda: (client, FakeMQTT()),
+        timeout=0.2,
+    )
+    report = bridge.health_check(now_epoch=now)
+
+    row = report["devices"][0]
+    assert row["availability_status"] == "online"
+    assert row["availability_delivery"] == "retained"
+    assert row["status"] == "presence_unverified"
+    assert row["availability_note"] == "retained_online_snapshot"
+    assert report["counts"]["availability_online_snapshot"] == 1
+    assert report["status"] == "attention"
+    assert report["affected_devices"] == 1
+    assert client.published == []
+
+
+def test_mqtt_health_check_accepts_live_online_lwt_without_a_heartbeat_topic():
+    devices = {
+        "office_pi": {
+            "kind": "sensor",
+            "state_topic": "devices/pi/state",
+            "availability_topic": "devices/pi/availability",
+        }
+    }
+    client = FakeClient(topic_messages={
+        "devices/pi/availability": (b"online", False),
+    })
+    bridge = MQTTBridge(
+        env=_env(devices=devices),
+        client_factory=lambda: (client, FakeMQTT()),
+        timeout=0.2,
+    )
+    report = bridge.health_check()
+
+    row = report["devices"][0]
+    assert row["availability_status"] == "online"
+    assert row["availability_delivery"] == "live"
+    assert row["status"] == "online"
+    assert report["issue_count"] == 0
+    assert client.published == []
+
+
+def test_mqtt_health_check_reports_missing_and_unknown_lwt_availability():
+    now = 1_800_000_000.0
+    devices = {
+        "missing_pi": {
+            "kind": "sensor",
+            "state_topic": "devices/missing/state",
+            "availability_topic": "devices/missing/availability",
+        },
+        "unknown_pi": {
+            "kind": "sensor",
+            "state_topic": "devices/unknown/state",
+            "availability_topic": "devices/unknown/availability",
+        },
+    }
+    client = FakeClient(topic_messages={
+        "devices/missing/availability": None,
+        "devices/unknown/availability": (b"starting", True),
+    })
+    bridge = MQTTBridge(
+        env=_env(devices=devices),
+        client_factory=lambda: (client, FakeMQTT()),
+        timeout=0.2,
+    )
+    report = bridge.health_check(now_epoch=now)
+
+    rows = {row["alias"]: row for row in report["devices"]}
+    assert rows["missing_pi"]["availability_status"] == "missing"
+    assert rows["unknown_pi"]["availability_status"] == "unknown"
+    assert report["counts"]["availability_missing"] == 1
+    assert report["counts"]["availability_unknown"] == 1
+    assert report["affected_devices"] == 2
+    assert client.published == []
+
+
+def test_mqtt_health_check_distinguishes_availability_subscription_rejection():
+    class RejectAvailabilityClient(FakeClient):
+        def subscribe(self, topic, qos=0):
+            self.subscriptions.append((topic, qos))
+            if self.on_subscribe:
+                reason = [128] if topic.endswith("/availability") else [0]
+                self.on_subscribe(self, None, 1, reason, None)
+            if self.on_message and not topic.endswith("/availability"):
+                self.on_message(
+                    self, None,
+                    SimpleNamespace(topic=topic, payload=b"state", retain=True),
+                )
+            return (0, 1)
+
+    devices = {
+        "office_pi": {
+            "kind": "sensor",
+            "state_topic": "devices/pi/state",
+            "availability_topic": "devices/pi/availability",
+        }
+    }
+    client = RejectAvailabilityClient()
+    bridge = MQTTBridge(
+        env=_env(devices=devices),
+        client_factory=lambda: (client, FakeMQTT()),
+        timeout=0.2,
+    )
+    report = bridge.health_check()
+
+    row = report["devices"][0]
+    assert row["availability_status"] == "subscription_failed"
+    assert row["status"] == "availability_subscription_failed"
+    assert report["counts"]["availability_subscription_failed"] == 1
+    assert client.published == []
+    assert all(topic != "devices/pi/set" for topic, _qos in client.subscriptions)
+
+
+
+
+def test_mqtt_health_check_distinguishes_heartbeat_subscription_rejection():
+    class RejectHeartbeatClient(FakeClient):
+        def subscribe(self, topic, qos=0):
+            self.subscriptions.append((topic, qos))
+            if self.on_subscribe:
+                reason = [128] if topic.endswith("/heartbeat") else [0]
+                self.on_subscribe(self, None, 1, reason, None)
+            if self.on_message and not topic.endswith("/heartbeat"):
+                self.on_message(
+                    self, None,
+                    SimpleNamespace(topic=topic, payload=b"state", retain=True),
+                )
+            return (0, 1)
+
+    devices = {
+        "office_pi": {
+            "kind": "sensor",
+            "state_topic": "devices/pi/state",
+            "heartbeat_topic": "devices/pi/heartbeat",
+        }
+    }
+    client = RejectHeartbeatClient()
+    bridge = MQTTBridge(
+        env=_env(devices=devices),
+        client_factory=lambda: (client, FakeMQTT()),
+        timeout=0.2,
+    )
+    report = bridge.health_check()
+
+    row = report["devices"][0]
+    assert row["heartbeat_status"] == "subscription_failed"
+    assert row["status"] == "heartbeat_subscription_failed"
+    assert report["counts"]["heartbeat_subscription_failed"] == 1
     assert client.published == []
 
 

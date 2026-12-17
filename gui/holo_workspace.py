@@ -1722,7 +1722,7 @@ class JARVISWorkspace(QWidget):
 
         device_card, device_body = self._section_card(
             root, "Device registry",
-            "Add sensors as read-only. Lights, switches, fans and low-voltage demos may have fixed ON/OFF command topics. Locks, alarms and gates are not supported.",
+            "Add sensors as read-only. Optional availability topics use MQTT Last Will and Testament (LWT); optional heartbeat topics publish a Unix timestamp so JARVIS can detect stale devices. Locks, alarms and gates are not supported.",
         )
 
         self._iot_alias = QLineEdit()
@@ -1764,6 +1764,26 @@ class JARVISWorkspace(QWidget):
         state_row.addLayout(input_box("EXPECTED ON STATE", self._iot_state_on), 1)
         state_row.addLayout(input_box("EXPECTED OFF STATE", self._iot_state_off), 1)
         device_body.addLayout(state_row)
+
+        self._iot_availability_topic = QLineEdit()
+        self._iot_availability_topic.setPlaceholderText("devices/esp32/availability")
+        self._iot_availability_online = QLineEdit("online")
+        self._iot_availability_offline = QLineEdit("offline")
+        availability_row = QHBoxLayout()
+        availability_row.addLayout(input_box("AVAILABILITY TOPIC (LWT)", self._iot_availability_topic), 2)
+        availability_row.addLayout(input_box("ONLINE PAYLOAD", self._iot_availability_online), 1)
+        availability_row.addLayout(input_box("OFFLINE / LWT PAYLOAD", self._iot_availability_offline), 1)
+        device_body.addLayout(availability_row)
+
+        self._iot_heartbeat_topic = QLineEdit()
+        self._iot_heartbeat_topic.setPlaceholderText("devices/esp32/heartbeat")
+        self._iot_heartbeat_timeout = QLineEdit("180")
+        self._iot_heartbeat_timeout.setMaximumWidth(110)
+        heartbeat_row = QHBoxLayout()
+        heartbeat_row.addLayout(input_box("HEARTBEAT TOPIC (UNIX TIMESTAMP)", self._iot_heartbeat_topic), 3)
+        heartbeat_row.addLayout(input_box("TIMEOUT (SECONDS)", self._iot_heartbeat_timeout), 1)
+        device_body.addLayout(heartbeat_row)
+
         self._iot_kind.currentTextChanged.connect(self._iot_kind_changed)
         self._iot_kind_changed(self._iot_kind.currentText())
 
@@ -1951,6 +1971,11 @@ class JARVISWorkspace(QWidget):
         self._iot_kind.setCurrentIndex(index if index >= 0 else self._iot_kind.findText("sensor"))
         self._iot_state_topic.setText(str(candidate.get("state_topic") or ""))
         self._iot_command_topic.setText(str(candidate.get("command_topic") or ""))
+        self._iot_availability_topic.setText(str(candidate.get("availability_topic") or ""))
+        self._iot_availability_online.setText(str(candidate.get("availability_online_payload") or "online"))
+        self._iot_availability_offline.setText(str(candidate.get("availability_offline_payload") or "offline"))
+        self._iot_heartbeat_topic.clear()
+        self._iot_heartbeat_timeout.setText("180")
         self._iot_payload_on.setText(str(candidate.get("payload_on") or "ON"))
         self._iot_payload_off.setText(str(candidate.get("payload_off") or "OFF"))
         self._iot_state_on.setText(str(candidate.get("state_on") or self._iot_payload_on.text()))
@@ -1995,6 +2020,15 @@ class JARVISWorkspace(QWidget):
             device["payload_off"] = self._iot_payload_off.text().strip() or "OFF"
             device["state_on"] = self._iot_state_on.text().strip() or device["payload_on"]
             device["state_off"] = self._iot_state_off.text().strip() or device["payload_off"]
+        availability_topic = self._iot_availability_topic.text().strip()
+        if availability_topic:
+            device["availability_topic"] = availability_topic
+            device["availability_online_payload"] = self._iot_availability_online.text().strip() or "online"
+            device["availability_offline_payload"] = self._iot_availability_offline.text().strip() or "offline"
+        heartbeat_topic = self._iot_heartbeat_topic.text().strip()
+        if heartbeat_topic:
+            device["heartbeat_topic"] = heartbeat_topic
+            device["heartbeat_timeout_seconds"] = self._iot_heartbeat_timeout.text().strip() or "180"
         candidate = dict(self._iot_devices)
         candidate[alias] = device
         try:
@@ -2012,6 +2046,11 @@ class JARVISWorkspace(QWidget):
         self._iot_name.clear()
         self._iot_state_topic.clear()
         self._iot_command_topic.clear()
+        self._iot_availability_topic.clear()
+        self._iot_availability_online.setText("online")
+        self._iot_availability_offline.setText("offline")
+        self._iot_heartbeat_topic.clear()
+        self._iot_heartbeat_timeout.setText("180")
         self._iot_payload_on.setText("ON")
         self._iot_payload_off.setText("OFF")
         self._iot_state_on.setText("ON")
@@ -2033,6 +2072,17 @@ class JARVISWorkspace(QWidget):
                 detail += (
                     f"\n    confirmed state: ON={device.get('state_on', device.get('payload_on', 'ON'))}"
                     f" / OFF={device.get('state_off', device.get('payload_off', 'OFF'))}"
+                )
+            if device.get("availability_topic"):
+                detail += (
+                    f"\n    LWT availability: {device.get('availability_topic')}"
+                    f"  [{device.get('availability_online_payload', 'online')}/"
+                    f"{device.get('availability_offline_payload', 'offline')}]"
+                )
+            if device.get("heartbeat_topic"):
+                detail += (
+                    f"\n    heartbeat: {device.get('heartbeat_topic')}"
+                    f"  (timeout {device.get('heartbeat_timeout_seconds', 180)} s; Unix timestamp)"
                 )
             rows.append(f"{alias}  ·  {kind}  ·  {mode}{detail}")
         self._iot_device_summary.setPlainText("\n".join(rows) if rows else "No MQTT devices registered yet.")
@@ -2406,12 +2456,29 @@ class JARVISWorkspace(QWidget):
                 " · retained snapshot (may be stale)" if delivery == "retained"
                 else " · live update received" if delivery == "live" else ""
             )
+            presence_notes = []
+            availability_status = row.get("availability_status")
+            if availability_status and availability_status != "not_configured":
+                availability_note = "LWT " + str(availability_status)
+                if row.get("availability_delivery") == "retained":
+                    availability_note += " (retained snapshot)"
+                presence_notes.append(availability_note)
+            heartbeat_status = row.get("heartbeat_status")
+            if heartbeat_status and heartbeat_status != "not_configured":
+                heartbeat_note = "heartbeat " + str(heartbeat_status)
+                age = row.get("heartbeat_age_seconds")
+                threshold = row.get("heartbeat_timeout_seconds")
+                if age is not None:
+                    heartbeat_note += f" {age}s / timeout {threshold}s"
+                presence_notes.append(heartbeat_note)
+            presence_suffix = (" · " + " · ".join(presence_notes)) if presence_notes else ""
             lines.append(
                 f"[{label}] "
                 f"{row.get('name') or row.get('alias') or 'MQTT device'}"
                 + (f" ({row.get('alias')})" if row.get("alias") else "")
                 + (f" · state: {row.get('state')}" if row.get("state") is not None else "")
                 + delivery_note
+                + presence_suffix
             )
         if len(device_rows) > 30:
             lines.append(f"...and {len(device_rows) - 30} additional MQTT device(s).")

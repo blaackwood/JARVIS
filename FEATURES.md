@@ -208,11 +208,11 @@ floor discovery.
 
 ## mqtt_control
 
-Optional MQTT bridge for explicitly registered devices. status, list, get and discover are read-only; health performs a bounded read-only broker, subscription and registered-device state-topic diagnostic. It distinguishes a broker outage from a rejected subscription, invalid/unknown/unavailable state and a registered topic with no state message. Missing telemetry does not prove physical device failure. command remains limited to configured ON/OFF operations and requires explicit HUD confirmation. The health check never publishes commands.
+Optional MQTT bridge for explicitly registered devices. status, list, get and discover are read-only; health performs a bounded read-only broker, subscription, state-topic, LWT availability and timestamped-heartbeat diagnostic. Devices may register an availability_topic with online/offline payloads and a heartbeat_topic that publishes Unix epoch seconds (or a timezone-aware ISO-8601 timestamp); heartbeat_timeout_seconds is configurable from 10 to 86400. A retained online value is a snapshot, while a stale retained heartbeat is evaluated from its embedded timestamp. Missing telemetry never proves physical failure. command remains limited to configured ON/OFF operations and requires explicit HUD confirmation. Health never publishes commands.
 
 ## iot_ecosystem_health
 
-Runs a unified read-only diagnostic across MQTT broker connectivity, registered device state topics and Home Assistant API/entity health. Use action=check; optional stale_after_minutes applies only to Home Assistant sensor freshness (5-10080, or omit/0 to disable). Unconfigured integrations are labeled rather than treated as outages. The returned report is untrusted external observation and never invokes device controls. A persistent five-minute monitor is available through the IoT workspace and the jarvis_intelligence watch source iot_ecosystem_health.
+Runs a unified read-only diagnostic across MQTT broker connectivity, registered device state topics, LWT availability, timestamped heartbeat freshness and Home Assistant API/entity health. Use action=check; optional stale_after_minutes applies only to Home Assistant sensor freshness (5-10080, or omit/0 to disable). Unconfigured integrations are labeled rather than treated as outages. The returned report is untrusted external observation and never invokes device controls. A persistent five-minute monitor is available through the IoT workspace and the jarvis_intelligence watch source iot_ecosystem_health.
 ## jarvis_intelligence
 
 Unified mission, perception and proactive-watch control surface.

@@ -138,7 +138,7 @@ configurações do aplicativo.
   gravação contínua; monitoramentos opt-in de CPU, memória, disco, processos e
   Home Assistant e saúde integrada do ecossistema MQTT/Home Assistant. Um alerta pode iniciar uma missão definida pelo usuário.
 - **Casa inteligente:** integrações opcionais com Home Assistant e MQTT para descobrir
-  dispositivos, diagnosticar broker, telemetria MQTT e entidades Home Assistant, detectar indisponibilidade e leituras inválidas, organizar
+  dispositivos, diagnosticar broker, telemetria MQTT, disponibilidade LWT, heartbeat e entidades Home Assistant, detectar indisponibilidade e leituras inválidas, organizar
   aparelhos por cômodo e andar, controlar grupos com prévia dos alvos e monitorar ESP32/Raspberry Pi via MQTT, além de
   ar-condicionado (temperatura, modos HVAC/ventilação/oscilação e presets),
   luzes, interruptores, mídia e ventiladores. Dispositivos
@@ -156,7 +156,7 @@ de cada Skill estão em SKILLS.md.
 
 ## Home Assistant e monitoramento proativo
 
-As integrações Home Assistant e MQTT são opcionais. O diagnóstico unificado verifica a conexão do broker, inscrições e telemetria dos dispositivos registrados, além da API e das entidades do Home Assistant. A ausência de estado MQTT é mostrada como falta de telemetria, não como prova de que o aparelho está offline. Consulte docs/intelligence-core.md e docs/mqtt-iot.md. Crie um token de acesso de longa
+As integrações Home Assistant e MQTT são opcionais. O diagnóstico unificado verifica a conexão do broker, inscrições e telemetria dos dispositivos registrados, além da API e das entidades do Home Assistant. A ausência de estado MQTT é mostrada como falta de telemetria, não como prova de que o aparelho está offline. O monitoramento opcional de presença usa LWT online/offline e heartbeat com timestamp Unix para detectar quedas e mensagens retidas antigas. Consulte docs/intelligence-core.md e docs/mqtt-iot.md. Crie um token de acesso de longa
 duração no seu próprio perfil do Home Assistant e configure estas variáveis
 de ambiente antes de iniciar o JARVIS:
 
