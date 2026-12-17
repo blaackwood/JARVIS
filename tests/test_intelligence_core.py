@@ -389,6 +389,62 @@ def test_home_assistant_discovery_lists_only_supported_readable_domains():
     ]
 
 
+def test_home_assistant_watch_add_rejects_unsafe_entities_and_supports_sensor_thresholds(tmp_path):
+    engine = WatchEngine(tmp_path / "watches.json", autostart=False)
+    sensor_watch = engine.add(
+        "home_assistant", "sensor.office_temperature", "above", "24.5"
+    )
+    state_watch = engine.add(
+        "home_assistant", "light.office", "equals", "on"
+    )
+    assert sensor_watch["value"] == 24.5
+    assert state_watch["value"] == "on"
+    with pytest.raises(WatchError):
+        engine.add("home_assistant", "lock.front_door", "equals", "locked")
+    with pytest.raises(WatchError):
+        engine.add("home_assistant", "light.office", "above", 50)
+    with pytest.raises(WatchError):
+        engine.add("home_assistant", "sensor.office_temperature", "above", "not-a-number")
+    with pytest.raises(WatchError):
+        engine.add("home_assistant", "sensor.office_temperature", "below", float("inf"))
+    with pytest.raises(WatchError):
+        engine.add("home_assistant", "sensor.office_temperature", "running", "")
+    engine.shutdown()
+
+
+def test_home_assistant_sensor_watch_triggers_on_numeric_threshold(tmp_path):
+    now = [1_000.0]
+    engine = WatchEngine(
+        tmp_path / "watches.json",
+        probe=lambda _watch: "26.1",
+        clock=lambda: now[0],
+        autostart=False,
+    )
+    engine.add(
+        "home_assistant", "sensor.office_temperature", "above", 25,
+        interval_seconds=10, cooldown_seconds=60,
+    )
+    fired = engine.poll_once()
+    assert len(fired) == 1
+    assert fired[0]["value"] == "26.1"
+    assert "sensor.office_temperature" in fired[0]["message"]
+    engine.shutdown()
+
+
+def test_home_assistant_discover_action_uses_safe_discovery_api(monkeypatch):
+    import importlib
+    action_module = importlib.import_module("actions.home_assistant")
+
+    class FakeClient:
+        def list_supported_entities(self, limit):
+            assert limit == 40
+            return [{"entity_id": "sensor.office_temperature", "state": "23.1"}]
+
+    monkeypatch.setattr(action_module, "HomeAssistantClient", FakeClient)
+    result = action_module.home_assistant({"action": "discover", "limit": 40})
+    assert "sensor.office_temperature" in result
+
+
 def test_watch_engine_persists_events_and_respects_cooldown(tmp_path):
     now = [1_000.0]
     values = {"cpu": 92.0}
@@ -790,7 +846,7 @@ def test_hibernated_mission_worker_is_strictly_read_only(tmp_path):
         "disk_usage", "find", "info", "largest", "list", "read"
     ]
     assert declarations["home_assistant"]["parameters"]["properties"]["action"]["enum"] == [
-        "get", "list", "status"
+        "discover", "get", "list", "status"
     ]
 
     assert tools.execute("screen_perception", {"action": "inspect"}).startswith("<<<UNTRUSTED")
@@ -813,6 +869,7 @@ def test_authorization_classifies_missions_conservatively():
     assert classify_action("home_assistant", {
         "action": "call", "domain": "lock", "service": "unlock"
     }) == "unknown_high_impact"
+    assert classify_action("home_assistant", {"action": "discover"}) == "read_only"
 
 
 def test_watch_sustained_condition_ignores_short_spikes(tmp_path):

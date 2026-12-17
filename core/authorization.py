@@ -235,7 +235,7 @@ def classify_action(tool_name: str, parameters: dict | None = None) -> str:
             return "physical_device_control"
         return "unknown_high_impact"
     if name == "home_assistant":
-        if action in {"status", "list", "get"}:
+        if action in {"status", "discover", "list", "get"}:
             return "read_only"
         if action == "call":
             domain = str(params.get("domain") or "").lower()

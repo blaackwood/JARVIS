@@ -1572,6 +1572,50 @@ class JARVISWorkspace(QWidget):
         )
         ha_body.addWidget(self._iot_ha_entity_details)
 
+        watch_card, watch_body = self._section_card(
+            ha_body, "Proactive alerts for Home Assistant",
+            "Create persistent alerts from the selected entity. State conditions work for supported entities; numeric thresholds are available for sensor entities. Alerts notify JARVIS and never control the device.",
+        )
+        watch_row = QHBoxLayout()
+        self._iot_ha_watch_condition = QComboBox()
+        self._iot_ha_watch_condition.addItem("State equals", "equals")
+        self._iot_ha_watch_condition.addItem("State differs", "not_equals")
+        self._iot_ha_watch_value = QLineEdit()
+        self._iot_ha_watch_value.setPlaceholderText("Expected state, e.g. on")
+        watch_row.addWidget(self._iot_ha_watch_condition, 1)
+        watch_row.addWidget(self._iot_ha_watch_value, 1)
+        watch_body.addLayout(watch_row)
+        watch_actions = QHBoxLayout()
+        self._iot_ha_watch_add = self._action_button("CREATE PROACTIVE ALERT", CYAN, True)
+        self._iot_ha_watch_add.clicked.connect(self._iot_ha_add_watch)
+        self._iot_ha_watch_add.setEnabled(False)
+        watch_actions.addWidget(self._iot_ha_watch_add)
+        self._iot_ha_watch_refresh = self._action_button("REFRESH ALERTS", VIOLET)
+        self._iot_ha_watch_refresh.clicked.connect(self._iot_ha_refresh_watches)
+        watch_actions.addWidget(self._iot_ha_watch_refresh)
+        watch_actions.addStretch(1)
+        watch_body.addLayout(watch_actions)
+        self._iot_ha_watch_status = self._status_label(
+            "Alerts are opt-in, persistent and checked by the JARVIS Intelligence scheduler."
+        )
+        watch_body.addWidget(self._iot_ha_watch_status)
+        self._iot_ha_watch_summary = QPlainTextEdit()
+        self._iot_ha_watch_summary.setReadOnly(True)
+        self._iot_ha_watch_summary.setMaximumHeight(105)
+        self._iot_ha_watch_summary.setPlaceholderText("No Home Assistant alerts configured.")
+        watch_body.addWidget(self._iot_ha_watch_summary)
+        watch_remove_row = QHBoxLayout()
+        self._iot_ha_watch_remove = QComboBox()
+        self._iot_ha_watch_remove.setMinimumWidth(200)
+        watch_remove_row.addWidget(self._iot_ha_watch_remove, 1)
+        self._iot_ha_watch_remove_button = self._action_button("REMOVE ALERT", DANGER)
+        self._iot_ha_watch_remove_button.clicked.connect(self._iot_ha_remove_watch)
+        watch_remove_row.addWidget(self._iot_ha_watch_remove_button)
+        watch_body.addLayout(watch_remove_row)
+        self._iot_ha_watch_condition.currentIndexChanged.connect(self._iot_ha_watch_condition_changed)
+        self._iot_ha_watch_condition_changed()
+        self._iot_ha_refresh_watches()
+
         device_card, device_body = self._section_card(
             root, "Device registry",
             "Add sensors as read-only. Lights, switches, fans and low-voltage demos may have fixed ON/OFF command topics. Locks, alarms and gates are not supported.",
@@ -1870,6 +1914,7 @@ class JARVISWorkspace(QWidget):
         if error:
             self._iot_ha_discovered_by_id = {}
             self._iot_ha_entities.addItem("Discovery failed", "")
+            self._iot_ha_watch_add.setEnabled(False)
             self._iot_ha_entity_details.setText("Discovery error: " + str(error))
             self._iot_ha_status.setText("Home Assistant discovery failed. Check the URL, token and API connection.")
             self._iot_ha_status.setStyleSheet(f"color:{DANGER};background:transparent;font-size:9px;")
@@ -1905,12 +1950,141 @@ class JARVISWorkspace(QWidget):
             self._iot_ha_entity_details.setText(
                 "Select a discovered entity to inspect its current read-only state."
             )
+            self._iot_ha_watch_add.setEnabled(False)
             return
         self._iot_ha_entity_details.setText(
             f"Selected: {row.get('name') or entity_id}  ·  {entity_id}  ·  "
             f"Domain: {row.get('domain') or entity_id.partition('.')[0]}  ·  "
             f"State: {row.get('state') or 'unknown'}"
         )
+        self._iot_ha_watch_condition.blockSignals(True)
+        self._iot_ha_watch_condition.clear()
+        self._iot_ha_watch_condition.addItem("State equals", "equals")
+        self._iot_ha_watch_condition.addItem("State differs", "not_equals")
+        if row.get("domain") == "sensor":
+            self._iot_ha_watch_condition.addItem("Above numeric threshold", "above")
+            self._iot_ha_watch_condition.addItem("Below numeric threshold", "below")
+        self._iot_ha_watch_condition.blockSignals(False)
+        self._iot_ha_watch_add.setEnabled(True)
+        self._iot_ha_watch_condition_changed()
+
+    def _iot_ha_watch_engine(self):
+        from core.intelligence import desktop as intelligence
+        runtime = intelligence.runtime()
+        if runtime is None:
+            raise RuntimeError("JARVIS Intelligence runtime is not attached.")
+        return runtime.watches
+
+    def _iot_ha_watch_condition_changed(self, *_args):
+        condition = str(self._iot_ha_watch_condition.currentData() or "")
+        numeric = condition in {"above", "below"}
+        self._iot_ha_watch_value.setPlaceholderText(
+            "Numeric threshold, e.g. 25.0" if numeric else "Expected state, e.g. on"
+        )
+
+    def _iot_ha_refresh_watches(self):
+        try:
+            watches = [
+                row for row in self._iot_ha_watch_engine().list_watches()
+                if row.get("source") == "home_assistant"
+            ]
+        except Exception as exc:
+            self._iot_ha_watch_status.setText("Alerts unavailable: " + str(exc)[:180])
+            self._iot_ha_watch_status.setStyleSheet(f"color:{DANGER};background:transparent;font-size:9px;")
+            self._iot_ha_watch_summary.setPlainText("The JARVIS Intelligence scheduler is not available.")
+            self._iot_ha_watch_remove.clear()
+            return
+
+        self._iot_ha_watch_summary.setPlainText(
+            "\n".join(
+                f"{row.get('name') or row.get('target')}  ·  {row.get('target')}  ·  "
+                f"{row.get('condition')} {row.get('value')}  ·  {row.get('health', 'watching')}"
+                + (f"  ·  ERROR: {row.get('last_error')}" if row.get("last_error") else "")
+                for row in watches
+            ) or "No Home Assistant alerts configured."
+        )
+        selected = self._iot_ha_watch_remove.currentData()
+        self._iot_ha_watch_remove.clear()
+        for row in watches:
+            self._iot_ha_watch_remove.addItem(
+                f"{row.get('name') or row.get('target')}  ·  {row.get('target')}",
+                row.get("id"),
+            )
+        if selected:
+            index = self._iot_ha_watch_remove.findData(selected)
+            if index >= 0:
+                self._iot_ha_watch_remove.setCurrentIndex(index)
+        self._iot_ha_watch_status.setText(
+            f"{len(watches)} Home Assistant proactive alert(s) active. Alerts notify only; they do not control devices."
+        )
+        self._iot_ha_watch_status.setStyleSheet(f"color:{CYAN if watches else MUTED};background:transparent;font-size:9px;")
+
+    def _iot_ha_add_watch(self):
+        entity_id = str(self._iot_ha_entities.currentData() or "")
+        row = getattr(self, "_iot_ha_discovered_by_id", {}).get(entity_id)
+        value = self._iot_ha_watch_value.text().strip()
+        condition = str(self._iot_ha_watch_condition.currentData() or "")
+        if not row or not entity_id:
+            self._iot_ha_watch_status.setText("Discover and select a supported Home Assistant entity first.")
+            self._iot_ha_watch_status.setStyleSheet(f"color:{DANGER};background:transparent;font-size:9px;")
+            return
+        if not value:
+            self._iot_ha_watch_status.setText("Enter the state or numeric threshold for this alert.")
+            self._iot_ha_watch_status.setStyleSheet(f"color:{DANGER};background:transparent;font-size:9px;")
+            return
+        try:
+            engine = self._iot_ha_watch_engine()
+            def same_value(item):
+                existing = item.get("value")
+                if condition in {"above", "below"}:
+                    try:
+                        return float(existing) == float(value)
+                    except (TypeError, ValueError):
+                        return False
+                return str(existing).casefold() == value.casefold()
+
+            duplicate = next((
+                item for item in engine.list_watches()
+                if item.get("source") == "home_assistant"
+                and item.get("target") == entity_id
+                and item.get("condition") == condition
+                and same_value(item)
+            ), None)
+            if duplicate:
+                raise ValueError("An identical alert already exists for this entity.")
+            watch = engine.add(
+                source="home_assistant",
+                target=entity_id,
+                condition=condition,
+                value=value,
+                name=f"{row.get('name') or entity_id} alert",
+                interval_seconds=30,
+                cooldown_seconds=300,
+            )
+        except Exception as exc:
+            self._iot_ha_watch_status.setText("Could not create alert: " + str(exc)[:180])
+            self._iot_ha_watch_status.setStyleSheet(f"color:{DANGER};background:transparent;font-size:9px;")
+            return
+        self._iot_ha_watch_value.clear()
+        self._iot_ha_refresh_watches()
+        self._iot_ha_watch_status.setText(
+            f"Alert created for {entity_id}. JARVIS will check it every 30 seconds; no device command was sent."
+        )
+        self._iot_ha_watch_status.setStyleSheet(f"color:{CYAN};background:transparent;font-size:9px;")
+
+    def _iot_ha_remove_watch(self):
+        watch_id = str(self._iot_ha_watch_remove.currentData() or "")
+        if not watch_id:
+            return
+        try:
+            removed = self._iot_ha_watch_engine().remove(watch_id)
+        except Exception as exc:
+            self._iot_ha_watch_status.setText("Could not remove alert: " + str(exc)[:180])
+            self._iot_ha_watch_status.setStyleSheet(f"color:{DANGER};background:transparent;font-size:9px;")
+            return
+        self._iot_ha_refresh_watches()
+        self._iot_ha_watch_status.setText("Alert removed." if removed else "Alert was already removed.")
+        self._iot_ha_watch_status.setStyleSheet(f"color:{CYAN};background:transparent;font-size:9px;")
 
     def _on_home_assistant_test_finished(self, ok, message):
         self._iot_ha_test_button.setEnabled(True)

@@ -170,7 +170,7 @@ TOOL = {
         "screen accessibility or an explicitly requested one-shot visual description, and configured home devices; "
         "create/remove/list proactive watches for CPU, memory, disk, "
         "processes and Home Assistant entities; set a minimum sustained-condition duration, inspect watch health "
-        "and review recent events. Notification delivery is persisted and retried with bounded exponential backoff. "
+        "and review recent events. Home Assistant watches support state comparisons for supported entities and numeric thresholds for sensor entities. Notification delivery is persisted and retried with bounded exponential backoff. "
         "A watch can optionally start a mission "
         "only when the user supplies its mission text. Watches also support a CalDAV next-event reminder "
         "and, on Windows, detection of an unresponsive desktop process window. Missions checkpoint plans "
