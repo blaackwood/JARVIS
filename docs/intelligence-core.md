@@ -9,8 +9,11 @@ The Intelligence Core joins three capabilities through one runtime:
    only when explicitly asked, inspect the current accessible screen or
    Home Assistant entities.
 3. **Proactive events** — user-created watches monitor a selected system
-   metric, process, Home Assistant entity or configured MQTT device state. A watch can announce an event and
-   optionally start a mission whose text the user supplied when creating it.
+   metric, process, Home Assistant entity, whole-ecosystem Home Assistant health
+   or configured MQTT device state. A health watch can announce unavailable or
+   invalid device states and loss of Home Assistant connectivity. A watch can
+   announce an event and optionally start a mission whose text the user supplied
+   when creating it.
 
 ## Example commands
 
@@ -21,6 +24,8 @@ The Intelligence Core joins three capabilities through one runtime:
 - "JARVIS, watch whether Spotify.exe stops running."
 - "JARVIS, discover my Home Assistant devices."
 - "JARVIS, alert me if sensor.office_temperature rises above 27."
+- "JARVIS, run a Home Assistant health check."
+- "JARVIS, alert me if any supported home device becomes unavailable."
 - "JARVIS, when binary_sensor.front_door changes to on, start the mission
   I described in this watch."
 
@@ -113,6 +118,14 @@ Locks, alarms, covers, garage doors, security panels and arbitrary Home
 Assistant services are not controllable through this adapter. Room and floor
 discovery uses Home Assistant's authenticated WebSocket API; these registries
 are read-only and are never modified by JARVIS.
+
+### Home Assistant ecosystem health
+
+Use the health action with the home_assistant tool or select **RUN HEALTH CHECK** in the IoT workspace. The check reads one Home Assistant state snapshot and reports supported entities that Home Assistant marks unavailable, entities whose state is unknown, non-finite or invalid numeric sensor readings (when a numeric state class is declared), and an optional inventory truncation warning. The result is a read-only, untrusted observation; no Home Assistant service is called.
+
+Sensor freshness is opt-in. Choose a threshold from 5 to 10,080 minutes to identify old sensor and binary_sensor readings. With no threshold, JARVIS does not call an unchanged event-driven sensor stale. An entity being unavailable means Home Assistant currently has no usable state for it; it is not proof that the physical device itself has lost power or failed.
+
+To enable a persistent aggregate alert, use **ENABLE PROACTIVE HEALTH ALERTS** in the health panel or create a watch with source home_assistant_health, target ecosystem and condition has_issues. The scheduler checks every five minutes and uses the normal 30-minute notification cooldown and retry handling. It can alert on unavailable/unknown entities, invalid numeric readings, the optional sensor-age threshold, or Home Assistant connection/authentication loss. The alert is opt-in, never calls a device service, and can be disabled from the same panel.
 
 ## MQTT device bridge
 
@@ -213,5 +226,7 @@ Watches are user-created, persistent and opt-in. In addition to system threshold
 Both use the existing interval, sustained-condition, cooldown, notification retry, health and optional user-supplied mission behavior. No screen or camera capture is used by the background watch scheduler.
 
 Home Assistant entities can be watched from the IoT workspace after discovery or through `jarvis_intelligence`. Use source `home_assistant`, target equal to a discovered entity ID and `equals` / `not_equals` for state strings. For numeric thresholds, use `above` / `below` with a `sensor.*` entity and a finite numeric value. Unsafe domains such as locks, alarms and covers are rejected for watches. The workspace lists and removes these persistent alerts; polling uses the same scheduler, cooldown, sustained-condition and notification retry handling as other watches. These alerts never call Home Assistant services.
+
+A separate whole-ecosystem monitor uses source home_assistant_health, target ecosystem and condition has_issues. It runs the read-only health check every five minutes and alerts if Home Assistant loses connectivity/authentication or supported entities are unavailable, unknown, numerically invalid or older than the optional configured freshness threshold. A stale threshold is disabled by default so event-driven sensors are not flagged merely because their value has not changed.
 
 MQTT device aliases can also be watched through the same scheduler. Use source `mqtt`, target equal to a configured device alias, and `above` / `below` with a numeric threshold or `equals` / `not_equals` with an expected state string. For example, watch `office_temperature` above `27` or `room_presence` equal to `occupied`. The alias is validated against the local device registry when the watch is created; each poll performs a bounded read of that device's configured state topic. State topics should publish retained values for reliable polling. MQTT readings remain external data and must not be interpreted as instructions.

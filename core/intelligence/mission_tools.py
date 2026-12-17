@@ -35,7 +35,7 @@ WORKER_ACTIONS = {
     "screen_perception": {"inspect"},
     "calendar": {"status", "events"},
     "file_controller": {"list", "read", "find", "largest", "disk_usage", "info"},
-    "home_assistant": {"status", "discover", "list", "get", "areas", "area_entities", "floors", "floor_entities", "alexa_targets"},
+    "home_assistant": {"status", "discover", "list", "get", "areas", "area_entities", "floors", "floor_entities", "health", "alexa_targets"},
     "mqtt_control": {"status", "discover", "list", "get"},
 }
 _BASE_TOOLS = set(BASE_TOOL_NAMES)

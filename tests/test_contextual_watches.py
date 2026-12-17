@@ -142,6 +142,8 @@ def test_intelligence_tool_schema_exposes_calendar_and_hung_process_watches():
     assert "calendar" in props["source"]["enum"]
     assert "unresponsive" in props["condition"]["enum"]
     assert "within_minutes" in props["condition"]["enum"]
+    assert "home_assistant_health" in props["source"]["enum"]
+    assert "has_issues" in props["condition"]["enum"]
 
 
 
@@ -288,3 +290,164 @@ def test_intelligence_tool_schema_exposes_mqtt_sensor_watches():
     assert "above" in props["condition"]["enum"]
     assert "equals" in props["condition"]["enum"]
     assert "configured MQTT device alias" in props["target"]["description"]
+
+
+def test_home_assistant_ecosystem_health_watch_alerts_for_unavailable_and_invalid_states(tmp_path):
+    notifications = []
+    report = {
+        "connected": True,
+        "status": "attention",
+        "issue_count": 2,
+        "summary": "4 supported entities checked; 1 unavailable; 1 invalid sensor reading.",
+        "counts": {
+            "unavailable": 1,
+            "unknown": 0,
+            "invalid_sensor": 1,
+            "stale_sensor": 0,
+            "timestamp_missing": 0,
+        },
+    }
+    engine = WatchEngine(
+        tmp_path / "watches.json",
+        notify=lambda row: notifications.append(row) or True,
+        probe=lambda _watch: dict(report),
+        clock=lambda: 5000.0,
+        autostart=False,
+    )
+    watch = engine.add(
+        source="home_assistant_health",
+        target="ecosystem",
+        condition="has_issues",
+        interval_seconds=300,
+        cooldown_seconds=1800,
+        name="Home Assistant ecosystem health",
+    )
+    events = engine.poll_once()
+
+    assert watch["value"] is None
+    assert len(events) == 1
+    assert events[0]["source"] == "home_assistant_health"
+    assert "1 unavailable" in events[0]["message"]
+    assert "1 invalid sensor readings" in events[0]["message"]
+    assert notifications[0]["notification_status"] == "sending"
+    assert engine.recent_events(1)[0]["notification_status"] == "sent"
+
+
+def test_home_assistant_ecosystem_health_watch_detects_connectivity_loss(tmp_path):
+    engine = WatchEngine(
+        tmp_path / "watches.json",
+        probe=lambda _watch: {
+            "connected": False,
+            "status": "disconnected",
+            "issue_count": 1,
+            "counts": {},
+        },
+        clock=lambda: 5000.0,
+        autostart=False,
+    )
+    engine.add(
+        source="home_assistant_health",
+        target="ecosystem",
+        condition="has_issues",
+        value=60,
+        interval_seconds=300,
+    )
+    events = engine.poll_once()
+    assert len(events) == 1
+    assert "authenticated Home Assistant API check failed" in events[0]["message"]
+
+
+def test_home_assistant_ecosystem_health_watch_can_clear_and_trigger_again(tmp_path):
+    now = [5000.0]
+    report = [{
+        "connected": True, "issue_count": 1,
+        "counts": {"unavailable": 1},
+    }]
+    engine = WatchEngine(
+        tmp_path / "watches.json",
+        probe=lambda _watch: dict(report[0]),
+        clock=lambda: now[0],
+        autostart=False,
+    )
+    engine.add(
+        source="home_assistant_health",
+        target="ecosystem",
+        condition="has_issues",
+        interval_seconds=10,
+        cooldown_seconds=60,
+    )
+    assert len(engine.poll_once()) == 1
+    now[0] += 10
+    report[0] = {"connected": True, "issue_count": 0, "counts": {}}
+    assert engine.poll_once() == []
+    now[0] += 10
+    report[0] = {"connected": True, "issue_count": 2, "counts": {"unknown": 2}}
+    assert len(engine.poll_once()) == 1
+
+
+@pytest.mark.parametrize("target,condition,value", [
+    ("sensor.office", "has_issues", None),
+    ("ecosystem", "equals", "unavailable"),
+    ("ecosystem", "has_issues", 4),
+    ("ecosystem", "has_issues", 10081),
+    ("ecosystem", "has_issues", 60.5),
+    ("ecosystem", "has_issues", "later"),
+])
+def test_home_assistant_ecosystem_health_watch_rejects_invalid_scope_or_thresholds(
+    tmp_path, target, condition, value
+):
+    engine = WatchEngine(tmp_path / "watches.json", autostart=False)
+    with pytest.raises(WatchError):
+        engine.add(
+            source="home_assistant_health",
+            target=target,
+            condition=condition,
+            value=value,
+        )
+
+
+def test_home_assistant_ecosystem_health_watch_reads_health_report_from_configured_client(
+    tmp_path, monkeypatch
+):
+    class FakeClient:
+        def health_check(self, stale_after_minutes=None):
+            assert stale_after_minutes == 360
+            return {"connected": True, "issue_count": 0, "status": "healthy"}
+
+    monkeypatch.setattr(
+        "core.intelligence.home_assistant.HomeAssistantClient",
+        FakeClient,
+    )
+    engine = WatchEngine(tmp_path / "watches.json", autostart=False)
+    result = engine.add(
+        source="home_assistant_health",
+        target="ecosystem",
+        condition="has_issues",
+        value=360,
+    )
+    assert engine._read_source(result)["status"] == "healthy"
+
+
+def test_home_assistant_ecosystem_health_watch_treats_missing_configuration_as_connectivity_issue(
+    tmp_path, monkeypatch
+):
+    from core.intelligence.home_assistant import HomeAssistantError
+
+    class MissingClient:
+        def __init__(self):
+            raise HomeAssistantError("not configured")
+
+    monkeypatch.setattr(
+        "core.intelligence.home_assistant.HomeAssistantClient",
+        MissingClient,
+    )
+    engine = WatchEngine(tmp_path / "watches.json", autostart=False)
+    watch = engine.add(
+        source="home_assistant_health",
+        target="ecosystem",
+        condition="has_issues",
+    )
+    report = engine._read_source(watch)
+    assert report["connected"] is False
+    assert report["issue_count"] == 1
+    assert "not configured" not in report["summary"]

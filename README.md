@@ -139,8 +139,9 @@ with Windows. Those options remain under the user's control in app settings.
   and opt-in watches for CPU, memory, disk, processes and Home Assistant entities.
   Watches can start a user-defined mission when a condition is met.
 - **Smart home:** optional Home Assistant integration for device discovery,
-  proactive alerts, room- and floor-aware grouped controls, climate control
-  (temperature, HVAC/fan/swing modes and presets), lights, switches, media
+  proactive alerts, read-only ecosystem health diagnostics, room- and
+  floor-aware grouped controls, climate control (temperature, HVAC/fan/swing
+  modes and presets), lights, switches, media
   players and fans. Compatible Echo devices can receive JARVIS voice
   announcements; Home Assistant can also expose selected devices to Alexa.
   Group controls preview the exact devices and require explicit HUD approval.

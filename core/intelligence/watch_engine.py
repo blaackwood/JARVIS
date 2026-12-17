@@ -138,7 +138,7 @@ def _next_calendar_event(events: list[dict], now):
 class WatchEngine:
     """Poll only user-created watches; screen and camera are not watch sources."""
 
-    SOURCES = {"system", "process", "home_assistant", "calendar", "mqtt"}
+    SOURCES = {"system", "process", "home_assistant", "home_assistant_health", "calendar", "mqtt"}
     MAX_EVENTS = 200
     MAX_NOTIFICATION_ATTEMPTS = 5
     INITIAL_RETRY_SECONDS = 15
@@ -287,7 +287,7 @@ class WatchEngine:
         target = str(target or "").strip()
         condition = str(condition or "").strip().lower()
         if source not in self.SOURCES:
-            raise WatchError("source must be system, process, home_assistant, calendar or mqtt")
+            raise WatchError("source must be system, process, home_assistant, home_assistant_health, calendar or mqtt")
         if not target or len(target) > 160:
             raise WatchError("target is required and must be at most 160 characters")
         if source == "system":
@@ -305,6 +305,24 @@ class WatchEngine:
             if condition == "unresponsive" and platform.system() != "Windows":
                 raise WatchError("unresponsive-window detection is currently supported on Windows only")
             value = ""
+        elif source == "home_assistant_health":
+            if target != "ecosystem" or condition != "has_issues":
+                raise WatchError("Home Assistant health watches use target ecosystem and condition has_issues")
+            if value in (None, ""):
+                value = None
+            else:
+                if isinstance(value, bool) or (
+                    isinstance(value, float) and (not math.isfinite(value) or not value.is_integer())
+                ) or (isinstance(value, str) and not value.strip().isdigit()):
+                    raise WatchError("health stale threshold must be 0 (disabled) or whole minutes from 5 to 10080")
+                try:
+                    value = int(value)
+                except (TypeError, ValueError, OverflowError):
+                    raise WatchError("health stale threshold must be 0 (disabled) or whole minutes from 5 to 10080") from None
+                if value == 0:
+                    value = None
+                elif not 5 <= value <= 10080:
+                    raise WatchError("health stale threshold must be 0 (disabled) or between 5 and 10080 minutes")
         elif source == "calendar":
             if target != "next_event" or condition != "within_minutes":
                 raise WatchError("calendar watches use target next_event and condition within_minutes")
@@ -586,6 +604,11 @@ class WatchEngine:
         if condition == "within_minutes":
             return bool(current and current.get("start") and
                         float(current.get("minutes_until", 10081)) <= float(watch["value"]))
+        if condition == "has_issues":
+            return bool(
+                isinstance(current, dict)
+                and (not current.get("connected") or int(current.get("issue_count") or 0) > 0)
+            )
         if condition == "equals":
             return str(current).casefold() == str(watch["value"]).casefold()
         if condition == "not_equals":
@@ -611,6 +634,24 @@ class WatchEngine:
                 f"Home Assistant entity {watch['target']} is {current!s} "
                 f"(watch: {watch['condition']} {watch['value']})."
             )
+        if watch["source"] == "home_assistant_health":
+            counts = current.get("counts") if isinstance(current, dict) else {}
+            counts = counts if isinstance(counts, dict) else {}
+            parts = []
+            for key, label in (
+                ("unavailable", "unavailable"),
+                ("unknown", "unknown"),
+                ("invalid_sensor", "invalid sensor readings"),
+                ("stale_sensor", "stale sensors"),
+                ("timestamp_missing", "sensors with unknown freshness"),
+            ):
+                if int(counts.get(key) or 0):
+                    parts.append(f"{int(counts[key])} {label}")
+            if not current.get("connected"):
+                return "Home Assistant ecosystem health alert: the authenticated Home Assistant API check failed."
+            return "Home Assistant ecosystem health alert: " + (
+                ", ".join(parts) if parts else str(current.get("summary") or "issues detected")
+            ) + "."
         return f"{watch['target']} changed to {current!s} (watch: {watch['condition']} {watch['value']})."
 
     def _read_source(self, watch: dict):
@@ -637,6 +678,19 @@ class WatchEngine:
             return bool(matching)
         if source == "mqtt":
             return _read_mqtt_device_state(target)
+        if source == "home_assistant_health":
+            from core.intelligence.home_assistant import HomeAssistantClient, HomeAssistantError
+            try:
+                client = HomeAssistantClient()
+            except HomeAssistantError:
+                return {
+                    "connected": False,
+                    "status": "disconnected",
+                    "issue_count": 1,
+                    "summary": "Home Assistant is not configured or its credential vault is unavailable.",
+                    "counts": {},
+                }
+            return client.health_check(stale_after_minutes=watch.get("value"))
         if source == "calendar":
             from datetime import datetime, timedelta
             from core.intelligence.caldav_calendar import CalDAVCalendarClient
