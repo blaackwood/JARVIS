@@ -13,6 +13,7 @@ import os
 import re
 import ssl
 import threading
+import time
 import uuid
 from dataclasses import dataclass
 
@@ -37,6 +38,8 @@ class MQTTDevice:
     command_topic: str = ""
     payload_on: str = "ON"
     payload_off: str = "OFF"
+    state_on: str = "ON"
+    state_off: str = "OFF"
 
     @property
     def controllable(self) -> bool:
@@ -86,7 +89,10 @@ def _parse_devices(raw: str) -> dict[str, MQTTDevice]:
             raise MQTTBridgeError("MQTT device aliases must start with a letter and contain only letters, numbers, _ or -.")
         if not isinstance(row, dict):
             raise MQTTBridgeError(f"MQTT device '{alias}' must be an object.")
-        allowed = {"name", "kind", "state_topic", "command_topic", "payload_on", "payload_off"}
+        allowed = {
+            "name", "kind", "state_topic", "command_topic",
+            "payload_on", "payload_off", "state_on", "state_off",
+        }
         if set(row) - allowed:
             raise MQTTBridgeError(f"MQTT device '{alias}' contains unsupported configuration fields.")
         command_topic = _valid_topic(row.get("command_topic", ""), required=False)
@@ -101,13 +107,14 @@ def _parse_devices(raw: str) -> dict[str, MQTTDevice]:
             raise MQTTBridgeError("MQTT sensors must be read-only and cannot have a command topic.")
         payload_on = str(row.get("payload_on", "ON"))
         payload_off = str(row.get("payload_off", "OFF"))
+        state_on = str(row.get("state_on", payload_on))
+        state_off = str(row.get("state_off", payload_off))
         if command_topic:
-            if (not payload_on or not payload_off
-                    or payload_on == payload_off
-                    or len(payload_on.encode("utf-8")) > _MAX_PAYLOAD_LENGTH
-                    or len(payload_off.encode("utf-8")) > _MAX_PAYLOAD_LENGTH
-                    or "\x00" in payload_on or "\x00" in payload_off):
-                raise MQTTBridgeError(f"MQTT device '{alias}' has invalid on/off payloads.")
+            values = (payload_on, payload_off, state_on, state_off)
+            if (any(not value or len(value.encode("utf-8")) > _MAX_PAYLOAD_LENGTH
+                    or "\x00" in value for value in values)
+                    or payload_on == payload_off or state_on == state_off):
+                raise MQTTBridgeError(f"MQTT device '{alias}' has invalid command or expected state payloads.")
             if command_topic in command_topics:
                 raise MQTTBridgeError("Each controllable MQTT device must have its own command topic.")
             command_topics.add(command_topic)
@@ -115,8 +122,14 @@ def _parse_devices(raw: str) -> dict[str, MQTTDevice]:
         devices[alias] = MQTTDevice(
             alias=alias, name=name, state_topic=state_topic, kind=kind,
             command_topic=command_topic, payload_on=payload_on,
-            payload_off=payload_off,
+            payload_off=payload_off, state_on=state_on, state_off=state_off,
         )
+    state_topics = {device.state_topic for device in devices.values()}
+    for device in devices.values():
+        if device.command_topic and device.command_topic in state_topics:
+            raise MQTTBridgeError(
+                "A command topic must not overlap any registered device state topic."
+            )
     return devices
 
 
@@ -263,6 +276,134 @@ class MQTTBridge:
         finally:
             self._disconnect(client)
 
+    @staticmethod
+    def _subscribe_ready(client, mqtt, topic: str, qos: int = 0, timeout: float = 2.0):
+        ready = threading.Event()
+        failure = {"message": ""}
+
+        def on_subscribe(_client, _userdata, _mid, reason_codes, *_extra):
+            for code in reason_codes or []:
+                value = getattr(code, "value", code)
+                try:
+                    rejected = int(value) >= 128
+                except (TypeError, ValueError):
+                    rejected = False
+                if rejected:
+                    failure["message"] = "The MQTT broker rejected a discovery/state subscription."
+                    break
+            ready.set()
+
+        client.on_subscribe = on_subscribe
+        result = client.subscribe(topic, qos=qos)
+        if isinstance(result, tuple) and result and result[0] != getattr(mqtt, "MQTT_ERR_SUCCESS", 0):
+            raise MQTTBridgeError("The MQTT broker rejected a subscription.")
+        if not ready.wait(max(0.2, float(timeout))):
+            raise MQTTBridgeError("The MQTT broker did not acknowledge a subscription in time.")
+        if failure["message"]:
+            raise MQTTBridgeError(failure["message"])
+
+    def discover_devices(self, *, wait_seconds: float = 3.0, limit: int = 50) -> list[dict]:
+        """Read retained Home Assistant MQTT discovery configs as import suggestions.
+
+        No discovered device is added to the registry. Import remains an explicit
+        user action in the workspace, and unsafe component domains are discarded.
+        """
+        max_items = max(1, min(_MAX_DEVICES, int(limit)))
+        wait_seconds = max(0.2, min(8.0, float(wait_seconds)))
+        found: dict[str, dict] = {}
+        last_message = threading.Event()
+        errors = {"count": 0, "bytes": 0}
+
+        def expand_topic(raw, base):
+            value = str(raw or "").strip()
+            if value.startswith("~/"):
+                if not base:
+                    raise MQTTBridgeError("A relative discovery topic has no base topic.")
+                value = str(base).rstrip("/") + value[1:]
+            return _valid_topic(value)
+
+        def unique_alias(seed):
+            raw = re.sub(r"[^A-Za-z0-9_-]+", "_", str(seed or "device")).strip("_-")
+            if not raw or not raw[0].isalpha():
+                raw = "device_" + raw
+            raw = raw[:40]
+            alias = raw
+            suffix = 2
+            while any(row.get("alias") == alias for row in found.values()):
+                tail = f"_{suffix}"
+                alias = raw[:40 - len(tail)] + tail
+                suffix += 1
+            return alias
+
+        def on_message(_client, _userdata, message):
+            topic = str(getattr(message, "topic", "") or "")
+            parts = topic.split("/")
+            if len(parts) not in {4, 5} or parts[0] != "homeassistant" or parts[-1] != "config":
+                return
+            component = parts[1].lower()
+            if component not in {"light", "switch", "fan", "sensor", "binary_sensor"}:
+                return
+            payload = getattr(message, "payload", b"")
+            errors["bytes"] += len(payload or b"")
+            if len(payload or b"") > 4096 or errors["bytes"] > 128_000 or len(found) >= max_items:
+                return
+            try:
+                config = json.loads(payload.decode("utf-8"))
+                if not isinstance(config, dict):
+                    return
+                base = config.get("~", "")
+                state_topic = expand_topic(config.get("state_topic"), base)
+                command_topic = ""
+                kind = component if component in {"light", "switch", "fan"} else "sensor"
+                if kind != "sensor" and config.get("command_topic"):
+                    command_topic = expand_topic(config.get("command_topic"), base)
+                payload_on = str(config.get("payload_on", "ON"))
+                payload_off = str(config.get("payload_off", "OFF"))
+                state_on = str(config.get("state_on", payload_on))
+                state_off = str(config.get("state_off", payload_off))
+                if command_topic:
+                    values = (payload_on, payload_off, state_on, state_off)
+                    if (any(not x or len(x.encode("utf-8")) > _MAX_PAYLOAD_LENGTH or "\x00" in x for x in values)
+                            or payload_on == payload_off or state_on == state_off):
+                        return
+                unique_id = str(config.get("unique_id") or topic)[:120]
+                device_meta = config.get("device") if isinstance(config.get("device"), dict) else {}
+                entity_name = str(config.get("name") or component)[:80]
+                device_name = str(device_meta.get("name") or "")[:80]
+                name = device_name + " · " + entity_name if device_name else entity_name
+                alias = unique_alias(unique_id)
+                found[topic] = {
+                    "alias": alias,
+                    "name": name[:80],
+                    "kind": kind,
+                    "state_topic": state_topic,
+                    "command_topic": command_topic,
+                    "payload_on": payload_on if command_topic else "ON",
+                    "payload_off": payload_off if command_topic else "OFF",
+                    "state_on": state_on if command_topic else "ON",
+                    "state_off": state_off if command_topic else "OFF",
+                    "unique_id": unique_id,
+                    "discovery_topic": topic,
+                    "read_only": not bool(command_topic),
+                }
+                last_message.set()
+            except (UnicodeDecodeError, json.JSONDecodeError, MQTTBridgeError, TypeError, ValueError):
+                errors["count"] += 1
+
+        client, mqtt = self._connect(on_message=on_message)
+        try:
+            # These are the two fixed Home Assistant MQTT discovery topic shapes.
+            # Wildcards are used only for this read-only, internal discovery call.
+            self._subscribe_ready(client, mqtt, "homeassistant/+/+/config", qos=0, timeout=self.timeout)
+            self._subscribe_ready(client, mqtt, "homeassistant/+/+/+/config", qos=0, timeout=self.timeout)
+            deadline = time.monotonic() + wait_seconds
+            while time.monotonic() < deadline and len(found) < max_items:
+                last_message.wait(min(0.2, max(0.0, deadline - time.monotonic())))
+                last_message.clear()
+            return list(found.values())[:max_items]
+        finally:
+            self._disconnect(client)
+
     def test_connection(self) -> dict:
         """Open a short-lived broker session without publishing or subscribing."""
         client, _mqtt = self._connect()
@@ -285,21 +426,78 @@ class MQTTBridge:
         if command not in {"turn_on", "turn_off"}:
             raise MQTTBridgeError("MQTT supports only the configured turn_on and turn_off commands.")
         payload = device.payload_on if command == "turn_on" else device.payload_off
-        client, mqtt = self._connect()
+        expected = device.state_on if command == "turn_on" else device.state_off
+        observations = []
+        changed = threading.Event()
+
+        def on_message(_client, _userdata, message):
+            if message.topic != device.state_topic:
+                return
+            raw = message.payload
+            if len(raw) > _MAX_STATE_BYTES:
+                observations.append((
+                    time.monotonic(), "", "Device state exceeded the 512-byte limit.",
+                    bool(getattr(message, "retain", False)),
+                ))
+            else:
+                try:
+                    observations.append((
+                        time.monotonic(), raw.decode("utf-8"), "",
+                        bool(getattr(message, "retain", False)),
+                    ))
+                except UnicodeDecodeError:
+                    observations.append((
+                        time.monotonic(), "", "Device state was not valid UTF-8.",
+                        bool(getattr(message, "retain", False)),
+                    ))
+            if len(observations) >= 32:
+                observations.pop(0)
+            changed.set()
+
+        client, mqtt = self._connect(on_message=on_message)
         try:
+            # Subscribe and wait for SUBACK first. Any retained state delivered
+            # before the command timestamp is deliberately ignored.
+            self._subscribe_ready(
+                client, mqtt, device.state_topic, qos=0, timeout=self.timeout
+            )
+            sent_at = time.monotonic()
             info = client.publish(device.command_topic, payload=payload, qos=1, retain=False)
             if getattr(info, "rc", 0) != getattr(mqtt, "MQTT_ERR_SUCCESS", 0):
                 raise MQTTBridgeError("The MQTT broker rejected the command publish.")
             info.wait_for_publish(timeout=self.timeout)
             if hasattr(info, "is_published") and not info.is_published():
                 raise MQTTBridgeError("The MQTT command was not acknowledged by the client before the timeout.")
+
+            deadline = time.monotonic() + self.timeout
+            reported_state = ""
+            verification_error = "No matching device state feedback arrived before the timeout."
+            while True:
+                for timestamp, value, error, retained in observations:
+                    if retained or timestamp < sent_at:
+                        continue
+                    if error:
+                        verification_error = error
+                        continue
+                    reported_state = value
+                    if value.strip().casefold() == expected.strip().casefold():
+                        return {
+                            "accepted": True, "verified": True,
+                            "alias": device.alias, "name": device.name,
+                            "command": command, "reported_state": value,
+                            "expected_state": expected, "qos": 1, "retained": False,
+                        }
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                changed.wait(min(0.2, remaining))
+                changed.clear()
             return {
-                "accepted": True,
-                "alias": device.alias,
-                "name": device.name,
-                "command": command,
-                "qos": 1,
-                "retained": False,
+                "accepted": True, "verified": False,
+                "alias": device.alias, "name": device.name,
+                "command": command, "reported_state": reported_state or None,
+                "expected_state": expected, "verification_error": verification_error,
+                "qos": 1, "retained": False,
             }
         finally:
             self._disconnect(client)

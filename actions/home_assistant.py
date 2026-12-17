@@ -1,6 +1,9 @@
 """Home Assistant device read/control action with a narrow service allow-list."""
 from __future__ import annotations
 
+import json
+
+from core import outcome
 from core.intelligence.home_assistant import HomeAssistantClient, HomeAssistantError
 
 
@@ -15,23 +18,46 @@ def home_assistant(parameters: dict, player=None) -> str:
             rows = client.list_supported_entities(
                 limit=max(1, min(500, int(args.get("limit") or 100))),
             )
-            return str(rows) if rows else "No supported Home Assistant entities found."
+            return outcome.untrusted("home-assistant-discovery", json.dumps(rows, ensure_ascii=False))
         if action == "list":
             rows = client.list_states(
                 domain=str(args.get("domain") or ""),
                 limit=max(1, min(100, int(args.get("limit") or 50))),
             )
-            return str(rows) if rows else "No Home Assistant entities matched."
+            return outcome.untrusted("home-assistant-entities", json.dumps(rows, ensure_ascii=False))
         if action == "get":
-            return str(client.get_state(str(args.get("entity_id") or "")))
+            row = client.get_state(str(args.get("entity_id") or ""))
+            return outcome.untrusted("home-assistant-entity-state", json.dumps(row, ensure_ascii=False))
         if action == "call":
-            result = client.call_service(
+            result = client.call_service_verified(
                 domain=str(args.get("domain") or ""),
                 service=str(args.get("service") or ""),
                 entity_id=str(args.get("entity_id") or ""),
                 data=args.get("data") if isinstance(args.get("data"), dict) else {},
             )
-            return f"Home Assistant accepted the service request. Result: {str(result)[:1200]}"
+            observation = outcome.untrusted(
+                "home-assistant-device-state",
+                json.dumps({
+                    "name": result.get("name"),
+                    "state": result.get("state"),
+                    "attributes": result.get("attributes") or {},
+                }, ensure_ascii=False),
+            )
+            facts = {
+                "accepted": bool(result.get("accepted")),
+                "verified": bool(result.get("verified")),
+                "entity_id": result.get("entity_id"),
+                "service": result.get("service"),
+                "expected": result.get("expected"),
+                "observed_state": observation,
+            }
+            if result.get("verified"):
+                return outcome.done("home_assistant", **facts)
+            return outcome.unverified(
+                "home_assistant",
+                str(result.get("verification_error") or "Home Assistant accepted the service, but the device state could not be confirmed."),
+                **facts,
+            )
         return "Invalid action. Use status, discover, list, get or call."
     except (HomeAssistantError, TypeError, ValueError) as exc:
         return f"Home Assistant action failed: {exc}"
@@ -46,7 +72,7 @@ TOOL = {
         "list shows entities, optionally filtered by domain; "
         "call controls only allow-listed reversible services on lights, switches, climate, "
         "media players and fans. Switch, climate and fan service calls require a per-action "
-        "JARVIS HUD confirmation. Locks, alarms, covers, garage doors and arbitrary services "
+        "JARVIS HUD confirmation. After a call, JARVIS polls the entity state and reports done only when the expected state is observed; services without a reliable state field are reported unverified. Locks, alarms, covers, garage doors and arbitrary services "
         "are not exposed. Credentials may come from the JARVIS IoT workspace or legacy environment overrides."
     ),
     "parameters": {

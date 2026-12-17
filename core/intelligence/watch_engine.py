@@ -319,12 +319,16 @@ class WatchEngine:
                 raise WatchError("MQTT watches use above|below for numeric values or equals|not_equals for state text, with an expected value")
             if len(str(value)) > 80:
                 raise WatchError("MQTT expected value is too long")
-            _mqtt_device_info(target)
+            device_info = _mqtt_device_info(target)
             if condition in {"above", "below"}:
+                if str(device_info.get("kind") or "") != "sensor":
+                    raise WatchError("MQTT numeric thresholds are supported for read-only sensor devices only")
                 try:
                     value = float(value)
                 except (TypeError, ValueError):
                     raise WatchError("MQTT above/below watches require a numeric threshold") from None
+                if not math.isfinite(value):
+                    raise WatchError("MQTT sensor threshold must be finite")
             else:
                 value = str(value)
         else:
