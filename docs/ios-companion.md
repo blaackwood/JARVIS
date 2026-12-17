@@ -18,7 +18,7 @@ The Cloud Body must already be installed and running. The Cloudflare reminders w
 3. Open the JARVIS iOS app and paste the code into the connection screen.
 4. Tap **Conectar ao JARVIS**.
 
-The root pairing secret is used only for the one-time device registration request. The server issues a per-device token, stores only its SHA-256 hash, and supports revocation through the admin-protected mobile/devices and mobile/revoke routes. The app stores the device token and server details in the iOS Keychain; it does not persist the root secret.
+The pairing code must begin with jarvis-cloud:// and include the full SHA-256 certificate fingerprint. The root pairing secret is used only for the one-time device registration request. The server issues a per-device token, stores only its SHA-256 hash, and supports revocation through the admin-protected mobile/devices and mobile/revoke routes. The app stores the device token and server details in the iOS Keychain; it does not persist the root secret.
 
 The app pins the server's leaf-certificate SHA-256 fingerprint from the pairing code. A fingerprint mismatch is rejected; the app does not silently accept a replacement certificate.
 

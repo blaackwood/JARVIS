@@ -1,4 +1,4 @@
-name: iOS companion
+﻿name: iOS companion
 
 on:
   push:
@@ -6,6 +6,7 @@ on:
     paths:
       - "ios/**"
       - "core/cloud.py"
+      - "plugins/cloud_agent.py"
       - "tests/test_cloud_mobile_api.py"
       - ".github/workflows/ios-companion.yml"
       - ".github/workflows/ci-tests.yml"
@@ -13,6 +14,7 @@ on:
     paths:
       - "ios/**"
       - "core/cloud.py"
+      - "plugins/cloud_agent.py"
       - "tests/test_cloud_mobile_api.py"
       - ".github/workflows/ios-companion.yml"
       - ".github/workflows/ci-tests.yml"
@@ -23,7 +25,7 @@ permissions:
 
 jobs:
   ios:
-    name: Build and test iOS companion
+    name: Build iOS companion and test pairing core
     runs-on: macos-15
     timeout-minutes: 20
     steps:
@@ -46,16 +48,8 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             build
 
-      - name: Run iOS unit tests
-        run: |
-          xcodebuild \
-            -project ios/JARVIS.xcodeproj \
-            -scheme JARVIS \
-            -destination 'platform=iOS Simulator,name=iPhone 16' \
-            -derivedDataPath build/ios \
-            -parallel-testing-enabled NO \
-            CODE_SIGNING_ALLOWED=NO \
-            test
+      - name: Run pairing unit tests on macOS
+        run: swift test --package-path ios
 
   mobile-backend:
     name: Test mobile API security and conversations

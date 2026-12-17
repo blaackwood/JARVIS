@@ -29,6 +29,7 @@ final class AppModel: ObservableObject {
             connection = saved
             assistantName = saved.assistantName
             client = JARVISAPIClient(connection: saved)
+            lastEventSequence = UserDefaults.standard.integer(forKey: eventSequenceKey(saved.deviceID))
         }
     }
 
@@ -56,7 +57,7 @@ final class AppModel: ObservableObject {
             connection = paired
             assistantName = paired.assistantName
             client = JARVISAPIClient(connection: paired)
-            lastEventSequence = 0
+            lastEventSequence = UserDefaults.standard.integer(forKey: eventSequenceKey(paired.deviceID))
             await refreshHistory()
         } catch {
             errorMessage = error.localizedDescription
@@ -71,6 +72,9 @@ final class AppModel: ObservableObject {
             } catch {
                 revokeError = "O vínculo local foi removido, mas o servidor não confirmou a revogação: " + error.localizedDescription
             }
+        }
+        if let connection {
+            UserDefaults.standard.removeObject(forKey: eventSequenceKey(connection.deviceID))
         }
         KeychainStore.delete()
         connection = nil
@@ -118,12 +122,19 @@ final class AppModel: ObservableObject {
         do {
             let response = try await client.events(after: lastEventSequence)
             lastEventSequence = max(lastEventSequence, response.sequence)
+            if let connection {
+                UserDefaults.standard.set(lastEventSequence, forKey: eventSequenceKey(connection.deviceID))
+            }
             for event in response.events {
                 messages.append(ChatMessage(role: .assistant, text: event.text))
             }
         } catch {
             // A temporary network loss should not interrupt the foreground chat.
         }
+    }
+
+    private func eventSequenceKey(_ deviceID: String) -> String {
+        "jarvis.mobile.lastEventSequence." + deviceID
     }
 
     func reportError(_ error: Error) {

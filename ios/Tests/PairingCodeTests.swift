@@ -1,5 +1,5 @@
-﻿import XCTest
-@testable import JARVIS
+import XCTest
+@testable import JARVISPairingCore
 
 final class PairingCodeTests: XCTestCase {
     func testParsesPinnedCloudPairingCode() throws {

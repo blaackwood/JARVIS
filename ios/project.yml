@@ -1,4 +1,4 @@
-name: JARVIS
+﻿name: JARVIS
 options:
   bundleIdPrefix: com.blaackwood
   deploymentTarget:
@@ -22,27 +22,8 @@ targets:
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         CODE_SIGN_STYLE: Automatic
 
-  JARVISTests:
-    type: bundle.unit-test
-    platform: iOS
-    sources:
-      - path: Tests
-    dependencies:
-      - target: JARVIS
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.blaackwood.jarvis.tests
-        SWIFT_VERSION: "5.9"
-        GENERATE_INFOPLIST_FILE: YES
-        IPHONEOS_DEPLOYMENT_TARGET: "16.0"
-        TARGETED_DEVICE_FAMILY: "1"
-        CODE_SIGN_STYLE: Automatic
-
 schemes:
   JARVIS:
     build:
       targets:
         JARVIS: all
-    test:
-      targets:
-        - JARVISTests
