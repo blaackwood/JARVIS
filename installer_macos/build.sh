@@ -8,10 +8,14 @@ B="$ROOT/installer_macos/build"
 DIST="$B/dist"; WORK="$B/work"; STAGING="$B/dmg"; APP="$DIST/JARVIS.app"
 TASK_DIST="$B/task-worker"; OUT="$ROOT/installer_macos/release"
 DMG="$OUT/JARVIS-$VERSION-macOS-$ARCH.dmg"
+ZIP="$OUT/JARVIS-$VERSION-macOS-$ARCH.zip"
 
 case "$ARCH" in arm64|x86_64) ;; *) echo "Use arm64 or x86_64." >&2; exit 2;; esac
 for tool in python3 brew iconutil hdiutil; do command -v "$tool" >/dev/null || { echo "$tool is required." >&2; exit 2; }; done
 mkdir -p "$B" "$OUT"; rm -rf "$DIST" "$WORK" "$STAGING" "$TASK_DIST" "$B/JARVIS.spec" "$B/JARVIS-Tasks.spec"
+rm -f "$DMG" "$DMG.sha256" "$ZIP" "$ZIP.sha256"
+CODE_VERSION="$(sed -nE 's/^APP_VERSION = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' "$ROOT/core/version.py")"
+[[ -n "$CODE_VERSION" && "$VERSION" == "$CODE_VERSION" ]] || { echo "JARVIS_VERSION ($VERSION) does not match core/version.py ($CODE_VERSION)." >&2; exit 1; }
 mkdir -p "$DIST" "$WORK" "$STAGING" "$TASK_DIST"
 
 # Bundle PortAudio so users do not need Homebrew on the destination Mac.
@@ -132,5 +136,13 @@ ln -s /Applications "$STAGING/Applications"
 rm -f "$DMG"
 hdiutil create -volname "JARVIS" -srcfolder "$STAGING" -ov -format UDZO "$DMG"
 shasum -a 256 "$DMG" > "$DMG.sha256"
+
+# Publish a ZIP of the signed app bundle for the in-app macOS updater.
+# ditto preserves bundle metadata, resource forks and symlinks.
+ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
+shasum -a 256 "$ZIP" > "$ZIP.sha256"
+
 echo "Created $DMG"
-echo "SHA256: $(cut -d ' ' -f 1 "$DMG.sha256")"
+echo "DMG SHA256: $(cut -d ' ' -f 1 "$DMG.sha256")"
+echo "Created $ZIP"
+echo "ZIP SHA256: $(cut -d ' ' -f 1 "$ZIP.sha256")"

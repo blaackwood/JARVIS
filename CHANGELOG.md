@@ -6,6 +6,23 @@ All notable changes to JARVIS are documented here.
 
 ### Added
 
+## [0.3.1] - 2026-12-17
+
+### Added
+- Unified Windows and macOS stable-release publishing: Windows x64, macOS Apple Silicon and macOS Intel packages are built and published together only after all platform validations pass.
+- macOS in-app updates using a versioned ZIP of the matching JARVIS.app bundle, GitHub SHA-256 verification, safe bundle identity/version checks, rollback-aware replacement and relaunch.
+- macOS updater permission handling: user-writable app locations update directly; protected locations such as /Applications request macOS administrator authorization.
+
+### Reliability and security
+- macOS update ZIP paths are checked for traversal, unexpected top-level entries, oversized expansion and mismatched bundle identity/version before installation.
+- macOS user data remains in ~/Library/Application Support/JARVIS and is not part of app-bundle replacement.
+- The standalone macOS validation workflow no longer publishes a stale Windows installer alongside manual builds.
+- Existing Windows updater behavior remains available and now targets the unified cross-platform 0.3.1 release.
+
+### Platform notes
+- macOS 14.4 or newer is supported on Apple Silicon and Intel. The initial install from v0.2.1 must be performed manually; later stable releases can be applied in-app.
+- macOS app bundles remain ad-hoc signed, not Developer ID signed or notarized; first-open Gatekeeper warnings may appear.
+
 ## [0.3.0] - 2026-12-17
 
 ### Added

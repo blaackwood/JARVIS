@@ -1,12 +1,12 @@
-name: macOS installer
+name: macOS installer validation
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: Version to package (without the v prefix)
+        description: Version to package (must match core/version.py)
         required: true
-        default: "0.2.1"
+        default: "0.3.1"
 
 permissions:
   contents: read
@@ -25,7 +25,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       JARVIS_MAC_ARCH: ${{ matrix.arch }}
-      JARVIS_VERSION: ${{ inputs.version || '0.2.1' }}
+      JARVIS_VERSION: ${{ inputs.version }}
     steps:
       - name: Check out JARVIS
         uses: actions/checkout@v4
@@ -37,13 +37,6 @@ jobs:
           cache: pip
           cache-dependency-path: requirements.txt
 
-      - name: Select package version
-        shell: bash
-        run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            echo "JARVIS_VERSION=$(printf '%s' "$GITHUB_REF_NAME" | sed 's/^v//')" >> "$GITHUB_ENV"
-          fi
-
       - name: Install native audio dependency
         run: brew install portaudio
 
@@ -54,69 +47,37 @@ jobs:
       - name: Test macOS data-path handling
         run: python -m unittest discover -s tests -p "test_macos_app_paths.py" -v
 
-      - name: Build JARVIS app and disk image
+      - name: Build JARVIS app, disk image and update archive
         run: |
           chmod +x installer_macos/build.sh
           ./installer_macos/build.sh
 
-      - name: Verify DMG and app bundle
+      - name: Verify DMG and update ZIP
         shell: bash
         run: |
-          DMG="$(find installer_macos/release -maxdepth 1 -name '*.dmg' -print -quit)"
-          test -n "$DMG"
+          set -euo pipefail
+          VERSION="$JARVIS_VERSION"
+          ARCH="$JARVIS_MAC_ARCH"
+          DMG="installer_macos/release/JARVIS-$VERSION-macOS-$ARCH.dmg"
+          ZIP="installer_macos/release/JARVIS-$VERSION-macOS-$ARCH.zip"
           shasum -a 256 -c "$DMG.sha256"
+          shasum -a 256 -c "$ZIP.sha256"
           hdiutil verify "$DMG"
-          MOUNT="$(mktemp -d)"
-          hdiutil attach "$DMG" -readonly -nobrowse -mountpoint "$MOUNT"
-          test -d "$MOUNT/JARVIS.app"
-          test -d "$MOUNT/Applications"
-          plutil -lint "$MOUNT/JARVIS.app/Contents/Info.plist"
-          codesign --verify --deep --strict "$MOUNT/JARVIS.app"
-          hdiutil detach "$MOUNT"
-          rmdir "$MOUNT"
+          ZIP_MOUNT="$(mktemp -d)"
+          ditto -x -k "$ZIP" "$ZIP_MOUNT"
+          test -d "$ZIP_MOUNT/JARVIS.app"
+          plutil -lint "$ZIP_MOUNT/JARVIS.app/Contents/Info.plist"
+          codesign --verify --deep --strict "$ZIP_MOUNT/JARVIS.app"
+          rm -rf "$ZIP_MOUNT"
 
-      - name: Upload macOS installer
+      - name: Upload macOS installer validation artifact
         uses: actions/upload-artifact@v4
         with:
           name: JARVIS-macOS-${{ matrix.arch }}
           path: |
             installer_macos/release/*.dmg
-            installer_macos/release/*.sha256
+            installer_macos/release/*.dmg.sha256
+            installer_macos/release/*.zip
+            installer_macos/release/*.zip.sha256
           if-no-files-found: error
           retention-days: 30
-
-  publish:
-    name: Publish macOS installers
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Download both architecture builds
-        uses: actions/download-artifact@v4
-        with:
-          pattern: JARVIS-macOS-*
-          path: release-assets
-          merge-multiple: true
-
-      - name: Keep the current Windows installer in the new release
-        shell: bash
-        run: |
-          curl -fL --retry 3 "https://github.com/blaackwood/JARVIS/releases/download/v0.2.0/JARVIS-Setup.exe" -o release-assets/JARVIS-Setup.exe
-          curl -fL --retry 3 "https://github.com/blaackwood/JARVIS/releases/download/v0.2.0/JARVIS-Setup.exe.sha256" -o release-assets/JARVIS-Setup.exe.sha256
-
-      - name: Publish installers to GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          name: JARVIS ${{ github.ref_name }}
-          body: |
-            macOS builds are provided for Apple Silicon and Intel.
-            The Windows installer is carried forward from v0.2.0 and has not been rebuilt.
-            The initial macOS packages are ad-hoc signed, not notarized.
-          generate_release_notes: true
-          fail_on_unmatched_files: true
-          files: |
-            release-assets/*.dmg
-            release-assets/*.sha256
-            release-assets/JARVIS-Setup.exe

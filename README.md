@@ -13,23 +13,23 @@
 
 <p align="center"><strong>A real JARVIS on your desktop: live voice, computer control and 3D lessons on any topic.</strong></p>
 
-**Windows 10/11 · 64-bit · v0.3.0**
+**Windows 10/11 · 64-bit · v0.3.1**
 
-**[Download the JARVIS Windows installer](https://github.com/blaackwood/JARVIS/releases/latest/download/JARVIS-Setup.exe)** · [All releases](https://github.com/blaackwood/JARVIS/releases) · about 435 MB
+**[Download the JARVIS Windows installer](https://github.com/blaackwood/JARVIS/releases/latest/download/JARVIS-Setup.exe)** · [All releases](https://github.com/blaackwood/JARVIS/releases)
 
 Created by [blaackwood](https://github.com/blaackwood).
 
-## macOS (v0.2.1)
+## macOS (v0.3.1)
 
-The Windows installer remains available for Windows 10/11 x64. macOS 14.4+
-users can download a native installer below. Linux users can install from source
-using INSTALLATION.md.
+macOS 14.4+ is supported on Apple Silicon and Intel. Download the matching
+native disk image:
 
-- Apple Silicon (arm64): [Download JARVIS-0.2.1-macOS-arm64.dmg](https://github.com/blaackwood/JARVIS/releases/download/v0.2.1/JARVIS-0.2.1-macOS-arm64.dmg)
-- Intel (x86_64): [Download JARVIS-0.2.1-macOS-x86_64.dmg](https://github.com/blaackwood/JARVIS/releases/download/v0.2.1/JARVIS-0.2.1-macOS-x86_64.dmg)
+- Apple Silicon (arm64): [Download JARVIS-0.3.1-macOS-arm64.dmg](https://github.com/blaackwood/JARVIS/releases/download/v0.3.1/JARVIS-0.3.1-macOS-arm64.dmg)
+- Intel (x86_64): [Download JARVIS-0.3.1-macOS-x86_64.dmg](https://github.com/blaackwood/JARVIS/releases/download/v0.3.1/JARVIS-0.3.1-macOS-x86_64.dmg)
 
-Open the DMG and drag JARVIS.app into Applications. The initial build is not
-notarized; macOS may ask you to Control-click the app and choose Open.
+Open the DMG and drag JARVIS.app into Applications. The app is ad-hoc signed
+but not notarized; macOS may show a first-open Gatekeeper warning. After this
+first installation, stable updates can be applied from inside JARVIS.
 
 
 
@@ -108,15 +108,19 @@ The Windows installer remains available for Windows 10/11 x64. macOS 14.4+ users
 
 ### Automatic updates
 
-Starting with **v0.3.0**, the Windows app checks for stable releases
-automatically and notifies you when an update is available. You can also choose
-**Verificar atualizações** from the JARVIS tray menu near the Windows clock.
-The app downloads the official installer, verifies its SHA-256 digest and asks
-for your approval before installing and restarting. Memory, credentials and
-local settings are preserved.
+Starting with **v0.3.1**, installed Windows and macOS apps check for stable
+releases in the background and offer updates from the JARVIS tray/menu-bar
+menu. The app downloads the official platform package, verifies its SHA-256
+digest and asks for your approval before installing and restarting.
 
-Users on v0.2.1 or older must install v0.3.0 manually one final time. After
-that, future Windows updates can be applied from inside JARVIS.
+On Windows, Inno Setup updates the existing per-user installation. On macOS,
+JARVIS replaces its own app bundle after it closes; when the app is in
+**/Applications**, macOS may request administrator approval. Memory,
+credentials and local settings are preserved on both platforms.
+
+Windows users on v0.3.0 can update directly from JARVIS. Users on v0.2.1 or
+older must install the new package manually once. macOS users on v0.2.1 must
+install v0.3.1 manually once; subsequent stable updates can be applied in-app.
 
 Create or manage your key in
 [Google AI Studio](https://aistudio.google.com/apikey). JARVIS unlocks the main
