@@ -22,7 +22,7 @@ jobs:
           python-version: "3.12"
           cache: pip
       - name: Install test dependencies
-        run: python -m pip install --upgrade pip pytest psutil requests paho-mqtt keyring
+        run: python -m pip install --upgrade pip pytest psutil requests paho-mqtt keyring playwright
       - name: Compile Python application modules
         run: python -m compileall -q core actions gui visual_novo tests tools config dashboard _jarvis_agent_ui main.py
       - name: Validate macOS installer shell syntax
