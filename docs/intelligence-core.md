@@ -95,6 +95,10 @@ Create a long-lived access token in Home Assistant. Open the current JARVIS syst
 
 Plain HTTP is accepted only for local/private hosts; use HTTPS for a remote Home Assistant instance. The legacy process environment variables JARVIS_HOME_ASSISTANT_URL and JARVIS_HOME_ASSISTANT_TOKEN remain supported and override the workspace settings when explicitly present.
 
+Home Assistant state discovery and the MQTT import workflow are connected to the same IoT workspace. ESPHome devices using Home Assistant's ESPHome integration appear as normal Home Assistant entities. Devices publishing Home Assistant MQTT Discovery configs can be discovered from the MQTT broker; they are only suggestions until a user loads, reviews, adds and saves them.
+
+Physical service requests are not called successful merely because Home Assistant accepted the HTTP request. For services with a reliable reported state (light/switch/fan on/off, climate target temperature, supported fan percentage, media play/pause and volume), JARVIS polls the entity state and returns a verified result only when the requested state appears. Operations without a reliable exposed state (for example next/previous track) remain explicitly unverified.
+
 The current service allow-list is intentionally narrow:
 
 - Lights: turn on, turn off and toggle.
@@ -139,10 +143,11 @@ Each entry declares a kind: `light`, `switch`, `fan`, `sensor` or `demo`. Contro
 - Live desktop/camera perception is available only in explicitly started, bounded sessions. It is not a persistent recorder and does not save frames or audio to disk.
 - Time-based routines remain in core/routines; the Intelligence watch engine
   supports selected system metrics, process state (including unresponsive Windows windows),
-  Home Assistant entity states (including numeric thresholds for sensor entities)
-  and read-only CalDAV next-event reminders.
-- Home Assistant setup, connection testing and supported-entity discovery are
-  available in the existing holographic IoT workspace.
+  Home Assistant entity states (including numeric thresholds for sensor entities),
+  MQTT device states and read-only CalDAV next-event reminders.
+- Home Assistant setup, connection testing, supported-entity discovery and proactive alerts are
+  available in the existing holographic IoT workspace. MQTT Home Assistant Discovery configs can be
+  reviewed and imported from the same page; imports are never automatic.
 - The initial release needs hands-on end-to-end verification with a real
   Home Assistant instance and real devices before expanding the service list.
 

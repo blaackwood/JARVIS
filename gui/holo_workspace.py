@@ -36,6 +36,7 @@ class JARVISWorkspace(QWidget):
     plugin_test_finished = pyqtSignal(str, bool, str)
     setup_validation_finished = pyqtSignal(object)
     iot_test_finished = pyqtSignal(bool, str)
+    mqtt_discovery_finished = pyqtSignal(object, str)
     home_assistant_test_finished = pyqtSignal(bool, str)
     home_assistant_discovery_finished = pyqtSignal(object, str)
 
@@ -68,6 +69,7 @@ class JARVISWorkspace(QWidget):
         self.plugin_test_finished.connect(self._on_plugin_test_finished)
         self.setup_validation_finished.connect(self._on_setup_validation_finished)
         self.iot_test_finished.connect(self._on_iot_test_finished)
+        self.mqtt_discovery_finished.connect(self._on_iot_mqtt_discovery_finished)
         self.home_assistant_test_finished.connect(self._on_home_assistant_test_finished)
         self.home_assistant_discovery_finished.connect(self._on_home_assistant_discovery_finished)
         self.setObjectName("JarvisSystemWorkspace")
@@ -1521,6 +1523,25 @@ class JARVISWorkspace(QWidget):
             except Exception:
                 self._iot_status.setText("Broker settings loaded, but the OS credential vault is unavailable.")
 
+        mqtt_discovery_row = QHBoxLayout()
+        self._iot_mqtt_discover_button = self._action_button("DISCOVER MQTT DEVICES", CYAN, True)
+        self._iot_mqtt_discover_button.clicked.connect(self._iot_discover_mqtt_devices)
+        mqtt_discovery_row.addWidget(self._iot_mqtt_discover_button)
+        self._iot_mqtt_candidates = QComboBox()
+        self._iot_mqtt_candidates.setMinimumWidth(260)
+        self._iot_mqtt_candidates.addItem("No MQTT discovery results yet", "")
+        mqtt_discovery_row.addWidget(self._iot_mqtt_candidates, 1)
+        self._iot_mqtt_load_button = self._action_button("LOAD SELECTED", VIOLET)
+        self._iot_mqtt_load_button.clicked.connect(self._iot_load_mqtt_candidate)
+        self._iot_mqtt_load_button.setEnabled(False)
+        mqtt_discovery_row.addWidget(self._iot_mqtt_load_button)
+        broker.addLayout(mqtt_discovery_row)
+        self._iot_mqtt_discovery_status = self._status_label(
+            "Reads retained Home Assistant MQTT Discovery configs. Found devices are suggestions only; review and add them explicitly."
+        )
+        broker.addWidget(self._iot_mqtt_discovery_status)
+        self._iot_mqtt_candidates_by_topic = {}
+
         ha_card, ha_body = self._section_card(
             root, "Home Assistant",
             "Connect your existing Home Assistant instance. The long-lived access token is stored separately in the OS credential vault.",
@@ -1633,8 +1654,13 @@ class JARVISWorkspace(QWidget):
         self._iot_command_topic.setPlaceholderText("jarvis/desk/lamp/set")
         self._iot_payload_on = QLineEdit("ON")
         self._iot_payload_off = QLineEdit("OFF")
-        self._iot_payload_on.setMaximumWidth(130)
-        self._iot_payload_off.setMaximumWidth(130)
+        self._iot_state_on = QLineEdit("ON")
+        self._iot_state_off = QLineEdit("OFF")
+        for widget in (
+            self._iot_payload_on, self._iot_payload_off,
+            self._iot_state_on, self._iot_state_off,
+        ):
+            widget.setMaximumWidth(150)
 
         first_row = QHBoxLayout()
         first_row.addLayout(input_box("DEVICE ALIAS", self._iot_alias), 1)
@@ -1648,10 +1674,13 @@ class JARVISWorkspace(QWidget):
         device_body.addLayout(second_row)
 
         payload_row = QHBoxLayout()
-        payload_row.addLayout(input_box("ON PAYLOAD", self._iot_payload_on), 1)
-        payload_row.addLayout(input_box("OFF PAYLOAD", self._iot_payload_off), 1)
-        payload_row.addStretch(1)
+        payload_row.addLayout(input_box("ON COMMAND PAYLOAD", self._iot_payload_on), 1)
+        payload_row.addLayout(input_box("OFF COMMAND PAYLOAD", self._iot_payload_off), 1)
         device_body.addLayout(payload_row)
+        state_row = QHBoxLayout()
+        state_row.addLayout(input_box("EXPECTED ON STATE", self._iot_state_on), 1)
+        state_row.addLayout(input_box("EXPECTED OFF STATE", self._iot_state_off), 1)
+        device_body.addLayout(state_row)
         self._iot_kind.currentTextChanged.connect(self._iot_kind_changed)
         self._iot_kind_changed(self._iot_kind.currentText())
 
@@ -1677,7 +1706,52 @@ class JARVISWorkspace(QWidget):
         remove_button.clicked.connect(self._iot_remove_device)
         remove_row.addWidget(remove_button)
         device_body.addLayout(remove_row)
+
+        mqtt_watch_card, mqtt_watch_body = self._section_card(
+            root, "Proactive alerts for MQTT devices",
+            "Choose an imported device to create a persistent alert. State comparisons are available for supported devices; numeric thresholds are limited to read-only sensors. Alerts notify JARVIS and never send device commands.",
+        )
+        mqtt_watch_row = QHBoxLayout()
+        self._iot_mqtt_watch_device = QComboBox()
+        self._iot_mqtt_watch_device.setMinimumWidth(190)
+        mqtt_watch_row.addWidget(self._iot_mqtt_watch_device, 1)
+        self._iot_mqtt_watch_condition = QComboBox()
+        self._iot_mqtt_watch_value = QLineEdit()
+        self._iot_mqtt_watch_value.setPlaceholderText("Expected state, e.g. occupied")
+        mqtt_watch_row.addWidget(self._iot_mqtt_watch_condition, 1)
+        mqtt_watch_row.addWidget(self._iot_mqtt_watch_value, 1)
+        mqtt_watch_body.addLayout(mqtt_watch_row)
+        mqtt_watch_actions = QHBoxLayout()
+        self._iot_mqtt_watch_add = self._action_button("CREATE PROACTIVE ALERT", CYAN, True)
+        self._iot_mqtt_watch_add.clicked.connect(self._iot_mqtt_add_watch)
+        self._iot_mqtt_watch_add.setEnabled(False)
+        mqtt_watch_actions.addWidget(self._iot_mqtt_watch_add)
+        self._iot_mqtt_watch_refresh_button = self._action_button("REFRESH ALERTS", VIOLET)
+        self._iot_mqtt_watch_refresh_button.clicked.connect(self._iot_mqtt_refresh_watches)
+        mqtt_watch_actions.addWidget(self._iot_mqtt_watch_refresh_button)
+        mqtt_watch_actions.addStretch(1)
+        mqtt_watch_body.addLayout(mqtt_watch_actions)
+        self._iot_mqtt_watch_status = self._status_label(
+            "Alerts are opt-in and use the persistent JARVIS Intelligence scheduler."
+        )
+        mqtt_watch_body.addWidget(self._iot_mqtt_watch_status)
+        self._iot_mqtt_watch_summary = QPlainTextEdit()
+        self._iot_mqtt_watch_summary.setReadOnly(True)
+        self._iot_mqtt_watch_summary.setMaximumHeight(105)
+        self._iot_mqtt_watch_summary.setPlaceholderText("No MQTT proactive alerts configured.")
+        mqtt_watch_body.addWidget(self._iot_mqtt_watch_summary)
+        mqtt_watch_remove_row = QHBoxLayout()
+        self._iot_mqtt_watch_remove = QComboBox()
+        self._iot_mqtt_watch_remove.setMinimumWidth(200)
+        mqtt_watch_remove_row.addWidget(self._iot_mqtt_watch_remove, 1)
+        self._iot_mqtt_watch_remove_button = self._action_button("REMOVE ALERT", DANGER)
+        self._iot_mqtt_watch_remove_button.clicked.connect(self._iot_mqtt_remove_watch)
+        mqtt_watch_remove_row.addWidget(self._iot_mqtt_watch_remove_button)
+        mqtt_watch_body.addLayout(mqtt_watch_remove_row)
+        self._iot_mqtt_watch_device.currentIndexChanged.connect(self._iot_mqtt_watch_device_changed)
+        self._iot_mqtt_watch_condition.currentIndexChanged.connect(self._iot_mqtt_watch_condition_changed)
         self._iot_refresh_devices()
+        self._iot_mqtt_refresh_watches()
 
         actions = QHBoxLayout()
         save_button = self._action_button("SAVE CONFIGURATION", CYAN, True)
@@ -1691,13 +1765,123 @@ class JARVISWorkspace(QWidget):
         root.addWidget(self._iot_status)
         root.addWidget(self._status_label(
             "Security: remote brokers require TLS. Plaintext is accepted only for localhost or private/local hosts. "
-            "A successful broker connection does not prove that a physical device completed a command."
+            "Commands wait for the configured expected state on the state topic; without feedback JARVIS reports the result as unverified."
         ))
         return frame
+
+    def _iot_discover_mqtt_devices(self):
+        try:
+            settings = self._iot_collect_settings()
+            env = {
+                "JARVIS_MQTT_HOST": settings["host"],
+                "JARVIS_MQTT_PORT": str(settings["port"]),
+                "JARVIS_MQTT_TLS": "true" if settings["tls"] else "false",
+                "JARVIS_MQTT_USERNAME": settings["username"],
+                "JARVIS_MQTT_PASSWORD": self._iot_password.text(),
+                "JARVIS_MQTT_TLS_CA": settings["tls_ca"],
+                "JARVIS_MQTT_DEVICES_JSON": __import__("json").dumps(
+                    settings["devices"], ensure_ascii=False
+                ),
+            }
+        except Exception as exc:
+            self._iot_mqtt_discovery_status.setText("Configuration error: " + str(exc)[:180])
+            self._iot_mqtt_discovery_status.setStyleSheet(f"color:{DANGER};background:transparent;font-size:9px;")
+            return
+
+        self._iot_mqtt_discover_button.setEnabled(False)
+        self._iot_mqtt_load_button.setEnabled(False)
+        self._iot_mqtt_discovery_status.setText(
+            "Reading retained Home Assistant MQTT Discovery configs… No device command will be sent."
+        )
+        self._iot_mqtt_discovery_status.setStyleSheet(f"color:{MUTED};background:transparent;font-size:9px;")
+
+        def worker():
+            try:
+                if env["JARVIS_MQTT_USERNAME"] and not env["JARVIS_MQTT_PASSWORD"]:
+                    from core.intelligence.mqtt_settings import get_mqtt_password
+                    env["JARVIS_MQTT_PASSWORD"] = get_mqtt_password()
+                from core.intelligence.mqtt_bridge import MQTTBridge
+                rows = MQTTBridge(env=env, timeout=4.0).discover_devices(
+                    wait_seconds=3.5, limit=50
+                )
+                self.mqtt_discovery_finished.emit(rows, "")
+            except Exception as exc:
+                self.mqtt_discovery_finished.emit([], str(exc)[:200])
+
+        threading.Thread(
+            target=worker, daemon=True, name="jarvis-mqtt-discovery"
+        ).start()
+
+    def _on_iot_mqtt_discovery_finished(self, rows, error):
+        self._iot_mqtt_discover_button.setEnabled(True)
+        self._iot_mqtt_candidates.clear()
+        self._iot_mqtt_candidates_by_topic = {}
+        if error:
+            self._iot_mqtt_candidates.addItem("Discovery failed", "")
+            self._iot_mqtt_load_button.setEnabled(False)
+            self._iot_mqtt_discovery_status.setText("MQTT discovery failed: " + str(error))
+            self._iot_mqtt_discovery_status.setStyleSheet(f"color:{DANGER};background:transparent;font-size:9px;")
+            return
+
+        for row in rows if isinstance(rows, list) else []:
+            if not isinstance(row, dict):
+                continue
+            topic = str(row.get("discovery_topic") or "")
+            alias = str(row.get("alias") or "")
+            if not topic or not alias:
+                continue
+            self._iot_mqtt_candidates_by_topic[topic] = row
+            label = (
+                f"{row.get('name') or alias}  ·  {str(row.get('kind') or 'sensor').upper()}  ·  "
+                f"{alias}  ·  {'READ ONLY' if row.get('read_only') else 'ON/OFF + FEEDBACK'}"
+            )
+            self._iot_mqtt_candidates.addItem(label, topic)
+
+        count = len(self._iot_mqtt_candidates_by_topic)
+        if not count:
+            self._iot_mqtt_candidates.addItem("No supported retained configs found", "")
+        self._iot_mqtt_load_button.setEnabled(bool(count))
+        self._iot_mqtt_discovery_status.setText(
+            f"Found {count} supported MQTT discovery candidate(s). Nothing has been imported yet. "
+            "Select one and LOAD SELECTED to review its local registry fields."
+            if count else
+            "No supported retained MQTT discovery configs were found. Devices must publish Home Assistant MQTT Discovery configs."
+        )
+        self._iot_mqtt_discovery_status.setStyleSheet(f"color:{CYAN if count else MUTED};background:transparent;font-size:9px;")
+
+    def _iot_load_mqtt_candidate(self):
+        topic = str(self._iot_mqtt_candidates.currentData() or "")
+        candidate = self._iot_mqtt_candidates_by_topic.get(topic)
+        if not candidate:
+            return
+        alias = str(candidate.get("alias") or "")
+        if alias in self._iot_devices:
+            self._iot_mqtt_discovery_status.setText(
+                f"Alias {alias} is already registered. Remove or rename the existing entry before importing this candidate."
+            )
+            self._iot_mqtt_discovery_status.setStyleSheet(f"color:{DANGER};background:transparent;font-size:9px;")
+            return
+        self._iot_alias.setText(alias)
+        self._iot_name.setText(str(candidate.get("name") or alias))
+        kind = str(candidate.get("kind") or "sensor")
+        index = self._iot_kind.findText(kind, Qt.MatchFlag.MatchFixedString)
+        self._iot_kind.setCurrentIndex(index if index >= 0 else self._iot_kind.findText("sensor"))
+        self._iot_state_topic.setText(str(candidate.get("state_topic") or ""))
+        self._iot_command_topic.setText(str(candidate.get("command_topic") or ""))
+        self._iot_payload_on.setText(str(candidate.get("payload_on") or "ON"))
+        self._iot_payload_off.setText(str(candidate.get("payload_off") or "OFF"))
+        self._iot_state_on.setText(str(candidate.get("state_on") or self._iot_payload_on.text()))
+        self._iot_state_off.setText(str(candidate.get("state_off") or self._iot_payload_off.text()))
+        self._iot_mqtt_discovery_status.setText(
+            f"Loaded {alias} into the form for review. Click ADD DEVICE TO REGISTRY, then SAVE CONFIGURATION to import it."
+        )
+        self._iot_mqtt_discovery_status.setStyleSheet(f"color:{CYAN};background:transparent;font-size:9px;")
 
     def _iot_kind_changed(self, kind):
         sensor = str(kind).strip().lower() == "sensor"
         self._iot_command_topic.setEnabled(not sensor)
+        self._iot_state_on.setEnabled(not sensor)
+        self._iot_state_off.setEnabled(not sensor)
         if sensor:
             self._iot_command_topic.clear()
             self._iot_command_topic.setPlaceholderText("Read-only sensor — no command topic")
@@ -1726,6 +1910,8 @@ class JARVISWorkspace(QWidget):
             device["command_topic"] = command_topic
             device["payload_on"] = self._iot_payload_on.text().strip() or "ON"
             device["payload_off"] = self._iot_payload_off.text().strip() or "OFF"
+            device["state_on"] = self._iot_state_on.text().strip() or device["payload_on"]
+            device["state_off"] = self._iot_state_off.text().strip() or device["payload_off"]
         candidate = dict(self._iot_devices)
         candidate[alias] = device
         try:
@@ -1745,6 +1931,8 @@ class JARVISWorkspace(QWidget):
         self._iot_command_topic.clear()
         self._iot_payload_on.setText("ON")
         self._iot_payload_off.setText("OFF")
+        self._iot_state_on.setText("ON")
+        self._iot_state_off.setText("OFF")
         self._iot_refresh_devices()
         self._iot_status.setText(f"Added {alias}. Save the configuration to make it available to JARVIS.")
         self._iot_status.setStyleSheet(f"color:{CYAN};background:transparent;font-size:9px;")
@@ -1759,6 +1947,10 @@ class JARVISWorkspace(QWidget):
             detail = f"\n    {topic}"
             if command:
                 detail += f"\n    command: {command}"
+                detail += (
+                    f"\n    confirmed state: ON={device.get('state_on', device.get('payload_on', 'ON'))}"
+                    f" / OFF={device.get('state_off', device.get('payload_off', 'OFF'))}"
+                )
             rows.append(f"{alias}  ·  {kind}  ·  {mode}{detail}")
         self._iot_device_summary.setPlainText("\n".join(rows) if rows else "No MQTT devices registered yet.")
         selected = self._iot_remove_alias.currentText()
@@ -1766,6 +1958,21 @@ class JARVISWorkspace(QWidget):
         self._iot_remove_alias.addItems(sorted(getattr(self, "_iot_devices", {}).keys()))
         if selected:
             self._iot_remove_alias.setCurrentText(selected)
+
+        if hasattr(self, "_iot_mqtt_watch_device"):
+            watch_selected = self._iot_mqtt_watch_device.currentData()
+            self._iot_mqtt_watch_device.blockSignals(True)
+            self._iot_mqtt_watch_device.clear()
+            for alias, device in sorted(getattr(self, "_iot_devices", {}).items()):
+                self._iot_mqtt_watch_device.addItem(
+                    f"{device.get('name') or alias}  ·  {alias}", alias
+                )
+            if watch_selected:
+                index = self._iot_mqtt_watch_device.findData(watch_selected)
+                if index >= 0:
+                    self._iot_mqtt_watch_device.setCurrentIndex(index)
+            self._iot_mqtt_watch_device.blockSignals(False)
+            self._iot_mqtt_watch_device_changed()
 
     def _iot_remove_device(self):
         alias = self._iot_remove_alias.currentText().strip()
@@ -1775,6 +1982,137 @@ class JARVISWorkspace(QWidget):
         self._iot_refresh_devices()
         self._iot_status.setText(f"Removed {alias}. Save the configuration to apply the change.")
         self._iot_status.setStyleSheet(f"color:{CYAN};background:transparent;font-size:9px;")
+
+    def _iot_mqtt_watch_engine(self):
+        from core.intelligence import desktop as intelligence
+        runtime = intelligence.runtime()
+        if runtime is None:
+            raise RuntimeError("JARVIS Intelligence runtime is not attached.")
+        return runtime.watches
+
+    def _iot_mqtt_watch_device_changed(self, *_args):
+        alias = str(self._iot_mqtt_watch_device.currentData() or "")
+        device = getattr(self, "_iot_devices", {}).get(alias, {})
+        self._iot_mqtt_watch_condition.blockSignals(True)
+        self._iot_mqtt_watch_condition.clear()
+        self._iot_mqtt_watch_condition.addItem("State equals", "equals")
+        self._iot_mqtt_watch_condition.addItem("State differs", "not_equals")
+        if str(device.get("kind") or "sensor").lower() == "sensor":
+            self._iot_mqtt_watch_condition.addItem("Above numeric threshold", "above")
+            self._iot_mqtt_watch_condition.addItem("Below numeric threshold", "below")
+        self._iot_mqtt_watch_condition.blockSignals(False)
+        self._iot_mqtt_watch_add.setEnabled(bool(alias))
+        self._iot_mqtt_watch_condition_changed()
+
+    def _iot_mqtt_watch_condition_changed(self, *_args):
+        condition = str(self._iot_mqtt_watch_condition.currentData() or "")
+        numeric = condition in {"above", "below"}
+        self._iot_mqtt_watch_value.setPlaceholderText(
+            "Numeric threshold, e.g. 27.0" if numeric else "Expected state, e.g. occupied"
+        )
+
+    def _iot_mqtt_refresh_watches(self):
+        try:
+            watches = [
+                row for row in self._iot_mqtt_watch_engine().list_watches()
+                if row.get("source") == "mqtt"
+            ]
+        except Exception as exc:
+            self._iot_mqtt_watch_status.setText("Alerts unavailable: " + str(exc)[:180])
+            self._iot_mqtt_watch_status.setStyleSheet(f"color:{DANGER};background:transparent;font-size:9px;")
+            self._iot_mqtt_watch_summary.setPlainText("The JARVIS Intelligence scheduler is not available.")
+            self._iot_mqtt_watch_remove.clear()
+            return
+
+        self._iot_mqtt_watch_summary.setPlainText(
+            "\n".join(
+                f"{row.get('name') or row.get('target')}  ·  {row.get('target')}  ·  "
+                f"{row.get('condition')} {row.get('value')}  ·  {row.get('health', 'watching')}"
+                + (f"  ·  ERROR: {row.get('last_error')}" if row.get("last_error") else "")
+                for row in watches
+            ) or "No MQTT proactive alerts configured."
+        )
+        selected = self._iot_mqtt_watch_remove.currentData()
+        self._iot_mqtt_watch_remove.clear()
+        for row in watches:
+            self._iot_mqtt_watch_remove.addItem(
+                f"{row.get('name') or row.get('target')}  ·  {row.get('target')}",
+                row.get("id"),
+            )
+        if selected:
+            index = self._iot_mqtt_watch_remove.findData(selected)
+            if index >= 0:
+                self._iot_mqtt_watch_remove.setCurrentIndex(index)
+        self._iot_mqtt_watch_status.setText(
+            f"{len(watches)} MQTT proactive alert(s) active. Alerts notify only; they do not control devices."
+        )
+        self._iot_mqtt_watch_status.setStyleSheet(
+            f"color:{CYAN if watches else MUTED};background:transparent;font-size:9px;"
+        )
+
+    def _iot_mqtt_add_watch(self):
+        alias = str(self._iot_mqtt_watch_device.currentData() or "")
+        device = getattr(self, "_iot_devices", {}).get(alias)
+        value = self._iot_mqtt_watch_value.text().strip()
+        condition = str(self._iot_mqtt_watch_condition.currentData() or "")
+        if not device or not alias:
+            self._iot_mqtt_watch_status.setText("Add and save an MQTT device before creating an alert.")
+            self._iot_mqtt_watch_status.setStyleSheet(f"color:{DANGER};background:transparent;font-size:9px;")
+            return
+        if not value:
+            self._iot_mqtt_watch_status.setText("Enter the expected state or numeric threshold.")
+            self._iot_mqtt_watch_status.setStyleSheet(f"color:{DANGER};background:transparent;font-size:9px;")
+            return
+        try:
+            engine = self._iot_mqtt_watch_engine()
+
+            def same_value(item):
+                existing = item.get("value")
+                if condition in {"above", "below"}:
+                    try:
+                        return float(existing) == float(value)
+                    except (TypeError, ValueError):
+                        return False
+                return str(existing).casefold() == value.casefold()
+
+            duplicate = next((
+                item for item in engine.list_watches()
+                if item.get("source") == "mqtt"
+                and item.get("target") == alias
+                and item.get("condition") == condition
+                and same_value(item)
+            ), None)
+            if duplicate:
+                raise ValueError("An identical alert already exists for this MQTT device.")
+            engine.add(
+                source="mqtt", target=alias, condition=condition, value=value,
+                name=f"{device.get('name') or alias} alert",
+                interval_seconds=30, cooldown_seconds=300,
+            )
+        except Exception as exc:
+            self._iot_mqtt_watch_status.setText("Could not create alert: " + str(exc)[:180])
+            self._iot_mqtt_watch_status.setStyleSheet(f"color:{DANGER};background:transparent;font-size:9px;")
+            return
+        self._iot_mqtt_watch_value.clear()
+        self._iot_mqtt_refresh_watches()
+        self._iot_mqtt_watch_status.setText(
+            f"Alert created for {alias}. JARVIS checks it every 30 seconds; no device command was sent."
+        )
+        self._iot_mqtt_watch_status.setStyleSheet(f"color:{CYAN};background:transparent;font-size:9px;")
+
+    def _iot_mqtt_remove_watch(self):
+        watch_id = str(self._iot_mqtt_watch_remove.currentData() or "")
+        if not watch_id:
+            return
+        try:
+            removed = self._iot_mqtt_watch_engine().remove(watch_id)
+        except Exception as exc:
+            self._iot_mqtt_watch_status.setText("Could not remove alert: " + str(exc)[:180])
+            self._iot_mqtt_watch_status.setStyleSheet(f"color:{DANGER};background:transparent;font-size:9px;")
+            return
+        self._iot_mqtt_refresh_watches()
+        self._iot_mqtt_watch_status.setText("Alert removed." if removed else "Alert was already removed.")
+        self._iot_mqtt_watch_status.setStyleSheet(f"color:{CYAN};background:transparent;font-size:9px;")
 
     def _iot_collect_settings(self):
         return {

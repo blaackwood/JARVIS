@@ -10,6 +10,7 @@ import ipaddress
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -239,7 +240,8 @@ class HomeAssistantClient:
                 "name": str(attrs.get("friendly_name") or entity_id),
                 "attributes": {k: v for k, v in attrs.items()
                                if k in {"temperature", "current_temperature", "unit_of_measurement",
-                                        "brightness", "volume_level", "hvac_mode", "battery_level"}},
+                                        "brightness", "volume_level", "percentage",
+                                        "hvac_mode", "battery_level"}},
                 "last_changed": str(row.get("last_changed") or "")}
 
     def call_service(self, domain: str, service: str, entity_id: str,
@@ -248,3 +250,108 @@ class HomeAssistantClient:
         return self._request(
             f"/api/services/{domain}/{service}", method="POST", payload=payload
         )
+
+    def call_service_verified(self, domain: str, service: str, entity_id: str,
+                              data: dict | None = None, *,
+                              verify_timeout: float = 4.0,
+                              poll_interval: float = 0.35) -> dict:
+        """Call one allow-listed service, then verify its reported entity state.
+
+        The service response proves only that Home Assistant accepted the call.
+        This method reports verified=True only after /api/states reflects the
+        expected state or attribute. Unverifiable services return an explicit
+        accepted-but-unverified result.
+        """
+        domain = str(domain or "").strip().lower()
+        service = str(service or "").strip().lower()
+        payload = _validate_service(domain, service, entity_id, data)
+        entity_id = payload["entity_id"]
+        clean_data = {key: value for key, value in payload.items() if key != "entity_id"}
+        before = None
+        if service == "toggle":
+            try:
+                before = self.get_state(entity_id)
+            except HomeAssistantError:
+                before = None
+
+        self.call_service(domain, service, entity_id, clean_data)
+
+        expectations = []
+        if service in {"turn_on", "turn_off", "toggle"} and domain in {"light", "switch", "fan"}:
+            if service == "turn_on":
+                expected_state = "on"
+            elif service == "turn_off":
+                expected_state = "off"
+            elif before and str(before.get("state", "")).lower() in {"on", "off"}:
+                expected_state = "off" if str(before["state"]).lower() == "on" else "on"
+            else:
+                expected_state = None
+            if expected_state:
+                expectations.append(("state", expected_state, "text"))
+        elif domain == "climate" and service == "set_temperature":
+            expectations.append(("temperature", clean_data["temperature"], "number"))
+            if clean_data.get("hvac_mode"):
+                expectations.append(("state", str(clean_data["hvac_mode"]).lower(), "text"))
+        elif domain == "fan" and service == "set_percentage":
+            expectations.append(("percentage", clean_data["percentage"], "number"))
+        elif domain == "media_player" and service in {"media_play", "media_pause"}:
+            expectations.append(("state", "playing" if service == "media_play" else "paused", "text"))
+        elif domain == "media_player" and service == "volume_set":
+            expectations.append(("volume_level", clean_data["volume_level"], "number"))
+
+        if not expectations:
+            return {
+                "accepted": True, "verified": False, "entity_id": entity_id,
+                "service": f"{domain}.{service}", "state": None,
+                "verification_error": (
+                    "Home Assistant accepted the service, but this operation has no "
+                    "reliable state field for automatic verification."
+                ),
+            }
+
+        deadline = time.monotonic() + max(0.5, min(10.0, float(verify_timeout)))
+        interval = max(0.1, min(1.0, float(poll_interval)))
+        last_state = None
+        last_error = ""
+        while time.monotonic() < deadline:
+            try:
+                last_state = self.get_state(entity_id)
+                attrs = last_state.get("attributes") or {}
+                matched = True
+                for key, expected, kind in expectations:
+                    actual = last_state.get("state") if key == "state" else attrs.get(key)
+                    if actual is None:
+                        matched = False
+                        break
+                    if kind == "number":
+                        try:
+                            tolerance = 0.03 if key == "volume_level" else 0.5
+                            matched = abs(float(actual) - float(expected)) <= tolerance
+                        except (TypeError, ValueError):
+                            matched = False
+                    else:
+                        matched = str(actual).strip().casefold() == str(expected).strip().casefold()
+                    if not matched:
+                        break
+                if matched:
+                    return {
+                        "accepted": True, "verified": True, "entity_id": entity_id,
+                        "name": last_state.get("name"), "service": f"{domain}.{service}",
+                        "state": last_state.get("state"), "attributes": attrs,
+                        "expected": {key: expected for key, expected, _kind in expectations},
+                    }
+            except HomeAssistantError as exc:
+                last_error = str(exc)
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(interval, remaining))
+
+        return {
+            "accepted": True, "verified": False, "entity_id": entity_id,
+            "name": (last_state or {}).get("name"),
+            "service": f"{domain}.{service}",
+            "state": (last_state or {}).get("state"),
+            "attributes": (last_state or {}).get("attributes") or {},
+            "expected": {key: expected for key, expected, _kind in expectations},
+            "verification_error": last_error or "Home Assistant accepted the service, but the entity did not report the expected state before the verification timeout.",
+        }

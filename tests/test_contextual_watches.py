@@ -243,6 +243,23 @@ def test_mqtt_watches_reject_unknown_aliases_bad_conditions_and_non_numeric_thre
         )
 
 
+def test_mqtt_numeric_thresholds_require_read_only_sensors_and_finite_values(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        watch_engine, "_mqtt_device_info",
+        lambda alias: {"alias": alias, "kind": "light", "readable": True},
+    )
+    engine = WatchEngine(tmp_path / "watches.json", autostart=False)
+    with pytest.raises(WatchError, match="read-only sensor"):
+        engine.add("mqtt", "desk_lamp", "above", 1)
+    monkeypatch.setattr(
+        watch_engine, "_mqtt_device_info",
+        lambda alias: {"alias": alias, "kind": "sensor", "readable": True},
+    )
+    with pytest.raises(WatchError, match="finite"):
+        engine.add("mqtt", "office_temperature", "above", float("inf"))
+    engine.shutdown()
+
+
 def test_mqtt_sensor_watch_reads_from_the_allow_list_adapter(tmp_path, monkeypatch):
     from core.intelligence import mqtt_bridge
 

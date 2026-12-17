@@ -100,6 +100,14 @@ class SingleVisualSkinTests(unittest.TestCase):
         self.assertIn('def _iot_ha_add_watch(self):', workspace)
         self.assertIn('def _iot_ha_remove_watch(self):', workspace)
         self.assertIn('intelligence.runtime()', workspace)
+        self.assertIn('self._iot_mqtt_discover_button.clicked.connect(self._iot_discover_mqtt_devices)', workspace)
+        self.assertIn('def _iot_load_mqtt_candidate(self):', workspace)
+        self.assertIn('def _on_iot_mqtt_discovery_finished(self, rows, error):', workspace)
+        self.assertIn('self._iot_state_on = QLineEdit("ON")', workspace)
+        self.assertIn('self._iot_state_off = QLineEdit("OFF")', workspace)
+        self.assertIn('self._iot_mqtt_watch_add.clicked.connect(self._iot_mqtt_add_watch)', workspace)
+        self.assertIn('def _iot_mqtt_add_watch(self):', workspace)
+        self.assertIn('def _iot_mqtt_remove_watch(self):', workspace)
 
 if __name__ == "__main__":
     unittest.main()

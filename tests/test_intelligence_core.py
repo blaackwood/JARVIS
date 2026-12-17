@@ -389,6 +389,103 @@ def test_home_assistant_discovery_lists_only_supported_readable_domains():
     ]
 
 
+def test_home_assistant_service_is_reported_verified_only_after_state_changes():
+    current = {
+        "entity_id": "light.office", "state": "off",
+        "attributes": {"friendly_name": "Office lamp"},
+    }
+    calls = []
+
+    class Response:
+        def __init__(self, body):
+            self.body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self, _limit):
+            return json.dumps(self.body).encode("utf-8")
+
+    def opener(request, timeout):
+        calls.append((request.get_method(), request.full_url))
+        if request.get_method() == "POST":
+            current["state"] = "on"
+            return Response([{"success": True}])
+        return Response(dict(current))
+
+    client = HomeAssistantClient(
+        base_url="http://homeassistant.local:8123",
+        token="verification-test-token", opener=opener,
+    )
+    result = client.call_service_verified("light", "turn_on", "light.office")
+    assert result["accepted"] is True
+    assert result["verified"] is True
+    assert result["state"] == "on"
+    assert calls == [
+        ("POST", "http://homeassistant.local:8123/api/services/light/turn_on"),
+        ("GET", "http://homeassistant.local:8123/api/states/light.office"),
+    ]
+
+
+def test_home_assistant_service_returns_unverified_when_state_never_changes():
+    current = {
+        "entity_id": "switch.office", "state": "off",
+        "attributes": {"friendly_name": "Office plug"},
+    }
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self, _limit):
+            return json.dumps(current).encode("utf-8")
+
+    def opener(request, timeout):
+        return Response()
+
+    client = HomeAssistantClient(
+        base_url="http://homeassistant.local:8123",
+        token="verification-test-token", opener=opener,
+    )
+    result = client.call_service_verified(
+        "switch", "turn_on", "switch.office",
+        verify_timeout=0.5, poll_interval=0.1,
+    )
+    assert result["accepted"] is True
+    assert result["verified"] is False
+    assert "expected state" in result["verification_error"]
+
+
+def test_home_assistant_action_reports_verified_and_unverified_service_results(monkeypatch):
+    import importlib
+    action_module = importlib.import_module("actions.home_assistant")
+
+    class FakeClient:
+        def __init__(self):
+            pass
+
+        def call_service_verified(self, domain, service, entity_id, data):
+            return {
+                "accepted": True, "verified": False, "entity_id": entity_id,
+                "service": f"{domain}.{service}", "state": "off",
+                "verification_error": "The entity did not reach the expected state.",
+            }
+
+    monkeypatch.setattr(action_module, "HomeAssistantClient", FakeClient)
+    result = action_module.home_assistant({
+        "action": "call", "domain": "light", "service": "turn_on",
+        "entity_id": "light.office",
+    })
+    assert result.startswith("status=unverified action=home_assistant")
+    assert "NOT confirmed" in result
+
+
 def test_home_assistant_watch_add_rejects_unsafe_entities_and_supports_sensor_thresholds(tmp_path):
     engine = WatchEngine(tmp_path / "watches.json", autostart=False)
     sensor_watch = engine.add(
@@ -813,7 +910,7 @@ def test_physical_home_controls_require_hud_confirmation():
 
 class FakeWorkerRegistry(FakeRegistry):
     def has(self, name):
-        return name in {"screen_perception", "file_controller", "home_assistant", "open_app", "calendar"}
+        return name in {"screen_perception", "file_controller", "home_assistant", "mqtt_control", "open_app", "calendar"}
 
     def get_tool_declarations(self):
         return [
@@ -822,6 +919,8 @@ class FakeWorkerRegistry(FakeRegistry):
             {"name": "file_controller", "description": "Manage files.",
              "parameters": {"type": "OBJECT", "properties": {"action": {"type": "STRING"}}}},
             {"name": "home_assistant", "description": "Read or control home devices.",
+             "parameters": {"type": "OBJECT", "properties": {"action": {"type": "STRING"}}}},
+            {"name": "mqtt_control", "description": "Read or control imported MQTT devices.",
              "parameters": {"type": "OBJECT", "properties": {"action": {"type": "STRING"}}}},
             {"name": "calendar", "description": "Read the calendar.",
              "parameters": {"type": "OBJECT", "properties": {"action": {"type": "STRING"}}}},
@@ -834,7 +933,7 @@ def test_hibernated_mission_worker_is_strictly_read_only(tmp_path):
     registry = FakeWorkerRegistry()
     tools = MissionTools(
         tmp_path,
-        ["screen_perception", "file_controller", "home_assistant", "calendar", "open_app", "send_message"],
+        ["screen_perception", "file_controller", "home_assistant", "mqtt_control", "calendar", "open_app", "send_message"],
         registry=registry, worker_mode=True,
     )
     declarations = {d["name"]: d for d in tools.declarations()}
@@ -848,19 +947,25 @@ def test_hibernated_mission_worker_is_strictly_read_only(tmp_path):
     assert declarations["home_assistant"]["parameters"]["properties"]["action"]["enum"] == [
         "discover", "get", "list", "status"
     ]
+    assert declarations["mqtt_control"]["parameters"]["properties"]["action"]["enum"] == [
+        "discover", "get", "list", "status"
+    ]
 
     assert tools.execute("screen_perception", {"action": "inspect"}).startswith("<<<UNTRUSTED")
     assert tools.execute("file_controller", {"action": "list"}).startswith("<<<UNTRUSTED")
     assert tools.execute("home_assistant", {"action": "status"}).startswith("<<<UNTRUSTED")
+    assert tools.execute("mqtt_control", {"action": "discover"}).startswith("<<<UNTRUSTED")
     assert tools.execute("calendar", {"action": "status"}).startswith("<<<UNTRUSTED")
 
     assert tools.execute("screen_perception", {"action": "click", "target": "Send"}).startswith("status=failed ")
     assert tools.execute("file_controller", {"action": "delete", "name": "important.txt"}).startswith("status=failed ")
     assert tools.execute("home_assistant", {"action": "call", "domain": "light",
                                             "service": "turn_off", "entity_id": "light.office"}).startswith("status=failed ")
+    assert tools.execute("mqtt_control", {"action": "command", "device": "desk_lamp",
+                                          "command": "turn_on"}).startswith("status=failed ")
     assert tools.execute("open_app", {"app_name": "Browser"}).startswith("status=failed ")
     assert [name for name, _, _ in registry.calls] == [
-        "screen_perception", "file_controller", "home_assistant", "calendar"
+        "screen_perception", "file_controller", "home_assistant", "mqtt_control", "calendar"
     ]
 
 def test_authorization_classifies_missions_conservatively():

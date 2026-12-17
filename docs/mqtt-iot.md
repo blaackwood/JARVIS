@@ -6,7 +6,7 @@ This guide connects JARVIS to devices through an existing MQTT broker. JARVIS is
 
 Open the existing holographic system workspace and select **IOT** (also available as the **IOT ECOSYSTEM** card on the overview screen). The page contains both the MQTT broker form and the Home Assistant connection form. Enter the broker host, port, TLS option and optional username/password; add each device with an alias, type, state topic and, for a supported actuator, its fixed command topic and ON/OFF payloads. Select **SAVE CONFIGURATION**, then **TEST BROKER CONNECTION**. The test opens and closes a broker session without publishing a device command. Home Assistant has separate URL/token fields and a separate API connection test which does not invoke any device service.
 
-After the Home Assistant API test succeeds, select **DISCOVER DEVICES**. JARVIS reads the Home Assistant states endpoint and lists up to 500 supported entities with their friendly name, entity ID, domain and current state. Discovery is read-only and includes lights, switches, climate, fans, media players, sensors and binary sensors. Locks, alarms, covers, garage doors and other unsupported domains are excluded. Selecting an entry shows its details and lets you create a persistent proactive alert: state equals/differs for supported entities, or above/below numeric thresholds for sensor entities. The same panel lists and removes existing alerts. Alerts only notify JARVIS; they never call a Home Assistant service. The assistant can also use the read-only `home_assistant` action `discover` to identify entities, then `get` or an allow-listed `call` with the returned entity ID. This native Home Assistant list is separate from the MQTT topic registry: Home Assistant entity IDs are not MQTT topics and are not silently converted into MQTT devices.
+After the Home Assistant API test succeeds, select **DISCOVER DEVICES**. JARVIS reads the Home Assistant states endpoint and lists up to 500 supported entities with their friendly name, entity ID, domain and current state. Discovery is read-only and includes lights, switches, climate, fans, media players, sensors and binary sensors. Locks, alarms, covers, garage doors and other unsupported domains are excluded. Selecting an entry shows its details and lets you create a persistent proactive alert: state equals/differs for supported entities, or above/below numeric thresholds for sensor entities. The same panel lists and removes existing alerts. Alerts only notify JARVIS; they never call a Home Assistant service. The MQTT device registry also has a matching proactive-alert panel: imported aliases can be watched for state equals/differs, while numeric above/below conditions are restricted to read-only sensor aliases. The assistant can also use the read-only `home_assistant` action `discover` to identify entities, then `get` or an allow-listed `call` with the returned entity ID. This native Home Assistant list is separate from the MQTT topic registry: Home Assistant entity IDs are not MQTT topics and are not silently converted into MQTT devices.
 
 Passwords and Home Assistant tokens are saved in the operating-system credential vault (Windows Credential Manager, macOS Keychain or Linux Secret Service). They are not written to the local config/iot_settings.json file or repository. Leave a password/token field blank to keep the previously saved secret. Environment variables remain supported as an override for existing installations.
 
@@ -37,6 +37,14 @@ Use JARVIS_MQTT_TLS=true and port 8883 (or the port provided by your broker) for
 
 The MQTT dependency is installed by the normal JARVIS setup (paho-mqtt in requirements.txt). No extra Python package is needed when the standard setup has already completed.
 
+## Automatic MQTT discovery and ESPHome
+
+When the broker is configured, select **DISCOVER MQTT DEVICES** in the MQTT card. JARVIS subscribes read-only to the two standard Home Assistant MQTT Discovery config topic shapes under `homeassistant/...` and reads retained config messages. It currently proposes only `light`, `switch`, `fan`, `sensor` and `binary_sensor` components. Locks, alarms, covers, gates, buttons and arbitrary components are ignored. Invalid, wildcard or malformed state/command topics are discarded.
+
+Discovery produces **suggestions only**. Select a candidate and click **LOAD SELECTED** to review its alias, name, topics, command payloads and expected state values. Then explicitly click **ADD DEVICE TO REGISTRY** and **SAVE CONFIGURATION**. No discovered config is imported or controlled automatically. State topics are required; sensor and binary-sensor suggestions are read-only.
+
+This supports ESP32, Raspberry Pi and ESPHome devices that publish Home Assistant MQTT Discovery config messages. ESPHome devices using the native Home Assistant ESPHome integration are discovered through the separate **DISCOVER DEVICES** button in the Home Assistant card; they do not need a second native ESPHome protocol client in JARVIS. Devices configured for MQTT must publish a retained discovery config in addition to their state messages if you want them to appear in the MQTT discovery list.
+
 ## 3. Use the MQTT tool
 
 Each controllable entry must declare a kind: light, switch, fan or demo. Sensor entries are read-only. Safety-sensitive kinds such as locks, alarms, covers, garage doors and security panels are rejected.
@@ -45,10 +53,11 @@ The JARVIS tool is named mqtt_control:
 
 - status: show whether the broker and registry are configured.
 - list: list aliases, names and whether each device is readable or controllable.
+- discover: read Home Assistant MQTT Discovery config topics as untrusted import suggestions; no devices are added automatically.
 - get: subscribe briefly to the selected device's state topic and return its latest retained/live value.
 - command: send turn_on or turn_off to the selected alias.
 
-A command uses the topic and payload from the local registry. The model cannot provide a topic or custom payload. MQTT commands are QoS 1, are not retained, and wait for the client publish acknowledgement. Every command is classed as physical-device control and requires HUD confirmation. MQTT state returned by the broker is treated as untrusted external text.
+A command uses the topic and payload from the local registry. The model cannot provide a topic or custom payload. MQTT commands are QoS 1 and are not retained. Before publishing, JARVIS subscribes to the registered state topic; after the broker acknowledges the command, JARVIS waits for a fresh state message matching the configured expected ON/OFF state. The **EXPECTED ON STATE** and **EXPECTED OFF STATE** values may differ from the command payloads. Only matching feedback produces `status=done`; a broker-accepted command without matching feedback produces `status=unverified` and must not be described as successful. Every command is classed as physical-device control and requires HUD confirmation. MQTT state and discovery config returned by the broker are treated as untrusted external data.
 
 A state topic should publish a retained state value so that a short-lived JARVIS read can retrieve it immediately. Sensor-only entries omit command_topic and cannot be controlled.
 
@@ -80,6 +89,27 @@ void publishState(const char* value) {
   mqtt.publish(STATE_TOPIC, value, true); // retained state for JARVIS reads
 }
 
+void publishDiscovery() {
+  const char* config = R"json({
+    "name": "Desk lamp",
+    "unique_id": "jarvis_esp32_desk_lamp",
+    "state_topic": "jarvis/desk/lamp/state",
+    "command_topic": "jarvis/desk/lamp/set",
+    "payload_on": "ON",
+    "payload_off": "OFF",
+    "state_on": "ON",
+    "state_off": "OFF",
+    "device": {
+      "identifiers": ["jarvis_esp32_desk_lamp"],
+      "name": "ESP32 Desk",
+      "model": "Low-voltage LED demo",
+      "manufacturer": "DIY"
+    }
+  })json";
+  mqtt.publish("homeassistant/light/jarvis_esp32_desk_lamp/config",
+               config, true); // retained Home Assistant MQTT discovery config
+}
+
 void onMessage(char* topic, byte* payload, unsigned int length) {
   if (String(topic) != COMMAND_TOPIC || length > 8) return;
 
@@ -100,6 +130,7 @@ void connectMqtt() {
     String clientId = "jarvis-demo-" + String((uint32_t)ESP.getEfuseMac(), HEX);
     if (mqtt.connect(clientId.c_str(), MQTT_USER, MQTT_PASSWORD)) {
       mqtt.subscribe(COMMAND_TOPIC, 1);
+      publishDiscovery();
       publishState(digitalRead(LED_PIN) ? "ON" : "OFF");
     } else {
       delay(3000);
@@ -122,13 +153,14 @@ void loop() {
 }
 ~~~~
 
-Register the ESP32 LED as kind demo, with state topic jarvis/desk/lamp/state, command topic jarvis/desk/lamp/set and payloads ON / OFF as shown above.
+The sketch publishes a retained Home Assistant MQTT Discovery config. Use **DISCOVER MQTT DEVICES**, load the ESP32 suggestion, review the fields, add it to the registry and save. JARVIS can then request ON/OFF with HUD confirmation and waits for the ESP32's matching state feedback before reporting success.
 
 ## 5. Raspberry Pi example: publish a sensor value
 
 For a Raspberry Pi running Python, install the Paho client in the device's own environment. The Pi can publish sensor values to a state-only JARVIS alias:
 
 ~~~~python
+import json
 import os
 import time
 import paho.mqtt.client as mqtt
@@ -144,6 +176,26 @@ client = mqtt.Client(
 client.username_pw_set(username, password)
 client.connect(host, 1883, keepalive=30)
 client.loop_start()
+
+discovery = {
+    "name": "Office temperature",
+    "unique_id": "raspberry_pi_office_temperature",
+    "state_topic": "jarvis/office/temperature",
+    "device_class": "temperature",
+    "unit_of_measurement": "°C",
+    "device": {
+        "identifiers": ["raspberry_pi_office"],
+        "name": "Raspberry Pi office sensor",
+        "model": "Raspberry Pi",
+        "manufacturer": "DIY",
+    },
+}
+client.publish(
+    "homeassistant/sensor/raspberry_pi_office_temperature/config",
+    json.dumps(discovery),
+    qos=1,
+    retain=True,
+)
 
 try:
     while True:
@@ -167,7 +219,7 @@ For TLS brokers, configure the client with certificate validation and use the TL
 
 - Use dedicated credentials and broker ACLs scoped to the JARVIS device namespace.
 - Never point the example LED sketch at a mains-powered relay or safety-critical load.
-- JARVIS only reads and controls aliases explicitly configured in the environment. A device without a command topic is read-only; controllable devices must explicitly declare the allowed kind.
-- Commands are limited to configured on/off payloads; arbitrary publish, topic wildcards, retained commands, toggle, firmware update and broker administration are unsupported.
+- JARVIS only reads and controls aliases explicitly imported into the local registry. A device without a command topic is read-only; controllable devices must explicitly declare the allowed kind.
+- Commands are limited to configured on/off payloads; arbitrary publish, topic wildcards, retained commands, toggle, firmware update and broker administration are unsupported. Discovery subscriptions are fixed, read-only Home Assistant config filters; discovered topics are validated and require explicit user import.
 - Do not expose an MQTT broker directly to the public internet. Prefer a VPN or a properly secured TLS endpoint.
-- A broker acknowledgement means the message was accepted by the MQTT client/broker; it does not prove the physical device completed the action. Read the state topic to verify device feedback.
+- A broker acknowledgement does not prove the physical device completed the action. JARVIS subscribes to the configured state topic before sending the command and reports success only when a fresh matching expected state arrives; otherwise it reports an unverified result.
