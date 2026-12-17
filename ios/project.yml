@@ -1,4 +1,4 @@
-﻿name: JARVIS
+name: JARVIS
 options:
   bundleIdPrefix: com.blaackwood
   deploymentTarget:
@@ -14,6 +14,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.blaackwood.jarvis
         SWIFT_VERSION: "5.9"
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
         IPHONEOS_DEPLOYMENT_TARGET: "16.0"
         TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: YES

@@ -60,3 +60,14 @@ A paid Apple Developer Program membership is not required for personal sideloadi
 Apple's free personal provisioning expires after seven days. AltStore can refresh sideloaded apps while AltServer is running on the same Wi-Fi network (or while the iPhone is connected by USB). Keep AltServer running on the Windows PC and allow it through the private-network firewall. The free account also has Apple's limit of three installed apps per device and ten App IDs per seven-day period.
 
 Official instructions: https://faq.altstore.io/altstore-classic/how-to-install-altstore-windows
+## Atualizações automáticas pelo AltStore Classic
+
+Depois que a alteração estiver na branch main e a primeira publicação tiver sido concluída, adicione esta fonte uma única vez no AltStore Classic:
+
+https://raw.githubusercontent.com/blaackwood/JARVIS/main/altstore-source.json
+
+No iPhone, abra o AltStore, entre em **Sources**, toque em **+** e adicione a URL acima. O feed é público e contém somente metadados e o link do IPA; ele não contém credenciais do JARVIS.
+
+Quando uma alteração do app for integrada à main, o workflow compila e testa o app, publica JARVIS.ipa em uma GitHub Release e atualiza altstore-source.json com a versão, build, tamanho e SHA-256 correspondentes. As dez versões mais recentes ficam listadas. O AltStore reconhece a nova versão ao atualizar a fonte e permite instalar a atualização pela tela do app. A instalação continua sendo confirmada pelo usuário; isso não é uma atualização silenciosa.
+
+A assinatura gratuita continua sujeita à renovação periódica de sete dias pelo AltServer/AltStore. O feed evita baixar manualmente novos arquivos IPA a cada versão, mas não remove essa limitação da assinatura gratuita.
