@@ -1,5 +1,6 @@
-﻿import SwiftUI
+import SwiftUI
 
+@main
 struct JARVISApp: App {
     @StateObject private var model = AppModel()
 
