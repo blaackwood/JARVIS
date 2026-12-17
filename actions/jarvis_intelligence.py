@@ -175,7 +175,7 @@ TOOL = {
         "only when the user supplies its mission text. Watches also support a CalDAV next-event reminder "
         "and, on Windows, detection of an unresponsive desktop process window. Missions checkpoint plans "
         "and progress, and every desktop action goes through the existing authorization/confirmation policy. "
-        "They cannot send messages, buy, book or publish."
+        "A mission may send a message only when the user explicitly requested it and confirms the exact recipient, platform and text in the HUD; purchases, bookings and publishing remain unavailable. Live camera/screen perception is available only in explicitly started, bounded sessions."
     ),
     "parameters": {
         "type": "OBJECT",

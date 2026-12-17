@@ -42,7 +42,7 @@ def test_calendar_watch_triggers_with_event_details_and_persists(tmp_path):
     assert "Project review" in fired[0]["message"]
     assert "25 minutes" in fired[0]["message"]
     assert len(notifications) == 1
-    assert notifications[0]["notification_status"] == "pending"
+    assert notifications[0]["notification_status"] == "sending"
     assert engine.recent_events()[0]["notification_status"] == "sent"
     assert WatchEngine(tmp_path / "watches.json", autostart=False).list_watches()[0]["source"] == "calendar"
 

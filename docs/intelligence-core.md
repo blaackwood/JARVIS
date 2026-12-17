@@ -117,9 +117,10 @@ Assistant services are not controllable in this first version.
 
 ## Current boundaries
 
-- Continuous desktop/camera observation is deliberately not enabled.
+- Live desktop/camera perception is available only in explicitly started, bounded sessions. It is not a persistent recorder and does not save frames or audio to disk.
 - Time-based routines remain in core/routines; the Intelligence watch engine
-  focuses on selected system/process/device state transitions.
+  supports selected system metrics, process state (including unresponsive Windows windows),
+  Home Assistant entity states and read-only CalDAV next-event reminders.
 - Home Assistant requires a manually configured URL and token; no setup UI is
   provided yet.
 - The initial release needs hands-on end-to-end verification with a real

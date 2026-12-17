@@ -268,7 +268,7 @@ class WatchEngine:
         target = str(target or "").strip()
         condition = str(condition or "").strip().lower()
         if source not in self.SOURCES:
-            raise WatchError("source must be system, process or home_assistant")
+            raise WatchError("source must be system, process, home_assistant or calendar")
         if not target or len(target) > 160:
             raise WatchError("target is required and must be at most 160 characters")
         if source == "system":
