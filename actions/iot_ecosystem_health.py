@@ -46,8 +46,7 @@ TOOL = {
     "name": "iot_ecosystem_health",
     "description": (
         "Run a read-only, cross-layer JARVIS smart-home diagnostic. Independently checks "
-        "MQTT broker connectivity, subscriptions and state-topic telemetry for explicitly "
-        "registered devices, plus Home Assistant API connectivity and supported entity health. "
+        "MQTT broker connectivity, subscriptions, registered-device state topics, Last Will and Testament (LWT) availability and timestamped-heartbeat freshness, plus Home Assistant API connectivity and supported entity health. "
         "Reports a missing state as unknown/no telemetry, not proof that a physical device is offline. "
         "Missing integrations are reported as not configured. Never publishes MQTT commands, "
         "calls Home Assistant services, repairs devices or changes configuration."

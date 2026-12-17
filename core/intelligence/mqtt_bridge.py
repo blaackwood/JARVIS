@@ -9,6 +9,7 @@ from __future__ import annotations
 import importlib
 import ipaddress
 import json
+import math
 import os
 import re
 import ssl
@@ -40,6 +41,11 @@ class MQTTDevice:
     payload_off: str = "OFF"
     state_on: str = "ON"
     state_off: str = "OFF"
+    availability_topic: str = ""
+    availability_online_payload: str = "online"
+    availability_offline_payload: str = "offline"
+    heartbeat_topic: str = ""
+    heartbeat_timeout_seconds: int = 180
 
     @property
     def controllable(self) -> bool:
@@ -70,6 +76,67 @@ def _local_host(host: str) -> bool:
     return address.is_private or address.is_loopback or address.is_link_local
 
 
+def _parse_heartbeat_timestamp(payload: bytes | str, *, now_epoch: float | None = None):
+    """Return a UTC heartbeat timestamp or a safe validation reason.
+
+    Devices publish Unix epoch seconds (or milliseconds) directly, an ISO-8601
+    timestamp with timezone, or JSON containing timestamp/ts/last_seen.
+    Arrival time of a retained MQTT message is never treated as heartbeat time.
+    """
+    from datetime import datetime, timezone
+
+    raw = payload if isinstance(payload, bytes) else str(payload).encode("utf-8")
+    if not raw or len(raw) > _MAX_STATE_BYTES:
+        return None, "empty_or_oversized"
+    try:
+        text = raw.decode("utf-8").strip()
+    except UnicodeDecodeError:
+        return None, "invalid_utf8"
+    try:
+        value = json.loads(text)
+    except json.JSONDecodeError:
+        value = text
+    if isinstance(value, dict):
+        for key in ("timestamp", "ts", "last_seen"):
+            if key in value:
+                value = value[key]
+                break
+        else:
+            return None, "timestamp_missing"
+    if isinstance(value, bool) or value is None:
+        return None, "timestamp_invalid"
+
+    stamp = None
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError, OverflowError):
+        numeric = None
+    if numeric is not None:
+        if not math.isfinite(numeric) or numeric <= 0:
+            return None, "timestamp_invalid"
+        if numeric > 100_000_000_000:
+            numeric /= 1000.0
+        try:
+            stamp = datetime.fromtimestamp(numeric, tz=timezone.utc)
+        except (OSError, OverflowError, ValueError):
+            return None, "timestamp_invalid"
+    elif isinstance(value, str):
+        try:
+            stamp = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None, "timestamp_invalid"
+        if stamp.tzinfo is None:
+            return None, "timezone_missing"
+        stamp = stamp.astimezone(timezone.utc)
+    else:
+        return None, "timestamp_invalid"
+
+    current = float(now_epoch if now_epoch is not None else time.time())
+    if stamp.timestamp() > current + 60:
+        return None, "timestamp_in_future"
+    return stamp, ""
+
+
 def _parse_devices(raw: str) -> dict[str, MQTTDevice]:
     if not raw:
         return {}
@@ -92,6 +159,9 @@ def _parse_devices(raw: str) -> dict[str, MQTTDevice]:
         allowed = {
             "name", "kind", "state_topic", "command_topic",
             "payload_on", "payload_off", "state_on", "state_off",
+            "availability_topic", "availability_online_payload",
+            "availability_offline_payload", "heartbeat_topic",
+            "heartbeat_timeout_seconds",
         }
         if set(row) - allowed:
             raise MQTTBridgeError(f"MQTT device '{alias}' contains unsupported configuration fields.")
@@ -103,6 +173,32 @@ def _parse_devices(raw: str) -> dict[str, MQTTDevice]:
         if kind not in {"light", "switch", "fan", "sensor", "demo"}:
             raise MQTTBridgeError("MQTT device has an unsupported or safety-sensitive device kind.")
         state_topic = _valid_topic(row.get("state_topic"))
+        availability_topic = _valid_topic(
+            row.get("availability_topic", ""), required=False
+        )
+        heartbeat_topic = _valid_topic(row.get("heartbeat_topic", ""), required=False)
+        if len({topic for topic in (state_topic, availability_topic, heartbeat_topic) if topic}) != sum(
+            bool(topic) for topic in (state_topic, availability_topic, heartbeat_topic)
+        ):
+            raise MQTTBridgeError(
+                f"MQTT device '{alias}' must use distinct state, availability and heartbeat topics."
+            )
+        availability_online_payload = str(row.get("availability_online_payload", "online"))
+        availability_offline_payload = str(row.get("availability_offline_payload", "offline"))
+        for payload in (availability_online_payload, availability_offline_payload):
+            if not payload or len(payload.encode("utf-8")) > _MAX_PAYLOAD_LENGTH or "\x00" in payload:
+                raise MQTTBridgeError(f"MQTT device '{alias}' has an invalid availability payload.")
+        if availability_online_payload.casefold() == availability_offline_payload.casefold():
+            raise MQTTBridgeError(f"MQTT device '{alias}' availability payloads must be distinct.")
+        raw_heartbeat_timeout = row.get("heartbeat_timeout_seconds", 180)
+        if isinstance(raw_heartbeat_timeout, bool):
+            raise MQTTBridgeError(f"MQTT device '{alias}' heartbeat timeout must be whole seconds from 10 to 86400.")
+        try:
+            heartbeat_timeout_seconds = int(raw_heartbeat_timeout)
+        except (TypeError, ValueError, OverflowError):
+            raise MQTTBridgeError(f"MQTT device '{alias}' heartbeat timeout must be whole seconds from 10 to 86400.") from None
+        if str(raw_heartbeat_timeout).strip() not in {str(heartbeat_timeout_seconds), f"{heartbeat_timeout_seconds}.0"} or not 10 <= heartbeat_timeout_seconds <= 86400:
+            raise MQTTBridgeError(f"MQTT device '{alias}' heartbeat timeout must be whole seconds from 10 to 86400.")
         if kind == "sensor" and command_topic:
             raise MQTTBridgeError("MQTT sensors must be read-only and cannot have a command topic.")
         payload_on = str(row.get("payload_on", "ON"))
@@ -123,12 +219,30 @@ def _parse_devices(raw: str) -> dict[str, MQTTDevice]:
             alias=alias, name=name, state_topic=state_topic, kind=kind,
             command_topic=command_topic, payload_on=payload_on,
             payload_off=payload_off, state_on=state_on, state_off=state_off,
+            availability_topic=availability_topic,
+            availability_online_payload=availability_online_payload,
+            availability_offline_payload=availability_offline_payload,
+            heartbeat_topic=heartbeat_topic,
+            heartbeat_timeout_seconds=heartbeat_timeout_seconds,
         )
-    state_topics = {device.state_topic for device in devices.values()}
+    topic_roles: dict[str, set[str]] = {}
     for device in devices.values():
-        if device.command_topic and device.command_topic in state_topics:
+        for role, topic in (
+            ("state", device.state_topic),
+            ("availability", device.availability_topic),
+            ("heartbeat", device.heartbeat_topic),
+        ):
+            if topic:
+                topic_roles.setdefault(topic, set()).add(role)
+    if any(len(roles) > 1 for roles in topic_roles.values()):
+        raise MQTTBridgeError(
+            "An MQTT topic cannot be shared between state, availability and heartbeat roles."
+        )
+    read_only_topics = set(topic_roles)
+    for device in devices.values():
+        if device.command_topic and device.command_topic in read_only_topics:
             raise MQTTBridgeError(
-                "A command topic must not overlap any registered device state topic."
+                "A command topic must not overlap any registered state, availability or heartbeat topic."
             )
     return devices
 
@@ -361,6 +475,11 @@ class MQTTBridge:
                 payload_off = str(config.get("payload_off", "OFF"))
                 state_on = str(config.get("state_on", payload_on))
                 state_off = str(config.get("state_off", payload_off))
+                availability_topic = ""
+                if config.get("availability_topic"):
+                    availability_topic = expand_topic(config.get("availability_topic"), base)
+                availability_online = str(config.get("payload_available", "online"))
+                availability_offline = str(config.get("payload_not_available", "offline"))
                 if command_topic:
                     values = (payload_on, payload_off, state_on, state_off)
                     if (any(not x or len(x.encode("utf-8")) > _MAX_PAYLOAD_LENGTH or "\x00" in x for x in values)
@@ -382,6 +501,9 @@ class MQTTBridge:
                     "payload_off": payload_off if command_topic else "OFF",
                     "state_on": state_on if command_topic else "ON",
                     "state_off": state_off if command_topic else "OFF",
+                    "availability_topic": availability_topic,
+                    "availability_online_payload": availability_online,
+                    "availability_offline_payload": availability_offline,
                     "unique_id": unique_id,
                     "discovery_topic": topic,
                     "read_only": not bool(command_topic),
@@ -404,11 +526,12 @@ class MQTTBridge:
         finally:
             self._disconnect(client)
 
-    def health_check(self, *, limit: int = 50) -> dict:
-        """Read-only broker and device-state diagnostics using one bounded session.
+    def health_check(self, *, limit: int = 50, now_epoch: float | None = None) -> dict:
+        """Read-only broker, state, LWT availability and timestamped-heartbeat diagnostics.
 
-        A missing state message is reported as unknown/no telemetry, never as
-        proof that a physical device is offline. No command topics are published.
+        Subscribes only to fixed topics in the local registry. Retained heartbeat
+        packets are evaluated using their embedded timestamp, never their arrival
+        time, so an old retained heartbeat cannot make an offline device look alive.
         """
         from datetime import datetime, timezone
 
@@ -419,7 +542,8 @@ class MQTTBridge:
         inventory = list(self.devices.values())
         selected = inventory[:max_devices]
         truncated = len(inventory) > len(selected)
-        checked_at = datetime.now(timezone.utc).isoformat()
+        current_epoch = float(now_epoch if now_epoch is not None else time.time())
+        checked_at = datetime.fromtimestamp(current_epoch, tz=timezone.utc).isoformat()
         counts = {
             "state_available": 0,
             "no_state": 0,
@@ -427,6 +551,16 @@ class MQTTBridge:
             "invalid_state": 0,
             "unknown_state": 0,
             "unavailable": 0,
+            "availability_offline": 0,
+            "availability_missing": 0,
+            "availability_unknown": 0,
+            "availability_online_snapshot": 0,
+            "availability_invalid": 0,
+            "availability_subscription_failed": 0,
+            "heartbeat_stale": 0,
+            "heartbeat_missing": 0,
+            "heartbeat_invalid": 0,
+            "heartbeat_subscription_failed": 0,
         }
         broker = {
             "configured": self.broker_configured,
@@ -452,36 +586,45 @@ class MQTTBridge:
                 "summary": "MQTT broker is not configured; no connection was attempted.",
             }
 
-        topic_aliases: dict[str, list[MQTTDevice]] = {}
+        state_topics: dict[str, list[MQTTDevice]] = {}
+        availability_topics: dict[str, list[MQTTDevice]] = {}
+        heartbeat_topics: dict[str, list[MQTTDevice]] = {}
         for device in selected:
-            topic_aliases.setdefault(device.state_topic, []).append(device)
+            state_topics.setdefault(device.state_topic, []).append(device)
+            if device.availability_topic:
+                availability_topics.setdefault(device.availability_topic, []).append(device)
+            if device.heartbeat_topic:
+                heartbeat_topics.setdefault(device.heartbeat_topic, []).append(device)
+        topics = list(dict.fromkeys(
+            list(state_topics) + list(availability_topics) + list(heartbeat_topics)
+        ))
         received: dict[str, dict] = {}
-        invalid: dict[str, str] = {}
+        invalid_payloads: dict[str, str] = {}
         changed = threading.Event()
 
         def on_message(_client, _userdata, message):
             topic = str(getattr(message, "topic", "") or "")
-            if topic not in topic_aliases:
+            if topic not in topics:
                 return
             raw = getattr(message, "payload", b"") or b""
             if len(raw) > _MAX_STATE_BYTES:
                 received.pop(topic, None)
-                invalid[topic] = "oversized"
+                invalid_payloads[topic] = "oversized"
             else:
                 try:
-                    value = raw.decode("utf-8")
-                    if not value.strip():
+                    payload = raw.decode("utf-8").strip()
+                    if not payload:
                         received.pop(topic, None)
-                        invalid[topic] = "empty"
+                        invalid_payloads[topic] = "empty"
                     else:
-                        invalid.pop(topic, None)
+                        invalid_payloads.pop(topic, None)
                         received[topic] = {
-                            "state": value[:_MAX_STATE_BYTES],
+                            "payload": payload,
                             "retained": bool(getattr(message, "retain", False)),
                         }
                 except UnicodeDecodeError:
                     received.pop(topic, None)
-                    invalid[topic] = "invalid_utf8"
+                    invalid_payloads[topic] = "invalid_utf8"
             changed.set()
 
         try:
@@ -499,13 +642,13 @@ class MQTTBridge:
                 "transport_error": "transport_error",
             }
             summary_by_category = {
-                "authentication_rejected": "MQTT broker rejected the configured username/password; device state could not be inspected.",
+                "authentication_rejected": "MQTT broker rejected the configured username/password; device state and presence could not be inspected.",
                 "authorization_rejected": "MQTT broker refused this client's authorization; check its ACL/permissions.",
-                "broker_unavailable": "MQTT broker reported that it is unavailable; device state could not be inspected.",
-                "broker_refused": "MQTT broker refused the connection; device state could not be inspected.",
-                "connection_timeout": "Timed out while connecting to the MQTT broker; device state could not be inspected.",
-                "tls_error": "MQTT TLS negotiation or certificate validation failed; device state could not be inspected.",
-                "transport_error": "A network transport error prevented the MQTT connection; device state could not be inspected.",
+                "broker_unavailable": "MQTT broker reported that it is unavailable; device state and presence could not be inspected.",
+                "broker_refused": "MQTT broker refused the connection; device state and presence could not be inspected.",
+                "connection_timeout": "Timed out while connecting to the MQTT broker; device state and presence could not be inspected.",
+                "tls_error": "MQTT TLS negotiation or certificate validation failed; device state and presence could not be inspected.",
+                "transport_error": "A network transport error prevented the MQTT connection; device state and presence could not be inspected.",
                 "client_error": "MQTT client support could not initialize; check the local MQTT dependency and configuration.",
             }
             return {
@@ -522,19 +665,18 @@ class MQTTBridge:
                 "counts": counts,
                 "devices": [],
                 "summary": summary_by_category.get(
-                    category, "MQTT connection failed; device state could not be inspected."
+                    category, "MQTT connection failed; device state and presence could not be inspected."
                 ),
             }
 
         device_results = []
         try:
             broker["connected"] = True
-            if selected:
-                # Subscribe to the fixed registry topics only. One shared deadline
-                # keeps a large registry from multiplying the per-topic timeout.
+            if topics:
+                # One shared acknowledgement deadline bounds the entire registry.
                 subscribe_deadline = time.monotonic() + self.timeout
                 failed_topics = {}
-                for topic in topic_aliases:
+                for topic in topics:
                     remaining = subscribe_deadline - time.monotonic()
                     if remaining <= 0:
                         failed_topics[topic] = "timeout"
@@ -548,72 +690,196 @@ class MQTTBridge:
                             "rejected" if "reject" in str(exc).casefold() else "timeout"
                         )
 
-                pending = {
-                    topic for topic in topic_aliases
-                    if topic not in failed_topics
-                } - set(received) - set(invalid)
+                pending = (
+                    set(topics) - set(failed_topics) - set(received) - set(invalid_payloads)
+                )
                 deadline = time.monotonic() + self.timeout
                 while pending and time.monotonic() < deadline:
                     changed.wait(min(0.2, max(0.0, deadline - time.monotonic())))
                     changed.clear()
-                    pending -= set(received) | set(invalid)
+                    pending -= set(received) | set(invalid_payloads)
 
-                for topic, devices in topic_aliases.items():
-                    for device in devices:
-                        row = {
-                            "alias": device.alias,
-                            "name": device.name,
-                            "kind": device.kind,
-                        }
+                for device in selected:
+                    row = {
+                        "alias": device.alias,
+                        "name": device.name,
+                        "kind": device.kind,
+                        "state_topic": device.state_topic,
+                    }
+                    state_topic = device.state_topic
+                    if state_topic in failed_topics:
+                        row["state_status"] = "subscription_failed"
+                        row["state_error"] = failed_topics[state_topic]
+                        row["subscription_result"] = failed_topics[state_topic]
+                        counts["subscription_failed"] += 1
+                    elif state_topic in invalid_payloads:
+                        row["state_status"] = "invalid_state"
+                        row["state_error"] = invalid_payloads[state_topic]
+                        counts["invalid_state"] += 1
+                    elif state_topic not in received:
+                        row["state_status"] = "no_state"
+                        counts["no_state"] += 1
+                    else:
+                        state_observation = received[state_topic]
+                        state_value = state_observation["payload"]
+                        folded_state = state_value.casefold()
+                        row["state"] = state_value
+                        row["state_retained"] = state_observation["retained"]
+                        row["state_delivery"] = (
+                            "retained" if state_observation["retained"] else "live"
+                        )
+                        if folded_state in {"unavailable", "offline", "disconnected"}:
+                            row["state_status"] = "unavailable"
+                            counts["unavailable"] += 1
+                        elif folded_state in {"", "unknown"}:
+                            row["state_status"] = "unknown_state"
+                            counts["unknown_state"] += 1
+                        else:
+                            row["state_status"] = "state_available"
+                            counts["state_available"] += 1
+
+                    availability_status = "not_configured"
+                    if device.availability_topic:
+                        row["availability_topic"] = device.availability_topic
+                        topic = device.availability_topic
                         if topic in failed_topics:
-                            row["status"] = "subscription_failed"
-                            row["subscription_result"] = failed_topics[topic]
-                        elif topic in invalid:
-                            row["status"] = "invalid_state"
-                            row["state_error"] = invalid[topic]
+                            availability_status = "subscription_failed"
+                            row["availability_error"] = failed_topics[topic]
+                            counts["availability_subscription_failed"] += 1
+                        elif topic in invalid_payloads:
+                            availability_status = "invalid"
+                            row["availability_error"] = invalid_payloads[topic]
+                            counts["availability_invalid"] += 1
                         elif topic not in received:
-                            row["status"] = "no_state"
+                            availability_status = "missing"
+                            counts["availability_missing"] += 1
                         else:
                             observation = received[topic]
-                            state = observation["state"]
-                            folded = state.strip().casefold()
-                            row["state"] = state
-                            row["retained"] = observation["retained"]
-                            row["state_delivery"] = "retained" if observation["retained"] else "live"
-                            if folded in {"unavailable", "offline", "disconnected"}:
-                                row["status"] = "unavailable"
-                            elif folded in {"", "unknown"}:
-                                row["status"] = "unknown_state"
+                            payload = observation["payload"]
+                            folded = payload.casefold()
+                            row["availability_payload"] = payload[:_MAX_PAYLOAD_LENGTH]
+                            row["availability_delivery"] = (
+                                "retained" if observation["retained"] else "live"
+                            )
+                            if folded == device.availability_offline_payload.casefold():
+                                availability_status = "offline"
+                                counts["availability_offline"] += 1
+                            elif folded == device.availability_online_payload.casefold():
+                                availability_status = "online"
                             else:
-                                # A retained state is the broker's last known value,
-                                # not proof that the physical device is online now.
-                                row["status"] = "state_available"
-                        counts[row["status"]] += 1
-                        device_results.append(row)
+                                availability_status = "unknown"
+                                counts["availability_unknown"] += 1
+                    row["availability_status"] = availability_status
+
+                    heartbeat_status = "not_configured"
+                    if device.heartbeat_topic:
+                        row["heartbeat_topic"] = device.heartbeat_topic
+                        row["heartbeat_timeout_seconds"] = device.heartbeat_timeout_seconds
+                        topic = device.heartbeat_topic
+                        if topic in failed_topics:
+                            heartbeat_status = "subscription_failed"
+                            row["heartbeat_error"] = failed_topics[topic]
+                            counts["heartbeat_subscription_failed"] += 1
+                        elif topic in invalid_payloads:
+                            heartbeat_status = "invalid"
+                            row["heartbeat_error"] = invalid_payloads[topic]
+                            counts["heartbeat_invalid"] += 1
+                        elif topic not in received:
+                            heartbeat_status = "missing"
+                            counts["heartbeat_missing"] += 1
+                        else:
+                            observation = received[topic]
+                            stamp, error = _parse_heartbeat_timestamp(
+                                observation["payload"], now_epoch=current_epoch
+                            )
+                            row["heartbeat_delivery"] = (
+                                "retained" if observation["retained"] else "live"
+                            )
+                            if error:
+                                heartbeat_status = "invalid"
+                                row["heartbeat_error"] = error
+                                counts["heartbeat_invalid"] += 1
+                            else:
+                                age = max(0.0, current_epoch - stamp.timestamp())
+                                row["heartbeat_last_seen"] = stamp.isoformat()
+                                row["heartbeat_age_seconds"] = round(age, 1)
+                                if age >= device.heartbeat_timeout_seconds:
+                                    heartbeat_status = "stale"
+                                    counts["heartbeat_stale"] += 1
+                                else:
+                                    heartbeat_status = "fresh"
+                    row["heartbeat_status"] = heartbeat_status
+
+                    if availability_status == "offline":
+                        row["status"] = "offline"
+                    elif heartbeat_status in {"stale", "missing", "invalid", "subscription_failed"}:
+                        row["status"] = (
+                            "heartbeat_stale" if heartbeat_status == "stale" else
+                            "heartbeat_missing" if heartbeat_status == "missing" else
+                            "heartbeat_invalid" if heartbeat_status == "invalid" else
+                            "heartbeat_subscription_failed"
+                        )
+                    elif availability_status in {"missing", "unknown", "invalid", "subscription_failed"}:
+                        row["status"] = (
+                            "availability_missing" if availability_status == "missing" else
+                            "availability_unknown" if availability_status == "unknown" else
+                            "availability_invalid" if availability_status == "invalid" else
+                            "availability_subscription_failed"
+                        )
+                    elif row["state_status"] != "state_available":
+                        row["status"] = row["state_status"]
+                    elif heartbeat_status == "fresh" or (
+                        availability_status == "online"
+                        and row.get("availability_delivery") == "live"
+                    ):
+                        row["status"] = "online"
+                    elif (
+                        availability_status == "online"
+                        and row.get("availability_delivery") == "retained"
+                    ):
+                        row["status"] = "presence_unverified"
+                        counts["availability_online_snapshot"] += 1
+                    else:
+                        row["status"] = "state_available"
+
+                    # Retained online/LWT and state packets are snapshots. A fresh,
+                    # timestamped heartbeat is the stronger proof of recent activity.
+                    if availability_status == "online" and row.get("availability_delivery") == "retained":
+                        row["availability_note"] = "retained_online_snapshot"
+                    device_results.append(row)
         finally:
             self._disconnect(client)
 
-        issue_count = sum(
-            count for key, count in counts.items() if key != "state_available"
-        )
-        affected = issue_count
+        issue_keys = [key for key in counts if key != "state_available"]
+        issue_count = sum(counts[key] for key in issue_keys)
+        issue_devices = {
+            row["alias"] for row in device_results
+            if row.get("status") not in {"online", "state_available"}
+        }
         status = "attention" if issue_count or truncated else (
             "no_devices" if not selected else "healthy"
         )
-        retained_count = sum(
+        retained_states = sum(
             1 for row in device_results if row.get("state_delivery") == "retained"
         )
-        live_count = sum(
+        live_states = sum(
             1 for row in device_results if row.get("state_delivery") == "live"
         )
+        fresh_heartbeats = sum(
+            1 for row in device_results if row.get("heartbeat_status") == "fresh"
+        )
+        stale_heartbeats = counts["heartbeat_stale"]
+        offline_devices = counts["availability_offline"]
         summary = (
             f"MQTT broker reachable; {counts['state_available']} device(s) returned a usable state "
-            f"({retained_count} retained snapshot(s), {live_count} live update(s)); "
-            f"{counts['no_state']} had no state message; "
-            f"{counts['subscription_failed']} subscription(s) failed; "
-            f"{counts['invalid_state']} invalid state payload(s); "
-            f"{counts['unknown_state']} unknown state(s); "
-            f"{counts['unavailable']} reported unavailable."
+            f"({retained_states} retained snapshot(s), {live_states} live update(s)); "
+            f"{offline_devices} reported offline via availability/LWT; "
+            f"{fresh_heartbeats} fresh and {stale_heartbeats} stale heartbeat(s); "
+            f"{counts['heartbeat_missing']} missing and {counts['heartbeat_invalid']} invalid heartbeat(s); "
+            f"{counts['availability_missing']} missing, {counts['availability_unknown']} unknown and {counts['availability_online_snapshot']} retained online snapshot(s) without fresh presence proof; "
+            f"{counts['subscription_failed'] + counts['availability_subscription_failed'] + counts['heartbeat_subscription_failed']} rejected/timed-out subscription(s); "
+            f"{counts['invalid_state']} invalid, {counts['unknown_state']} unknown and {counts['unavailable']} unavailable state(s); "
+            f"{counts['no_state']} device(s) had no state message."
         )
         if truncated:
             summary += " The device inventory was truncated by the diagnostic limit."
@@ -626,7 +892,7 @@ class MQTTBridge:
             "checked_devices": len(selected),
             "truncated": truncated,
             "issue_count": issue_count + int(truncated),
-            "affected_devices": affected,
+            "affected_devices": len(issue_devices),
             "counts": counts,
             "devices": device_results,
             "summary": summary,
