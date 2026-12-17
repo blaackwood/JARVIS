@@ -34,11 +34,13 @@ def _safe_relative(value: object, *, windows: bool) -> str:
     path = PurePosixPath(value)
     if path.is_absolute() or not path.parts or any(part in {"", ".", ".."} for part in path.parts):
         _error("The update manifest contains a path traversal entry.")
+    if windows and path.parts[0].lower() == "ms-playwright" and (len(path.parts) < 2 or not path.parts[1].lower().startswith("chromium_headless_shell-")):
+        _error("The update manifest attempted to modify an unmanaged browser cache.")
     if windows:
         if path.parts[0].lower() in {
             "memory", "reports", "logs", "user_data", "updates",
             "workspace", "uploads", "cloud_state", "sessions", "history",
-            "histories", "recordings", "cache", "tmp", "ms-playwright",
+            "histories", "recordings", "cache", "tmp",
         }:
             _error("The update manifest attempted to modify user data.")
         lowered = value.lower()
@@ -231,7 +233,8 @@ def write_windows_delta_helper(
         "  if ($parts -contains '..' -or $parts -contains '.' -or $Relative.StartsWith('/')) { throw 'Unsafe update path.' }",
         "  $lower = $Relative.ToLowerInvariant()",
         "  $topLevel = $lower.Split('/')[0]",
-        "  if ($topLevel -in @('memory','reports','logs','user_data','updates','workspace','uploads','cloud_state','sessions','history','histories','recordings','cache','tmp','ms-playwright')) { throw 'Update attempted to modify user data.' }",
+        "  if ($topLevel -in @('memory','reports','logs','user_data','updates','workspace','uploads','cloud_state','sessions','history','histories','recordings','cache','tmp')) { throw 'Update attempted to modify user data.' }",
+        "  if ($topLevel -eq 'ms-playwright' -and ($parts.Count -lt 2 -or $parts[1] -notlike 'chromium_headless_shell-*')) { throw 'Update attempted to modify an unmanaged browser cache.' }",
         "  if ([IO.Path]::GetFileName($lower) -in @('.env','api_keys.json')) { throw 'Update attempted to modify credentials.' }",
         "  $full = [IO.Path]::GetFullPath((Join-Path $Target ($Relative.Replace('/', '\'))))",
         "  if (-not $full.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { throw 'Update path escaped the application directory.' }",
