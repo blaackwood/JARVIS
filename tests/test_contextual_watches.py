@@ -1,0 +1,144 @@
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from core.intelligence import watch_engine
+from core.intelligence.watch_engine import (
+    WatchEngine,
+    WatchError,
+    _has_unresponsive_window,
+    _next_calendar_event,
+)
+
+
+def test_calendar_watch_triggers_with_event_details_and_persists(tmp_path):
+    now = 10_000.0
+    notifications = []
+    event = {
+        "minutes_until": 25.5,
+        "summary": "Project review",
+        "start": "2026-12-17T09:00:00-05:00",
+    }
+    engine = WatchEngine(
+        tmp_path / "watches.json",
+        notify=lambda row: notifications.append(row) or True,
+        probe=lambda _watch: event,
+        clock=lambda: now,
+        autostart=False,
+    )
+    watch = engine.add(
+        source="calendar", target="next_event", condition="within_minutes",
+        value=30, interval_seconds=10, cooldown_seconds=300,
+        name="Upcoming calendar event",
+    )
+
+    fired = engine.poll_once()
+
+    assert len(fired) == 1
+    assert fired[0]["watch_id"] == watch["id"]
+    assert fired[0]["value"] == event
+    assert "Project review" in fired[0]["message"]
+    assert "25 minutes" in fired[0]["message"]
+    assert len(notifications) == 1
+    assert notifications[0]["notification_status"] == "sending"
+    assert engine.recent_events()[0]["notification_status"] == "sent"
+    assert WatchEngine(tmp_path / "watches.json", autostart=False).list_watches()[0]["source"] == "calendar"
+
+
+def test_calendar_watch_does_not_fire_when_no_event_is_upcoming(tmp_path):
+    engine = WatchEngine(
+        tmp_path / "watches.json",
+        probe=lambda _watch: None,
+        clock=lambda: 10_000.0,
+        autostart=False,
+    )
+    engine.add(
+        source="calendar", target="next_event", condition="within_minutes",
+        value=60,
+    )
+    assert engine.poll_once() == []
+
+
+@pytest.mark.parametrize("target,condition,value", [
+    ("today", "within_minutes", 30),
+    ("next_event", "above", 30),
+    ("next_event", "within_minutes", 0),
+    ("next_event", "within_minutes", 10081),
+    ("next_event", "within_minutes", "soon"),
+])
+def test_calendar_watch_rejects_invalid_targets_conditions_and_thresholds(
+    tmp_path, target, condition, value
+):
+    engine = WatchEngine(tmp_path / "watches.json", autostart=False)
+    with pytest.raises(WatchError):
+        engine.add(
+            source="calendar", target=target, condition=condition, value=value,
+        )
+
+
+def test_next_calendar_event_selects_nearest_non_past_item_and_skips_bad_rows():
+    now = datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)
+    rows = [
+        {"start": "not-a-date", "summary": "Invalid"},
+        {"start": "2026-12-17T11:00:00+00:00", "summary": "Past"},
+        {"start": "2026-12-17T13:30:00+00:00", "summary": "Later"},
+        {"start": "2026-12-17T12:20:00+00:00", "summary": "Soonest"},
+    ]
+    result = _next_calendar_event(rows, now)
+    assert result["summary"] == "Soonest"
+    assert result["minutes_until"] == 20
+    assert _next_calendar_event(rows[:2], now) is None
+
+
+def test_process_unresponsive_watch_is_windows_only(tmp_path, monkeypatch):
+    engine = WatchEngine(tmp_path / "watches.json", autostart=False)
+    monkeypatch.setattr(watch_engine.platform, "system", lambda: "Linux")
+    with pytest.raises(WatchError, match="Windows only"):
+        engine.add(source="process", target="notepad.exe", condition="unresponsive")
+
+    monkeypatch.setattr(watch_engine.platform, "system", lambda: "Windows")
+    watch = engine.add(source="process", target="notepad.exe", condition="unresponsive")
+    assert watch["condition"] == "unresponsive"
+
+
+def test_unresponsive_window_match_requires_visible_hung_window_for_target_pid():
+    rows = [
+        {"pid": 10, "visible": True, "hung": False},
+        {"pid": 11, "visible": False, "hung": True},
+        {"pid": 12, "visible": True, "hung": True},
+    ]
+    assert _has_unresponsive_window(12, rows)
+    assert not _has_unresponsive_window(11, rows)
+    assert not _has_unresponsive_window(10, rows)
+    assert not _has_unresponsive_window("bad-pid", rows)
+
+
+def test_process_unresponsive_watch_emits_one_proactive_alert(tmp_path, monkeypatch):
+    monkeypatch.setattr(watch_engine.platform, "system", lambda: "Windows")
+    notifications = []
+    engine = WatchEngine(
+        tmp_path / "watches.json",
+        notify=lambda row: notifications.append(row) or True,
+        probe=lambda _watch: True,
+        clock=lambda: 5000,
+        autostart=False,
+    )
+    engine.add(
+        source="process", target="notepad.exe", condition="unresponsive",
+        interval_seconds=10, cooldown_seconds=60,
+    )
+    fired = engine.poll_once()
+    assert len(fired) == 1
+    assert "unresponsive" in fired[0]["message"]
+    assert len(notifications) == 1
+
+
+def test_intelligence_tool_schema_exposes_calendar_and_hung_process_watches():
+    from actions.jarvis_intelligence import TOOL
+
+    props = TOOL["parameters"]["properties"]
+    assert "calendar" in props["source"]["enum"]
+    assert "unresponsive" in props["condition"]["enum"]
+    assert "within_minutes" in props["condition"]["enum"]

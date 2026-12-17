@@ -117,9 +117,10 @@ Assistant services are not controllable in this first version.
 
 ## Current boundaries
 
-- Continuous desktop/camera observation is deliberately not enabled.
+- Live desktop/camera perception is available only in explicitly started, bounded sessions. It is not a persistent recorder and does not save frames or audio to disk.
 - Time-based routines remain in core/routines; the Intelligence watch engine
-  focuses on selected system/process/device state transitions.
+  supports selected system metrics, process state (including unresponsive Windows windows),
+  Home Assistant entity states and read-only CalDAV next-event reminders.
 - Home Assistant requires a manually configured URL and token; no setup UI is
   provided yet.
 - The initial release needs hands-on end-to-end verification with a real
@@ -171,3 +172,13 @@ The existing JARVIS CalDAV bridge for Apple Reminders remains separate: it publi
 ## Explicit live perception streams
 
 When the user explicitly requests ongoing observation, the Live engine can start a bounded camera or screen perception stream. Camera mode reuses the HUD camera capture worker and its visible preview; screen mode samples the active display. Frames are sent over the existing Gemini Live video channel at a user-selected 2-10 second interval. A periodic context packet (10-60 seconds) can add system metrics and, only when explicitly requested, up to 20 Home Assistant entity states. All observations are marked untrusted. The existing microphone path remains unchanged and retains its wake, mute, speaking/echo and push-to-talk gates; the stream never opens or unmutes a microphone. The stream stops on request, camera-preview close, session shutdown/reconnect, capture failure (screen mode), or its 30-300 second duration limit. Frames and audio are not recorded to disk. Use `start_perception_stream` / `stop_perception_stream`; unsupported local engines without vision do not receive the start tool.
+
+
+## Contextual proactive watches
+
+Watches are user-created, persistent and opt-in. In addition to system thresholds, process-running/stopped and Home Assistant entity-state changes, the engine now supports:
+
+- **Windows unresponsive application windows:** select a process executable name and condition `unresponsive`. JARVIS uses Windows `IsHungAppWindow` against visible top-level windows owned by that process; it does not terminate or modify the application. This condition is rejected on non-Windows systems.
+- **Upcoming calendar events:** select source `calendar`, target `next_event`, condition `within_minutes`, and a lead time from 1 to 10,080 minutes. This requires the external read-only CalDAV calendar to be configured. It reports the nearest upcoming event and creates a normal persisted watch event; it does not modify the calendar.
+
+Both use the existing interval, sustained-condition, cooldown, notification retry, health and optional user-supplied mission behavior. No screen or camera capture is used by the background watch scheduler.
