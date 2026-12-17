@@ -477,6 +477,7 @@ def memory_freshness(entry, category: str, key: str = "", *, now=None) -> dict:
     if category == "sessions":
         return {
             "status": "historical",
+            "freshness_status": "historical",
             "freshness_label": "Historical session",
             "reference_at": "",
             "reference_kind": "historical",
@@ -514,6 +515,7 @@ def memory_freshness(entry, category: str, key: str = "", *, now=None) -> dict:
     if reference is None:
         return {
             "status": "undated",
+            "freshness_status": "undated",
             "freshness_label": "Undated · verify",
             "reference_at": "",
             "reference_kind": "unknown",
@@ -538,6 +540,7 @@ def memory_freshness(entry, category: str, key: str = "", *, now=None) -> dict:
 
     return {
         "status": status,
+        "freshness_status": status,
         "freshness_label": label,
         "reference_at": reference.isoformat(timespec="seconds"),
         "reference_kind": reference_kind,
