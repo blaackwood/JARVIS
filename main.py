@@ -1752,14 +1752,17 @@ class JarvisLive:
         if self._ptt is None:
             self._ptt = PushToTalk(self._on_ptt)
         scope = self._ptt.start()
-        # A window-scoped chord is a real limitation, not a detail — say it once
-        # in the log so nobody wonders why it does nothing while another app is
-        # focused. Reporting it must never be able to undo the thing it reports.
+        # Report the actual access state. On macOS a listen-only Quartz tap
+        # requires the user to approve JARVIS under Input Monitoring.
         try:
+            if scope == "global":
+                note = ". Global keyboard monitoring is active."
+            elif self._ptt.failure_reason:
+                note = f". Global keyboard monitoring unavailable: {self._ptt.failure_reason}"
+            else:
+                note = " (works while this window is focused)."
             self.ui.write_log(
-                f"SYS: Push-to-talk on — hold {self._ptt.label}"
-                + ("." if scope == "global"
-                   else " (works while this window is focused)."))
+                f"SYS: Push-to-talk on — hold {self._ptt.label}" + note)
         except Exception:
             pass
         return scope
@@ -1820,8 +1823,9 @@ class JarvisLive:
             scope = watcher.start()
             if scope == "global":
                 self._ink_watcher = watcher
-                # Use the same GetAsyncKeyState thread already responsible for
-                # push-to-talk. The ink component samples only cursor position.
+                # Share the same global keyboard monitor as push-to-talk.
+                # Windows uses GetAsyncKeyState; macOS uses a passive Quartz tap.
+                # The ink component itself samples only cursor position.
                 from core.hotkey import PushToTalk
                 if self._ptt is None:
                     self._ptt = PushToTalk(self._on_ptt)
@@ -1837,12 +1841,15 @@ class JarvisLive:
                     self._ink_watcher.stop()
                     self._ink_watcher = None
                     self._ptt.set_secondary_callback(None)
+                    reason = self._ptt.failure_reason
                     self.ui.write_log(
-                        "SYS: Desktop ink gestures need the global Windows hotkey monitor."
+                        "SYS: Desktop ink needs global keyboard monitoring. "
+                        + (reason or "The global keyboard monitor could not be started.")
                     )
             else:
                 self.ui.write_log(
-                    "SYS: Desktop ink gestures are available on Windows only in this build."
+                    "SYS: Desktop ink gestures could not start. "
+                    + (watcher.failure_reason or "Global cursor monitoring is unavailable.")
                 )
                 watcher.stop()
         except Exception as exc:
