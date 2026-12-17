@@ -1,4 +1,4 @@
-﻿name: iOS companion
+name: iOS companion
 
 on:
   push:
@@ -53,6 +53,7 @@ jobs:
             -scheme JARVIS \
             -destination 'platform=iOS Simulator,name=iPhone 16' \
             -derivedDataPath build/ios \
+            -parallel-testing-enabled NO \
             CODE_SIGNING_ALLOWED=NO \
             test
 
