@@ -787,12 +787,12 @@ class MainWindow(QMainWindow):
         t.start()
 
     def _cam_loop(self) -> None:
+        cap = None
         try:
             import cv2
             # Reuse camera index detected by screen_processor (cached in api_keys.json)
             cam_idx = 0
             try:
-                import json as _j
                 cfg = _read_full_config()
                 cam_idx = int(cfg.get("camera_index", 0))
             except Exception:
@@ -803,31 +803,52 @@ class MainWindow(QMainWindow):
                 backend = 0
             cap = cv2.VideoCapture(cam_idx, backend)
             if not cap.isOpened():
+                cap.release()
                 cap = cv2.VideoCapture(0)
             if not cap.isOpened():
+                print("[Camera] Stream stopped: no camera could be opened.")
                 return
-            # warm-up frames
+
+            # Warm-up frames are intentionally discarded.
             for _ in range(5):
+                if self._cam_stop.is_set():
+                    return
                 cap.read()
+
+            consecutive_read_failures = 0
             while not self._cam_stop.wait(0.033) and cap.isOpened():
                 ret, frame = cap.read()
-                if ret and frame is not None:
-                    _, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 65])
-                    data = buf.tobytes()
-                    self._cam_frame_sig.emit(data)
-                    callback = self._cam_frame_callback
-                    now = time.monotonic()
-                    if (callable(callback)
-                            and now - self._cam_frame_callback_last >= self._cam_frame_callback_interval):
-                        self._cam_frame_callback_last = now
-                        try:
-                            callback(data)
-                        except Exception as callback_exc:
-                            print(f"[Camera] Live perception callback failed: {callback_exc}")
-            cap.release()
+                if not ret or frame is None:
+                    consecutive_read_failures += 1
+                    if consecutive_read_failures >= 30:
+                        print("[Camera] Stream stopped after repeated frame-capture failures.")
+                        break
+                    self._cam_stop.wait(0.05)
+                    continue
+
+                consecutive_read_failures = 0
+                ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 65])
+                if not ok:
+                    continue
+                data = buf.tobytes()
+                self._cam_frame_sig.emit(data)
+                callback = self._cam_frame_callback
+                now = time.monotonic()
+                if (callable(callback)
+                        and now - self._cam_frame_callback_last >= self._cam_frame_callback_interval):
+                    self._cam_frame_callback_last = now
+                    try:
+                        callback(data)
+                    except Exception as callback_exc:
+                        print(f"[Camera] Live perception callback failed: {callback_exc}")
         except Exception as e:
             print(f"[Camera] Stream error: {e}")
         finally:
+            if cap is not None:
+                try:
+                    cap.release()
+                except Exception:
+                    pass
             self._cam_stream_sig.emit(False)
 
     def stop_camera_stream(self) -> None:

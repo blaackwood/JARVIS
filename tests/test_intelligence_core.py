@@ -862,6 +862,8 @@ def test_mission_commander_is_available_without_external_profile_file(tmp_path):
     assert "mission_verify" in profile.instructions
     assert "mission_recovery" in profile.instructions
     assert "mission_memory" in profile.instructions
+    assert "mission_observe" in profile.tools
+    assert "mission_observe" in profile.instructions
     assert "mission_request_foreground" in profile.tools
     assert "mission_request_foreground" in profile.instructions
 
@@ -943,6 +945,7 @@ def test_hibernated_mission_worker_is_strictly_read_only(tmp_path):
     declarations = {d["name"]: d for d in tools.declarations()}
     assert "open_app" not in declarations
     assert "send_message" not in declarations
+    assert "mission_observe" in declarations
     assert declarations["calendar"]["parameters"]["properties"]["action"]["enum"] == ["events", "status"]
     assert declarations["screen_perception"]["parameters"]["properties"]["action"]["enum"] == ["inspect"]
     assert declarations["file_controller"]["parameters"]["properties"]["action"]["enum"] == [
@@ -2248,3 +2251,83 @@ def test_home_assistant_health_check_marks_truncated_inventory_as_attention():
     assert report["counts"]["inventory_truncated"] == 1
     assert report["truncated"] is True
     assert report["issues"][-1]["category"] == "inventory_truncated"
+
+
+
+def test_mission_observe_unifies_environment_sources_as_untrusted_data(monkeypatch, tmp_path):
+    captured = {}
+
+    def fake_collect_snapshot(**kwargs):
+        captured.update(kwargs)
+        return {
+            "system": {"cpu_percent": 15.0},
+            "screen": {"application": "browser.exe", "visible_controls": [{"label": "Save"}]},
+            "processes": {"top": [{"name": "browser.exe", "pid": 99}]},
+            "home": [{"entity_id": "light.office", "state": "on"}],
+            "collection": {"persistent_recording": False},
+        }
+
+    monkeypatch.setattr(
+        "core.intelligence.perception.collect_snapshot", fake_collect_snapshot
+    )
+    tools = MissionTools(tmp_path, [], task_id="mission-observe-1")
+    result = tools.execute("mission_observe", {
+        "include_screen": True,
+        "include_processes": True,
+        "include_devices": True,
+        "entity_domain": "light",
+    })
+
+    assert result.startswith("<<<UNTRUSTED source=mission-observation>>>")
+    assert captured == {
+        "include_screen": True,
+        "include_tasks": False,
+        "include_devices": True,
+        "entity_id": "",
+        "include_processes": True,
+        "include_network": False,
+        "include_screen_text": False,
+        "include_visual": False,
+        "entity_domain": "light",
+    }
+    assert "browser.exe" in result
+    assert "light.office" in result
+
+
+def test_hibernated_mission_observe_blocks_visual_frame_capture(monkeypatch, tmp_path):
+    from core.intelligence import perception
+
+    def unexpected_capture(**kwargs):
+        raise AssertionError("hibernated worker must not capture a visual frame")
+
+    monkeypatch.setattr(perception, "collect_snapshot", unexpected_capture)
+    tools = MissionTools(tmp_path, [], worker_mode=True)
+    result = tools.execute("mission_observe", {"include_visual": True})
+    assert result.startswith("status=failed ")
+    assert "unavailable while JARVIS is hibernated" in result
+
+
+def test_mission_observe_rejects_truthy_non_boolean_privacy_flags(monkeypatch, tmp_path):
+    captured = {}
+
+    def fake_collect_snapshot(**kwargs):
+        captured.update(kwargs)
+        return {"system": {"available": True}}
+
+    monkeypatch.setattr(
+        "core.intelligence.perception.collect_snapshot", fake_collect_snapshot
+    )
+    tools = MissionTools(tmp_path, [], task_id="mission-observe-bool")
+    result = tools.execute("mission_observe", {
+        "include_screen": "true",
+        "include_screen_text": 1,
+        "include_devices": "false",
+        "include_processes": 1,
+        "include_network": "yes",
+    })
+    assert result.startswith("<<<UNTRUSTED")
+    assert captured["include_screen"] is False
+    assert captured["include_screen_text"] is False
+    assert captured["include_devices"] is False
+    assert captured["include_processes"] is False
+    assert captured["include_network"] is False

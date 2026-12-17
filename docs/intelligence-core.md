@@ -5,9 +5,11 @@ The Intelligence Core joins three capabilities through one runtime:
 1. **Mission execution** — Mission Commander turns a user objective into a
    durable checklist, executes approved steps through ActionRegistry, stores
    progress and reports verified results.
-2. **Perception** — the assistant can request a fresh system snapshot and,
-   only when explicitly asked, inspect the current accessible screen or
-   Home Assistant entities.
+2. **Perception** — the assistant and Mission Commander can request a fresh,
+   structured snapshot of system metrics and, when explicitly selected, process
+   summaries, screen accessibility/text, one-frame visual analysis and Home
+   Assistant states. Explicit Live sessions can stream bounded camera/screen
+   frames plus selected context sources.
 3. **Proactive events** — user-created watches monitor a selected system
    metric, process, Home Assistant entity, whole-ecosystem Home Assistant health
    or configured MQTT device state. A health watch can announce unavailable or
@@ -41,10 +43,14 @@ engine checkpoints remain in the task's work directory. Use jarvis_intelligence
 with mission_status, mission_pause, mission_resume, mission_steer,
 mission_finish or mission_cancel to manage a mission.
 
-Mission Commander uses a dedicated tool allow-list. It can research, inspect
-the current screen through exact accessibility labels, open applications,
-work with files and code tools, and interact with supported Home Assistant
-services. It can also search the local semantic index for relevant task
+Mission Commander uses a dedicated tool allow-list. It can request a unified,
+read-only mission_observe snapshot of system metrics and explicitly selected
+process, screen, network or Home Assistant context. Screen text and one-frame
+visual analysis are separate opt-ins; hibernated workers cannot request visual
+image capture. Observations are marked as untrusted data. The commander can
+also inspect the current screen through exact accessibility labels, open
+applications, work with files and code tools, and interact with supported Home
+Assistant services. It can search the local semantic index for relevant task
 outcomes, project decisions, session summaries and saved facts. Private-memory
 search and external web research are mutually exclusive within one mission: the
 first source family used is recorded in the mission workspace and locks out the
@@ -228,7 +234,7 @@ The existing JARVIS CalDAV bridge for Apple Reminders remains separate: it publi
 
 ## Explicit live perception streams
 
-When the user explicitly requests ongoing observation, the Live engine can start a bounded camera or screen perception stream. Camera mode reuses the HUD camera capture worker and its visible preview; screen mode samples the active display. Frames are sent over the existing Gemini Live video channel at a user-selected 2-10 second interval. A periodic context packet (10-60 seconds) can add system metrics and, only when explicitly requested, up to 20 Home Assistant entity states. All observations are marked untrusted. The existing microphone path remains unchanged and retains its wake, mute, speaking/echo and push-to-talk gates; the stream never opens or unmutes a microphone. The stream stops on request, camera-preview close, session shutdown/reconnect, capture failure (screen mode), or its 30-300 second duration limit. Frames and audio are not recorded to disk. Use `start_perception_stream` / `stop_perception_stream`; unsupported local engines without vision do not receive the start tool.
+When the user explicitly requests ongoing observation, the Live engine can start a bounded camera or screen perception stream. Camera mode reuses the HUD camera capture worker and its visible preview; screen mode samples the active display. Frames are sent over the existing Gemini Live video channel at a user-selected 2-10 second interval. A periodic context packet (10-60 seconds) always contains system metrics and can separately opt in to aggregate network counters, process summaries, active-window/accessibility context, non-edit screen text and up to 20 Home Assistant entity states. Screen text, process names and device states are included only when their flags are enabled; the defaults omit them. All observations are marked untrusted. The existing microphone path remains unchanged and retains its wake, mute, speaking/echo and push-to-talk gates; the stream never opens or unmutes a microphone. Camera capture stops after repeated frame-read failures and releases the camera; the screen stream stops after three capture failures. Both stop on request, camera-preview close, session shutdown/reconnect, or their 30-300 second duration limit. Frames and audio are not recorded to disk. Use `start_perception_stream` / `stop_perception_stream`; unsupported local engines without vision do not receive the start tool.
 
 
 ## Contextual proactive watches
