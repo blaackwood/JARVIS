@@ -132,6 +132,8 @@ def jarvis_intelligence(parameters: dict, player=None) -> str:
                 cooldown_seconds=args.get("cooldown_seconds") or 300,
                 for_seconds=args.get("for_seconds") or 0,
                 mission=str(args.get("mission") or ""),
+                required_process=str(args.get("required_process") or ""),
+                minimum_battery_percent=args.get("minimum_battery_percent"),
             )
             return outcome.done("jarvis_intelligence", watch_created=watch)
 
@@ -169,7 +171,9 @@ TOOL = {
         "inspect, pause, resume, steer, finish or cancel them; observe system, process and network metrics, "
         "screen accessibility or an explicitly requested one-shot visual description, and configured home devices; "
         "create/remove/list proactive watches for CPU, memory, disk, "
-        "processes, Home Assistant entities, Home Assistant health and unified MQTT/Home Assistant ecosystem health; set a minimum sustained-condition duration, inspect watch health "
+        "processes, Home Assistant entities, Home Assistant health and unified MQTT/Home Assistant ecosystem health; "
+        "create calendar-readiness anticipation watches that combine an upcoming event with an optional required process and/or battery threshold; "
+        "set a minimum sustained-condition duration, inspect watch health "
         "and review recent events. Home Assistant watches support state comparisons for supported entities and numeric thresholds for sensor entities. Notification delivery is persisted and retried with bounded exponential backoff. "
         "A watch can optionally start a mission "
         "only when the user supplies its mission text. Watches also support a CalDAV next-event reminder "
@@ -200,14 +204,16 @@ TOOL = {
             "include_devices": {"type": "BOOLEAN"},
             "entity_id": {"type": "STRING"},
             "entity_domain": {"type": "STRING", "description": "Optional Home Assistant domain filter such as light or sensor."},
-            "source": {"type": "STRING", "enum": ["system", "process", "home_assistant", "home_assistant_health", "iot_ecosystem_health", "calendar", "mqtt"]},
-            "target": {"type": "STRING", "description": "cpu|memory|disk; process executable name; Home Assistant entity_id; ecosystem for a whole-Home-Assistant or unified IoT health watch; next_event for the CalDAV calendar; or configured MQTT device alias"},
-            "condition": {"type": "STRING", "enum": ["above", "below", "running", "stopped", "unresponsive", "equals", "not_equals", "within_minutes", "has_issues"]},
-            "value": {"type": "STRING", "description": "Expected state or numeric threshold for Home Assistant/MQTT; for home_assistant_health or iot_ecosystem_health, optional Home Assistant sensor-staleness threshold in minutes (5-10080; omit to disable); system percentage; or calendar reminder lead time in minutes (1-10080). Process unresponsive uses no value."},
+            "source": {"type": "STRING", "enum": ["system", "process", "home_assistant", "home_assistant_health", "iot_ecosystem_health", "calendar", "mqtt", "anticipation"]},
+            "target": {"type": "STRING", "description": "cpu|memory|disk; process executable name; Home Assistant entity_id; ecosystem for a whole-Home-Assistant or unified IoT health watch; next_event for a CalDAV watch; calendar_readiness for a cross-context anticipation watch; or configured MQTT device alias"},
+            "condition": {"type": "STRING", "enum": ["above", "below", "running", "stopped", "unresponsive", "equals", "not_equals", "within_minutes", "has_issues", "needs_preparation"]},
+            "value": {"type": "STRING", "description": "Expected state or numeric threshold for Home Assistant/MQTT; for home_assistant_health or iot_ecosystem_health, optional sensor-staleness threshold in minutes (5-10080; omit to disable); system percentage; calendar reminder lead time in minutes; or anticipation lead time in minutes (1-10080). Process unresponsive uses no value."},
             "name": {"type": "STRING"},
             "interval_seconds": {"type": "INTEGER"},
             "cooldown_seconds": {"type": "INTEGER"},
             "for_seconds": {"type": "INTEGER", "description": "Optional minimum time the condition must remain true before the first alert; 0 to 3600 seconds."},
+            "required_process": {"type": "STRING", "description": "For anticipation watches only: optional exact executable name that should already be running before the next calendar event, e.g. Teams.exe. Do not include a path."},
+            "minimum_battery_percent": {"type": "NUMBER", "description": "For anticipation watches only: optional minimum battery percentage (1-100) required before the next calendar event."},
             "mission": {"type": "STRING", "description": "Optional mission to start automatically when this user-created watch fires"},
             "watch_id": {"type": "STRING"},
             "limit": {"type": "INTEGER"},

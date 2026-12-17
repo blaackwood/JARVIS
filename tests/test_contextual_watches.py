@@ -571,3 +571,202 @@ def test_unified_iot_health_watch_reads_the_cross_layer_diagnostic(tmp_path, mon
     result = engine._read_source(watch)
     assert result["status"] == "healthy"
     assert calls == [360]
+
+
+
+def test_calendar_readiness_snapshot_combines_calendar_process_and_battery(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import psutil
+    from core.intelligence import caldav_calendar
+
+    now = datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)
+    event_rows = [{
+        "start": "2026-12-17T12:15:00+00:00",
+        "summary": "Project review",
+    }]
+    monkeypatch.setattr(
+        caldav_calendar,
+        "CalDAVCalendarClient",
+        lambda: SimpleNamespace(
+            list_events=lambda *_args, **_kwargs: event_rows
+        ),
+    )
+    monkeypatch.setattr(watch_engine, "_process_is_running", lambda name: False)
+    monkeypatch.setattr(
+        psutil, "sensors_battery",
+        lambda: SimpleNamespace(percent=22),
+    )
+
+    result = watch_engine._calendar_readiness_snapshot({
+        "value": 30,
+        "required_process": "Teams.exe",
+        "minimum_battery_percent": 40,
+    }, now=now)
+
+    assert result["summary"] == "Project review"
+    assert result["minutes_until"] == 15
+    assert result["within_lead"] is True
+    assert result["process_running"] is False
+    assert result["battery_percent"] == 22
+    assert "Teams.exe is not running" in result["issues"]
+    assert any("22%" in issue for issue in result["issues"])
+
+
+def test_anticipation_watch_notifies_only_when_selected_preparation_check_fails(tmp_path):
+    now = [10_000.0]
+    state = {
+        "event_key": "2026-12-17T12:15:00+00:00|Project review",
+        "summary": "Project review",
+        "start": "2026-12-17T12:15:00+00:00",
+        "minutes_until": 15,
+        "within_lead": True,
+        "issues": [],
+    }
+    engine = WatchEngine(
+        tmp_path / "watches.json",
+        probe=lambda _watch: dict(state),
+        clock=lambda: now[0],
+        autostart=False,
+    )
+    watch = engine.add(
+        source="anticipation",
+        target="calendar_readiness",
+        condition="needs_preparation",
+        value=30,
+        required_process="Teams.exe",
+        interval_seconds=10,
+    )
+
+    assert watch["required_process"] == "Teams.exe"
+    assert engine.poll_once() == []
+
+    state["issues"] = ["Teams.exe is not running"]
+    now[0] += 15
+    fired = engine.poll_once()
+
+    assert len(fired) == 1
+    assert fired[0]["source"] == "anticipation"
+    assert "Project review" in fired[0]["message"]
+    assert "Teams.exe is not running" in fired[0]["message"]
+
+
+def test_anticipation_watch_resets_for_a_different_upcoming_event_even_during_cooldown(tmp_path):
+    now = [20_000.0]
+    state = {
+        "event_key": "event-one",
+        "summary": "First meeting",
+        "start": "2026-12-17T12:15:00+00:00",
+        "minutes_until": 15,
+        "within_lead": True,
+        "issues": ["Teams.exe is not running"],
+    }
+    engine = WatchEngine(
+        tmp_path / "watches.json",
+        probe=lambda _watch: dict(state),
+        clock=lambda: now[0],
+        autostart=False,
+    )
+    engine.add(
+        source="anticipation",
+        target="calendar_readiness",
+        condition="needs_preparation",
+        value=30,
+        required_process="Teams.exe",
+        cooldown_seconds=600,
+    )
+
+    assert len(engine.poll_once()) == 1
+    state.update({
+        "event_key": "event-two",
+        "summary": "Second meeting",
+        "start": "2026-12-17T13:00:00+00:00",
+    })
+    now[0] += 30
+
+    second = engine.poll_once()
+    assert len(second) == 1
+    assert "Second meeting" in second[0]["message"]
+    assert len(engine.recent_events(10)) == 2
+
+
+@pytest.mark.parametrize("kwargs", [
+    {},
+    {"minimum_battery_percent": 0},
+    {"minimum_battery_percent": 101},
+    {"required_process": "C:\\Program Files\\Teams.exe"},
+    {"required_process": "Teams.exe", "value": 0},
+    {"required_process": "Teams.exe", "value": 10081},
+])
+def test_anticipation_watch_validates_readiness_inputs(tmp_path, kwargs):
+    engine = WatchEngine(tmp_path / "watches.json", autostart=False)
+    payload = {
+        "source": "anticipation",
+        "target": "calendar_readiness",
+        "condition": "needs_preparation",
+        "value": 30,
+    }
+    payload.update(kwargs)
+    with pytest.raises(WatchError):
+        engine.add(**payload)
+
+
+def test_intelligence_tool_schema_exposes_calendar_readiness_anticipation():
+    from actions.jarvis_intelligence import TOOL
+
+    props = TOOL["parameters"]["properties"]
+    assert "anticipation" in props["source"]["enum"]
+    assert "needs_preparation" in props["condition"]["enum"]
+    assert "calendar_readiness" in props["target"]["description"]
+    assert "required_process" in props
+    assert "minimum_battery_percent" in props
+
+
+def test_process_readiness_check_reads_only_exact_process_names(monkeypatch):
+    import psutil
+    from types import SimpleNamespace
+
+    requested = []
+
+    def process_iter(fields):
+        requested.append(fields)
+        return [
+            SimpleNamespace(info={"name": "teams.exe"}),
+            SimpleNamespace(info={"name": "browser.exe"}),
+        ]
+
+    monkeypatch.setattr(psutil, "process_iter", process_iter)
+
+    assert watch_engine._process_is_running("Teams.exe") is True
+    assert watch_engine._process_is_running("teams.exe") is True
+    assert watch_engine._process_is_running("Teams Beta.exe") is False
+    assert requested == [["name"], ["name"], ["name"]]
+
+
+def test_watch_add_action_passes_anticipation_options(monkeypatch):
+    from actions import jarvis_intelligence as action
+
+    captured = {}
+
+    class FakeWatches:
+        def add(self, **kwargs):
+            captured.update(kwargs)
+            return {"id": "anticipation-1", **kwargs}
+
+    class FakeRuntime:
+        tasks = object()
+        watches = FakeWatches()
+
+    monkeypatch.setattr(action.intelligence, "ensure", lambda _player: FakeRuntime())
+    result = action.jarvis_intelligence({
+        "action": "watch_add",
+        "source": "anticipation",
+        "target": "calendar_readiness",
+        "condition": "needs_preparation",
+        "value": "30",
+        "required_process": "Teams.exe",
+        "minimum_battery_percent": 25,
+    })
+
+    assert "status=done" in result
+    assert captured["required_process"] == "Teams.exe"
+    assert captured["minimum_battery_percent"] == 25

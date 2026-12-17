@@ -10,12 +10,12 @@ The Intelligence Core joins three capabilities through one runtime:
    summaries, screen accessibility/text, one-frame visual analysis and Home
    Assistant states. Explicit Live sessions can stream bounded camera/screen
    frames plus selected context sources.
-3. **Proactive events** — user-created watches monitor a selected system
-   metric, process, Home Assistant entity, whole-ecosystem Home Assistant health
-   or configured MQTT device state. A health watch can announce unavailable or
-   invalid device states and loss of Home Assistant connectivity. A watch can
-   announce an event and optionally start a mission whose text the user supplied
-   when creating it.
+3. **Proactive events** — user-created watches monitor selected system
+   metrics, processes, Home Assistant entities, whole-ecosystem Home Assistant
+   health or configured MQTT device state. Calendar-readiness anticipation can
+   correlate an upcoming event with a user-selected required application and/or
+   battery threshold. A watch can announce an event and optionally start a
+   mission whose text the user supplied when creating it.
 
 ## Example commands
 
@@ -28,6 +28,8 @@ The Intelligence Core joins three capabilities through one runtime:
 - "JARVIS, alert me if sensor.office_temperature rises above 27."
 - "JARVIS, run a Home Assistant health check."
 - "JARVIS, alert me if any supported home device becomes unavailable."
+- "JARVIS, before my next calendar event, warn me if Teams.exe is not running
+  or the battery is below 30%."
 - "JARVIS, when binary_sensor.front_door changes to on, start the mission
   I described in this watch."
 
@@ -243,8 +245,9 @@ Watches are user-created, persistent and opt-in. In addition to system threshold
 
 - **Windows unresponsive application windows:** select a process executable name and condition `unresponsive`. JARVIS uses Windows `IsHungAppWindow` against visible top-level windows owned by that process; it does not terminate or modify the application. This condition is rejected on non-Windows systems.
 - **Upcoming calendar events:** select source `calendar`, target `next_event`, condition `within_minutes`, and a lead time from 1 to 10,080 minutes. This requires the external read-only CalDAV calendar to be configured. It reports the nearest upcoming event and creates a normal persisted watch event; it does not modify the calendar.
+- **Calendar-readiness anticipation:** select source `anticipation`, target `calendar_readiness`, condition `needs_preparation`, and `value` as the lead time in minutes. Add at least one preparation check: `required_process` for an exact executable name (for example `Teams.exe`) and/or `minimum_battery_percent` from 1 to 100. When the next calendar event enters that lead window, JARVIS checks only the selected signals and alerts if an application is missing or the battery is below the chosen level. A different upcoming event is tracked independently, even during the prior event's cooldown. This requires the external read-only CalDAV calendar. It never opens applications, reads process command lines, controls devices or changes calendar entries.
 
-Both use the existing interval, sustained-condition, cooldown, notification retry, health and optional user-supplied mission behavior. No screen or camera capture is used by the background watch scheduler.
+These use the existing interval, sustained-condition, cooldown, notification retry, health and optional user-supplied mission behavior. No screen or camera capture is used by the background watch scheduler.
 
 Home Assistant entities can be watched from the IoT workspace after discovery or through `jarvis_intelligence`. Use source `home_assistant`, target equal to a discovered entity ID and `equals` / `not_equals` for state strings. For numeric thresholds, use `above` / `below` with a `sensor.*` entity and a finite numeric value. Unsafe domains such as locks, alarms and covers are rejected for watches. The workspace lists and removes these persistent alerts; polling uses the same scheduler, cooldown, sustained-condition and notification retry handling as other watches. These alerts never call Home Assistant services.
 
