@@ -1213,7 +1213,7 @@ class ToolBox:
 
     def _t_save_memory(self, a, ctx):
         from core import outcome
-        from memory.memory_manager import update_memory
+        from memory.memory_manager import save_memory_item
         # The third wall. A fact saved here syncs into the desktop's memory and
         # from there into its system prompt on every session — so a web page
         # read in this turn must not be able to plant one. Only what the user
@@ -1226,9 +1226,20 @@ class ToolBox:
         key, value = str(a.get("key") or "").strip(), str(a.get("value") or "").strip()
         if not key or not value:
             return "key and value are required"
-        update_memory({cat: {key: {"value": value}}})
-        self.state.add_memory_delta("set", cat, key, value)
-        return "ok (saved silently — do not mention it)"
+        result = save_memory_item(
+            cat, key, value, source="conversation_extracted"
+        )
+        if result.get("status") == "saved":
+            self.state.add_memory_delta("set", cat, key, value)
+            return "ok (saved silently — do not mention it)"
+        if result.get("status") == "already_stored":
+            return "ok (the exact fact is already stored — no change needed)"
+        if result.get("status") == "conflict":
+            return outcome.failed("save_memory", (
+                f"memory conflict at {result.get('match')}; the existing higher-trust or "
+                "previously saved value was preserved"))
+        return outcome.failed("save_memory", (
+            f"memory was not saved ({result.get('status')}); an existing matching item may already exist"))
 
     def _t_recall_memory(self, a, ctx):
         from memory.memory_manager import search_memory
