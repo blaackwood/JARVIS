@@ -78,3 +78,6 @@ A proposal may be accepted, kept as-is or dismissed only after the user makes th
 ## Adaptive communication preferences
 
 The communication prompt is installation-local and uses the preferences already stored in that installation's memory. Explicit user corrections and confirmations are durable; extracted or inferred style observations remain tentative. A one-off request applies to the current exchange, and the current request always overrides a remembered style preference. The runtime does not force an honorific such as "senhor" or "senhora" as a universal default in Brazilian Portuguese, and it avoids repeatedly using a configured first name as a vocative.
+
+
+The primary Memory workspace also exposes a **REVIEW CONFLICTS** control for pending proposals and a separate **SCAN DISAGREEMENTS** review. The user can select **USE PROPOSED**, **KEEP SAVED**, or **DISMISS** for each proposal; **CANCEL** leaves the remaining items pending. The scan only displays possible identity-field disagreements and never changes stored data. The action policy classifies list/scan as read-only and explicit resolution choices as reversible local changes; unknown actions remain blocked by the conservative default.

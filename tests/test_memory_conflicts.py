@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from actions.memory_conflicts import TOOL as MEMORY_CONFLICT_TOOL
 from memory import memory_manager as mm
 
 
@@ -160,6 +161,17 @@ class MemoryConflictTests(unittest.TestCase):
 
         self.assertNotEqual(first["conflict_id"], second["conflict_id"])
         self.assertEqual(review["pending"], 1)
+
+    def test_discovered_action_schema_and_handler_return_review_results(self):
+        self.assertEqual(MEMORY_CONFLICT_TOOL["name"], "review_memory_conflicts")
+        self.assertTrue(callable(MEMORY_CONFLICT_TOOL["handler"]))
+        with tempfile.TemporaryDirectory() as folder:
+            self._create_conflict(folder)
+            with patch.object(mm, "MEMORY_PATH", self._path(folder)):
+                result = MEMORY_CONFLICT_TOOL["handler"]({"action": "list"})
+        payload = json.loads(result)
+        self.assertEqual(payload["pending"], 1)
+        self.assertEqual(payload["conflicts"][0]["proposed_value"], "Campinas")
 
 
 if __name__ == "__main__":

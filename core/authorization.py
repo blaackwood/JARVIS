@@ -228,6 +228,14 @@ def classify_action(tool_name: str, parameters: dict | None = None) -> str:
         if code_action in {"run", "build", "auto"}:
             return "code_execution"
         return "unknown_high_impact"
+    if name == "review_memory_conflicts":
+        if action in {"", "list", "scan"}:
+            return "read_only"
+        if action in {"accept_new", "keep_existing", "dismiss"}:
+            # The caller must act only on the user's explicit choice; this
+            # changes local memory but has no external or irreversible effect.
+            return "reversible_change"
+        return "unknown_high_impact"
     if name == "iot_ecosystem_health":
         return "read_only" if action in {"", "check"} else "unknown_high_impact"
     if name == "mqtt_control":
