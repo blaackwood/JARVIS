@@ -27,7 +27,14 @@ _SERVICES = {
         "toggle": {"transition"},
     },
     "switch": {"turn_on": set(), "turn_off": set(), "toggle": set()},
-    "climate": {"set_temperature": {"temperature", "hvac_mode"}},
+    "climate": {
+        "set_temperature": {"temperature", "target_temp_high", "target_temp_low", "hvac_mode"},
+        "set_hvac_mode": {"hvac_mode"},
+        "set_fan_mode": {"fan_mode"},
+        "set_swing_mode": {"swing_mode"},
+        "set_preset_mode": {"preset_mode"},
+        "turn_on": set(), "turn_off": set(),
+    },
     "media_player": {
         "media_play": set(), "media_pause": set(), "media_next_track": set(),
         "media_previous_track": set(), "volume_set": {"volume_level"},
@@ -38,7 +45,10 @@ _SERVICES = {
     },
 }
 _SERVICE_REQUIRED = {
-    ("climate", "set_temperature"): {"temperature"},
+    ("climate", "set_hvac_mode"): {"hvac_mode"},
+    ("climate", "set_fan_mode"): {"fan_mode"},
+    ("climate", "set_swing_mode"): {"swing_mode"},
+    ("climate", "set_preset_mode"): {"preset_mode"},
     ("media_player", "volume_set"): {"volume_level"},
     ("fan", "set_percentage"): {"percentage"},
 }
@@ -86,9 +96,18 @@ def _validate_service(domain: str, service: str, entity_id: str, data: dict | No
     required = _SERVICE_REQUIRED.get((domain, service), set())
     if not required.issubset(payload):
         raise HomeAssistantError("Missing required service data: " + ", ".join(sorted(required - set(payload))))
+    if domain == "climate" and service == "set_temperature":
+        has_single = "temperature" in payload
+        has_range = {"target_temp_high", "target_temp_low"}.issubset(payload)
+        if not (has_single or has_range):
+            raise HomeAssistantError("Climate set_temperature requires temperature or both target_temp_high and target_temp_low.")
+    if domain == "climate" and {"target_temp_high", "target_temp_low"}.issubset(payload):
+        if float(payload["target_temp_high"]) <= float(payload["target_temp_low"]):
+            raise HomeAssistantError("target_temp_high must be greater than target_temp_low.")
     numeric_ranges = {
         "brightness_pct": (0, 100), "color_temp_kelvin": (1000, 20000),
         "transition": (0, 600), "temperature": (5, 35),
+        "target_temp_high": (5, 35), "target_temp_low": (5, 35),
         "volume_level": (0, 1), "percentage": (0, 100),
     }
     for key, (low, high) in numeric_ranges.items():
@@ -100,10 +119,12 @@ def _validate_service(domain: str, service: str, entity_id: str, data: dict | No
             if not low <= value <= high:
                 raise HomeAssistantError(f"{key} must be between {low} and {high}.")
             payload[key] = value
-    if "hvac_mode" in payload and str(payload["hvac_mode"]).lower() not in {
-        "heat", "cool", "auto", "off", "dry", "fan_only"
-    }:
-        raise HomeAssistantError("Unsupported HVAC mode.")
+    for key in ("hvac_mode", "fan_mode", "swing_mode", "preset_mode"):
+        if key in payload:
+            value = str(payload[key]).strip()
+            if not value or len(value) > 40 or any(ord(ch) < 32 for ch in value):
+                raise HomeAssistantError(f"{key} must be a short, plain-text value.")
+            payload[key] = value
     payload["entity_id"] = entity_id
     return payload
 
@@ -228,6 +249,59 @@ class HomeAssistantClient:
                 break
         return out
 
+    def list_alexa_targets(self, limit: int = 50) -> list[dict]:
+        """List only Alexa Devices Speak/Announce notify entities."""
+        rows = self._request("/api/states")
+        if not isinstance(rows, list):
+            raise HomeAssistantError("Home Assistant returned an unexpected state list.")
+        out = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            entity_id = str(row.get("entity_id") or "")
+            if not re.fullmatch(r"notify\.[a-zA-Z0-9_]+_(?:speak|announce)", entity_id):
+                continue
+            attrs = row.get("attributes") if isinstance(row.get("attributes"), dict) else {}
+            out.append({
+                "entity_id": entity_id,
+                "name": str(attrs.get("friendly_name") or entity_id),
+                "channel": "announce" if entity_id.endswith("_announce") else "speak",
+                "state": str(row.get("state") or ""),
+            })
+            if len(out) >= max(1, min(100, int(limit))):
+                break
+        return out
+
+    def announce_alexa(self, entity_id: str, message: str) -> dict:
+        """Ask a registered Alexa Speak/Announce target to speak plain text."""
+        entity_id = str(entity_id or "").strip()
+        if not re.fullmatch(r"notify\.[a-zA-Z0-9_]+_(?:speak|announce)", entity_id):
+            raise HomeAssistantError("Choose a discovered Alexa Speak or Announce entity.")
+        # Confirm that this is an existing target; never allow arbitrary notify services.
+        targets = {row["entity_id"] for row in self.list_alexa_targets(limit=100)}
+        if entity_id not in targets:
+            raise HomeAssistantError("That Alexa announcement target was not discovered in Home Assistant.")
+        text = str(message or "")
+        text = re.sub(r"<[^>]*>", " ", text)
+        text = "".join(ch for ch in text if ch >= " " and ord(ch) != 127)
+        text = " ".join(text.split())
+        if not text:
+            raise HomeAssistantError("Provide a non-empty announcement.")
+        if len(text) > 500:
+            raise HomeAssistantError("Alexa announcements are limited to 500 characters.")
+        self._request(
+            "/api/services/notify/send_message",
+            method="POST",
+            payload={"entity_id": entity_id, "message": text},
+        )
+        return {
+            "accepted": True,
+            "verified": False,
+            "entity_id": entity_id,
+            "message": text,
+            "verification_error": "Home Assistant accepted the announcement, but Alexa does not expose a reliable confirmation that the audio was heard.",
+        }
+
     def get_state(self, entity_id: str) -> dict:
         entity_id = str(entity_id or "").strip()
         if not _ENTITY_RE.fullmatch(entity_id):
@@ -241,7 +315,11 @@ class HomeAssistantClient:
                 "attributes": {k: v for k, v in attrs.items()
                                if k in {"temperature", "current_temperature", "unit_of_measurement",
                                         "brightness", "volume_level", "percentage",
-                                        "hvac_mode", "battery_level"}},
+                                        "hvac_mode", "hvac_modes", "hvac_action",
+                                        "fan_mode", "fan_modes", "swing_mode", "swing_modes",
+                                        "preset_mode", "preset_modes", "min_temp", "max_temp",
+                                        "target_temp_step", "target_temp_high", "target_temp_low",
+                                        "battery_level"}},
                 "last_changed": str(row.get("last_changed") or "")}
 
     def call_service(self, domain: str, service: str, entity_id: str,
@@ -268,7 +346,40 @@ class HomeAssistantClient:
         entity_id = payload["entity_id"]
         clean_data = {key: value for key, value in payload.items() if key != "entity_id"}
         before = None
-        if service == "toggle":
+        if domain == "climate":
+            before = self.get_state(entity_id)
+            attrs_before = before.get("attributes") or {}
+            option_fields = {
+                "hvac_mode": "hvac_modes",
+                "fan_mode": "fan_modes",
+                "swing_mode": "swing_modes",
+                "preset_mode": "preset_modes",
+            }
+            for requested_field, supported_field in option_fields.items():
+                requested = clean_data.get(requested_field)
+                if requested is None:
+                    continue
+                supported = attrs_before.get(supported_field)
+                if not isinstance(supported, (list, tuple)) or not supported:
+                    raise HomeAssistantError(f"The climate entity did not report supported {requested_field} values; refusing to guess.")
+                matched_option = next(
+                    (value for value in supported if str(value).casefold() == str(requested).casefold()),
+                    None,
+                )
+                if matched_option is None:
+                    choices = ", ".join(str(value) for value in supported[:12])
+                    raise HomeAssistantError(f"Unsupported {requested_field} '{requested}'. The device reports: {choices}.")
+                clean_data[requested_field] = str(matched_option)
+            for temperature_key in ("temperature", "target_temp_high", "target_temp_low"):
+                if temperature_key in clean_data:
+                    value = float(clean_data[temperature_key])
+                    minimum = attrs_before.get("min_temp")
+                    maximum = attrs_before.get("max_temp")
+                    if minimum is not None and value < float(minimum):
+                        raise HomeAssistantError(f"{temperature_key} is below this device's minimum of {minimum}.")
+                    if maximum is not None and value > float(maximum):
+                        raise HomeAssistantError(f"{temperature_key} is above this device's maximum of {maximum}.")
+        elif service == "toggle":
             try:
                 before = self.get_state(entity_id)
             except HomeAssistantError:
@@ -288,10 +399,25 @@ class HomeAssistantClient:
                 expected_state = None
             if expected_state:
                 expectations.append(("state", expected_state, "text"))
-        elif domain == "climate" and service == "set_temperature":
-            expectations.append(("temperature", clean_data["temperature"], "number"))
-            if clean_data.get("hvac_mode"):
-                expectations.append(("state", str(clean_data["hvac_mode"]).lower(), "text"))
+        elif domain == "climate":
+            if service == "set_temperature":
+                for key in ("temperature", "target_temp_high", "target_temp_low"):
+                    if key in clean_data:
+                        expectations.append((key, clean_data[key], "number"))
+                if clean_data.get("hvac_mode"):
+                    expectations.append(("state", clean_data["hvac_mode"], "text"))
+            elif service == "set_hvac_mode":
+                expectations.append(("state", clean_data["hvac_mode"], "text"))
+            elif service == "set_fan_mode":
+                expectations.append(("fan_mode", clean_data["fan_mode"], "text"))
+            elif service == "set_swing_mode":
+                expectations.append(("swing_mode", clean_data["swing_mode"], "text"))
+            elif service == "set_preset_mode":
+                expectations.append(("preset_mode", clean_data["preset_mode"], "text"))
+            elif service == "turn_off":
+                expectations.append(("state", "off", "text"))
+            elif service == "turn_on":
+                expectations.append(("state", "off", "not_off"))
         elif domain == "fan" and service == "set_percentage":
             expectations.append(("percentage", clean_data["percentage"], "number"))
         elif domain == "media_player" and service in {"media_play", "media_pause"}:
@@ -329,6 +455,8 @@ class HomeAssistantClient:
                             matched = abs(float(actual) - float(expected)) <= tolerance
                         except (TypeError, ValueError):
                             matched = False
+                    elif kind == "not_off":
+                        matched = str(actual).strip().casefold() not in {"off", "unknown", "unavailable", ""}
                     else:
                         matched = str(actual).strip().casefold() == str(expected).strip().casefold()
                     if not matched:

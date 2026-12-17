@@ -945,7 +945,7 @@ def test_hibernated_mission_worker_is_strictly_read_only(tmp_path):
         "disk_usage", "find", "info", "largest", "list", "read"
     ]
     assert declarations["home_assistant"]["parameters"]["properties"]["action"]["enum"] == [
-        "discover", "get", "list", "status"
+        "alexa_targets", "discover", "get", "list", "status"
     ]
     assert declarations["mqtt_control"]["parameters"]["properties"]["action"]["enum"] == [
         "discover", "get", "list", "status"
@@ -1113,3 +1113,228 @@ def test_watch_scheduler_can_restart_after_shutdown(tmp_path):
     assert engine.shutdown() is True
     assert engine.start() is True
     assert engine.shutdown() is True
+
+
+
+def test_home_assistant_climate_services_are_allowlisted_and_bounded():
+    assert _validate_service(
+        "climate", "set_hvac_mode", "climate.office", {"hvac_mode": "cool"}
+    ) == {"entity_id": "climate.office", "hvac_mode": "cool"}
+    assert _validate_service(
+        "climate", "set_fan_mode", "climate.office", {"fan_mode": "silent"}
+    )["fan_mode"] == "silent"
+    assert _validate_service(
+        "climate", "set_temperature", "climate.office",
+        {"target_temp_low": 18, "target_temp_high": 25},
+    )["target_temp_high"] == 25.0
+    with pytest.raises(HomeAssistantError, match="greater"):
+        _validate_service(
+            "climate", "set_temperature", "climate.office",
+            {"target_temp_low": 25, "target_temp_high": 18},
+        )
+    with pytest.raises(HomeAssistantError, match="both target_temp_high"):
+        _validate_service(
+            "climate", "set_temperature", "climate.office",
+            {"target_temp_high": 25},
+        )
+    with pytest.raises(HomeAssistantError, match="Unsupported service"):
+        _validate_service(
+            "climate", "set_fan_mode", "climate.office",
+            {"fan_mode": "turbo", "command_topic": "unsafe/topic"},
+        )
+
+
+def test_home_assistant_climate_mode_is_checked_against_device_and_verified():
+    current = {
+        "entity_id": "climate.office",
+        "state": "cool",
+        "attributes": {
+            "friendly_name": "Office AC",
+            "min_temp": 16,
+            "max_temp": 30,
+            "hvac_modes": ["off", "cool", "heat", "auto"],
+            "fan_modes": ["auto", "silent", "high"],
+            "swing_modes": ["off", "vertical", "both"],
+            "preset_modes": ["none", "sleep", "eco"],
+            "fan_mode": "auto",
+        },
+    }
+    calls = []
+
+    class Response:
+        def __init__(self, body):
+            self.body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self, _limit):
+            return json.dumps(self.body).encode("utf-8")
+
+    def opener(request, timeout):
+        calls.append((request.get_method(), request.full_url))
+        if request.get_method() == "POST":
+            payload = json.loads(request.data.decode("utf-8"))
+            current["attributes"]["fan_mode"] = payload["fan_mode"]
+            return Response([{"success": True}])
+        return Response(dict(current))
+
+    client = HomeAssistantClient(
+        base_url="http://homeassistant.local:8123",
+        token="climate-test-token",
+        opener=opener,
+    )
+    result = client.call_service_verified(
+        "climate", "set_fan_mode", "climate.office", {"fan_mode": "silent"},
+        verify_timeout=0.5, poll_interval=0.1,
+    )
+    assert result["accepted"] is True
+    assert result["verified"] is True
+    assert result["attributes"]["fan_mode"] == "silent"
+    assert calls == [
+        ("GET", "http://homeassistant.local:8123/api/states/climate.office"),
+        ("POST", "http://homeassistant.local:8123/api/services/climate/set_fan_mode"),
+        ("GET", "http://homeassistant.local:8123/api/states/climate.office"),
+    ]
+
+
+def test_home_assistant_refuses_climate_modes_not_reported_by_the_device():
+    current = {
+        "entity_id": "climate.office",
+        "state": "cool",
+        "attributes": {
+            "friendly_name": "Office AC",
+            "min_temp": 16,
+            "max_temp": 30,
+            "fan_modes": ["auto", "low"],
+        },
+    }
+    posts = []
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self, _limit):
+            return json.dumps(current).encode("utf-8")
+
+    def opener(request, timeout):
+        if request.get_method() == "POST":
+            posts.append(request.full_url)
+        return Response()
+
+    client = HomeAssistantClient(
+        base_url="http://homeassistant.local:8123",
+        token="climate-test-token",
+        opener=opener,
+    )
+    with pytest.raises(HomeAssistantError, match="reports: auto, low"):
+        client.call_service_verified(
+            "climate", "set_fan_mode", "climate.office", {"fan_mode": "turbo"}
+        )
+    assert posts == []
+
+
+def test_alexa_target_discovery_and_announcement_are_scoped_and_plain_text():
+    states = [
+        {"entity_id": "notify.study_dot_speak", "state": "unknown",
+         "attributes": {"friendly_name": "Study Dot Speak"}},
+        {"entity_id": "notify.study_dot_announce", "state": "unknown",
+         "attributes": {"friendly_name": "Study Dot Announce"}},
+        {"entity_id": "notify.general", "state": "unknown",
+         "attributes": {"friendly_name": "General notifications"}},
+        {"entity_id": "lock.front_door", "state": "locked", "attributes": {}},
+    ]
+    calls = []
+
+    class Response:
+        def __init__(self, body):
+            self.body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self, _limit):
+            return json.dumps(self.body).encode("utf-8")
+
+    def opener(request, timeout):
+        calls.append((request.get_method(), request.full_url, request.data))
+        if request.get_method() == "POST":
+            return Response([{"success": True}])
+        return Response(states)
+
+    client = HomeAssistantClient(
+        base_url="http://homeassistant.local:8123",
+        token="alexa-test-token",
+        opener=opener,
+    )
+    targets = client.list_alexa_targets()
+    assert [row["entity_id"] for row in targets] == [
+        "notify.study_dot_speak", "notify.study_dot_announce"
+    ]
+    result = client.announce_alexa(
+        "notify.study_dot_announce", "Atenção! <break time='1s'/> A porta abriu."
+    )
+    assert result["accepted"] is True
+    assert result["verified"] is False
+    payload = json.loads(calls[-1][2].decode("utf-8"))
+    assert payload == {
+        "entity_id": "notify.study_dot_announce",
+        "message": "Atenção! A porta abriu.",
+    }
+    with pytest.raises(HomeAssistantError, match="discovered"):
+        client.announce_alexa("notify.general", "Teste")
+
+
+def test_home_assistant_authorization_covers_climate_controls_and_alexa_speech():
+    for service in (
+        "set_temperature", "set_hvac_mode", "set_fan_mode", "set_swing_mode",
+        "set_preset_mode", "turn_on", "turn_off",
+    ):
+        assert classify_action("home_assistant", {
+            "action": "call", "domain": "climate", "service": service,
+        }) == "physical_device_control"
+    assert classify_action("home_assistant", {"action": "alexa_targets"}) == "read_only"
+    assert classify_action("home_assistant", {
+        "action": "announce", "entity_id": "notify.study_dot_speak",
+    }) == "physical_device_control"
+
+
+
+def test_home_assistant_alexa_actions_return_untrusted_targets_and_unverified_delivery(monkeypatch):
+    import importlib
+    action_module = importlib.import_module("actions.home_assistant")
+
+    class FakeClient:
+        def list_alexa_targets(self, limit):
+            assert limit == 50
+            return [{"entity_id": "notify.study_dot_speak", "channel": "speak"}]
+
+        def announce_alexa(self, entity_id, message):
+            assert entity_id == "notify.study_dot_speak"
+            assert message == "Cheguei."
+            return {
+                "accepted": True, "verified": False,
+                "entity_id": entity_id, "message": message,
+                "verification_error": "Playback is not confirmed.",
+            }
+
+    monkeypatch.setattr(action_module, "HomeAssistantClient", FakeClient)
+    targets = action_module.home_assistant({"action": "alexa_targets"})
+    assert targets.startswith("<<<UNTRUSTED")
+    assert "notify.study_dot_speak" in targets
+    result = action_module.home_assistant({
+        "action": "announce", "entity_id": "notify.study_dot_speak",
+        "message": "Cheguei.",
+    })
+    assert result.startswith("status=unverified action=alexa_announcement")
+    assert "NOT confirmed" in result
