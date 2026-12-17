@@ -6,7 +6,9 @@ from unittest.mock import patch
 from memory import memory_manager as mm
 
 
-PROMPT_PATH = Path(__file__).resolve().parents[1] / "core" / "prompt.txt"
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+PROMPT_PATH = PROJECT_ROOT / "core" / "prompt.txt"
+MAIN_PATH = PROJECT_ROOT / "main.py"
 
 
 class AdaptiveCommunicationTests(unittest.TestCase):
@@ -47,6 +49,23 @@ class AdaptiveCommunicationTests(unittest.TestCase):
         self.assertNotIn("detailed, friendly", first_prompt)
         self.assertIn("detailed, friendly", second_prompt)
         self.assertNotIn("concise, direct", second_prompt)
+
+    def test_runtime_address_rule_does_not_force_honorifics(self):
+        runtime = MAIN_PATH.read_text(encoding="utf-8")
+        self.assertIn("Do not default to 'senhor' or 'senhora'", runtime)
+        self.assertIn("Do not repeat the user's name as a vocative", runtime)
+        self.assertNotIn("address the user respectfully as 'senhor' by default", runtime)
+
+    def test_memory_prompt_distinguishes_durable_preferences_from_inference(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with patch.object(mm, "MEMORY_PATH", Path(folder) / "long_term.json"):
+                mm.update_memory({"preferences": {"communication_style": {
+                    "value": "Prefers concise, direct answers."
+                }}})
+                prompt = mm.format_memory_for_prompt(mm.load_memory())
+        self.assertIn("COMMUNICATION TRUST", prompt)
+        self.assertIn("tentative patterns, not permanent rules", prompt)
+        self.assertIn("Honor the current request", prompt)
 
 
 if __name__ == "__main__":

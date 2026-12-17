@@ -58,6 +58,9 @@ def _empty_memory() -> dict:
         "wishes":        {},
         "notes":         {},
         "sessions":      [],
+        # Rejected writes remain reviewable; the active fact is never changed
+        # until an explicit user correction resolves the conflict.
+        "conflicts":     [],
     }
 
 
@@ -646,6 +649,195 @@ def _normalize_fact(value: str) -> str:
     return " ".join(re.findall(r"\w+", value, flags=re.UNICODE))
 
 
+def _record_pending_memory_conflict(
+    memory: dict, category: str, key: str, existing_value: str,
+    incoming_value: str, existing_source: str, incoming_source: str,
+) -> str:
+    """Persist a rejected proposal without changing the active memory fact."""
+    rows = memory.get("conflicts")
+    if not isinstance(rows, list):
+        rows = []
+        memory["conflicts"] = rows
+    fingerprint_data = {
+        "category": category, "key": key,
+        "existing_value": existing_value, "proposed_value": incoming_value,
+    }
+    canonical = json.dumps(
+        fingerprint_data, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    )
+    conflict_id = "conf-" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+    for item in rows:
+        if isinstance(item, dict) and item.get("id") == conflict_id and item.get("status") == "pending":
+            return conflict_id
+    if any(isinstance(item, dict) and item.get("id") == conflict_id for item in rows):
+        nonce = datetime.now().astimezone().isoformat(timespec="microseconds")
+        suffix = hashlib.sha256(nonce.encode("utf-8")).hexdigest()[:6]
+        conflict_id = f"{conflict_id}-{suffix}"
+    rows.append({
+        "id": conflict_id,
+        "category": category,
+        "key": key,
+        "existing_value": existing_value,
+        "proposed_value": incoming_value,
+        "existing_source": existing_source,
+        "proposed_source": incoming_source,
+        "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "status": "pending",
+    })
+    # Preserve recent review history without allowing an unbounded side log.
+    memory["conflicts"] = rows[-200:]
+    return conflict_id
+
+
+def _close_pending_memory_conflicts(
+    memory: dict, category: str, key: str, accepted_value: str,
+    decision: str = "accepted_new",
+) -> None:
+    rows = memory.get("conflicts")
+    if not isinstance(rows, list):
+        return
+    now = datetime.now().astimezone().isoformat(timespec="seconds")
+    for item in rows:
+        if (isinstance(item, dict) and item.get("status") == "pending"
+                and item.get("category") == category and item.get("key") == key
+                and _normalize_fact(item.get("proposed_value", "")) == _normalize_fact(accepted_value)):
+            item["status"] = decision
+            item["resolved_at"] = now
+
+
+def list_memory_conflicts(*, limit: int = 30, include_resolved: bool = False) -> dict:
+    """Return persisted conflicting proposals; listing never changes memory."""
+    memory = load_memory()
+    rows = memory.get("conflicts", [])
+    if not isinstance(rows, list):
+        rows = []
+    filtered = [
+        dict(item) for item in rows
+        if isinstance(item, dict) and (include_resolved or item.get("status") == "pending")
+    ]
+    filtered.sort(key=lambda item: str(item.get("created_at") or ""), reverse=True)
+    limit = max(1, min(100, int(limit)))
+    return {
+        "total": len(filtered),
+        "pending": sum(1 for item in filtered if item.get("status") == "pending"),
+        "conflicts": filtered[:limit],
+        "truncated": len(filtered) > limit,
+    }
+
+
+def resolve_memory_conflict(
+    conflict_id: str, decision: str, *, expected_existing_value: str | None = None,
+) -> dict:
+    """Resolve a stored proposal only after the user chooses what should remain."""
+    conflict_id = str(conflict_id or "").strip()
+    decision = str(decision or "").strip().lower()
+    if decision not in {"accept_new", "keep_existing", "dismiss"}:
+        return {"status": "invalid_decision"}
+    with _lock:
+        memory = load_memory()
+        rows = memory.get("conflicts", [])
+        if not isinstance(rows, list):
+            return {"status": "not_found"}
+        conflict = next(
+            (item for item in rows if isinstance(item, dict) and item.get("id") == conflict_id),
+            None,
+        )
+        if conflict is None:
+            return {"status": "not_found"}
+        if conflict.get("status") != "pending":
+            return {"status": "already_resolved", "decision": conflict.get("status")}
+        category, key = conflict.get("category"), conflict.get("key")
+        if category not in _VALID_CATEGORIES or not _KEY_RE.fullmatch(str(key or "")):
+            return {"status": "invalid_record"}
+        current_items = memory.get(category, {})
+        current_entry = current_items.get(key) if isinstance(current_items, dict) else None
+        current_value = _entry_value(current_entry)
+        recorded_expected = str(conflict.get("existing_value") or "")
+        if (expected_existing_value is not None
+                and _normalize_fact(expected_existing_value) != _normalize_fact(recorded_expected)):
+            return {"status": "stale_review_context", "current_value": current_value}
+        if _normalize_fact(current_value) != _normalize_fact(recorded_expected):
+            conflict["status"] = "stale"
+            conflict["resolved_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
+            save_memory(memory)
+            return {"status": "stale", "current_value": current_value}
+
+        if decision == "accept_new":
+            proposed = str(conflict.get("proposed_value") or "")
+            validate_memory_item(category, key, proposed)
+            if not _recursive_update(
+                memory, {category: {key: {"value": proposed}}},
+                source="conversation_corrected",
+            ):
+                return {"status": "unchanged", "value": current_value}
+            conflict["status"] = "accepted_new"
+        elif decision == "keep_existing":
+            conflict["status"] = "kept_existing"
+        else:
+            conflict["status"] = "dismissed"
+        conflict["resolved_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
+        save_memory(memory)
+        return {
+            "status": conflict["status"],
+            "match": f"{category}/{key}",
+            "value": _entry_value(memory.get(category, {}).get(key)),
+        }
+
+
+def find_memory_conflict_candidates(*, scan_limit: int = 250) -> dict:
+    """Find differing values for the same identity attribute across categories.
+
+    This is a review suggestion only: it never edits, ranks or merges facts.
+    """
+    identity_fields = set(_IDENTITY_FIELDS)
+    entries = []
+    memory = load_memory()
+    for category in sorted(_VALID_CATEGORIES):
+        items = memory.get(category, {})
+        if not isinstance(items, dict):
+            continue
+        for key, entry in items.items():
+            normalized_key = str(key).strip().casefold()
+            if normalized_key not in identity_fields:
+                continue
+            value = _entry_value(entry)
+            if not value:
+                continue
+            provenance = _entry_provenance(entry)
+            entries.append({
+                "category": category, "key": str(key), "value": value,
+                "normalized": _normalize_fact(value),
+                "source": provenance["source"], "updated": (
+                    entry.get("updated", "") if isinstance(entry, dict) else ""
+                ),
+            })
+    entries.sort(key=lambda item: str(item["updated"] or ""), reverse=True)
+    total_entries = len(entries)
+    scanned = entries[:max(2, int(scan_limit))]
+    grouped = {}
+    for item in scanned:
+        grouped.setdefault(item["key"].casefold(), []).append(item)
+    candidates = []
+    for key, group in grouped.items():
+        for index, left in enumerate(group):
+            for right in group[index + 1:]:
+                if left["normalized"] != right["normalized"]:
+                    candidates.append({
+                        "kind": "identity_attribute_disagreement",
+                        "attribute": key,
+                        "left": {k: left[k] for k in ("category", "key", "value", "source", "updated")},
+                        "right": {k: right[k] for k in ("category", "key", "value", "source", "updated")},
+                        "resolution": "Ask the user when relevant; do not choose automatically.",
+                    })
+    return {
+        "total_entries": total_entries,
+        "scanned_entries": len(scanned),
+        "truncated": total_entries > len(scanned),
+        "total_candidates": len(candidates),
+        "candidates": candidates[:100],
+    }
+
+
 def save_memory_item(category: str, key: str, value: str, *,
                      confirm_overwrite: bool = False,
                      confirm_duplicate: bool = False,
@@ -677,16 +869,26 @@ def save_memory_item(category: str, key: str, value: str, *,
                         return {"status": "saved", "match": f"{category}/{key}", "provenance_upgraded": True}
                 return {"status": "already_stored", "match": f"{category}/{key}"}
             if incoming_rank < current_rank:
+                conflict_id = _record_pending_memory_conflict(
+                    memory, category, key, current_value, value, current_source, source
+                )
+                save_memory(memory)
                 return {
                     "status": "conflict",
+                    "conflict_id": conflict_id,
                     "match": f"{category}/{key}",
                     "existing_value": current_value,
                     "existing_source": current_source,
                     "protected": True,
                 }
             if not confirm_overwrite:
+                conflict_id = _record_pending_memory_conflict(
+                    memory, category, key, current_value, value, current_source, source
+                )
+                save_memory(memory)
                 return {
                     "status": "conflict",
+                    "conflict_id": conflict_id,
                     "match": f"{category}/{key}",
                     "existing_value": current_value,
                     "existing_source": current_source,
@@ -720,6 +922,10 @@ def save_memory_item(category: str, key: str, value: str, *,
 
         update = {category: {key: {"value": value}}}
         if _recursive_update(memory, update, source=source):
+            if confirm_overwrite:
+                _close_pending_memory_conflicts(
+                    memory, category, key, value, decision="accepted_new"
+                )
             save_memory(memory)
             return {"status": "saved", "match": f"{category}/{key}"}
         return {"status": "already_stored", "match": f"{category}/{key}"}
@@ -935,7 +1141,11 @@ def format_memory_for_prompt(memory: dict | None) -> str:
             core_lines.append(f"{label}:")
             core_lines.extend(shown[cat])
 
-    if not core_lines and not indexed:
+    has_pending_conflicts = any(
+        isinstance(item, dict) and item.get("status") == "pending"
+        for item in (memory.get("conflicts", []) or [])
+    )
+    if not core_lines and not indexed and not has_pending_conflicts:
         return ""
 
     out = [
@@ -943,8 +1153,29 @@ def format_memory_for_prompt(memory: dict | None) -> str:
         "[MEMORY TRUST: source tags describe where a fact came from, not absolute proof. "
         "Treat assistant-inferred and origin-unknown entries as tentative; imported facts may be dated; "
         "session summaries are historical. Verify changing or consequential details.]",
+        "[COMMUNICATION TRUST: explicit user corrections/confirmations are durable preferences. "
+        "Extracted or inferred style observations are tentative patterns, not permanent rules. "
+        "Honor the current request over every remembered style preference.]",
         *core_lines,
     ]
+
+    pending_conflicts = [
+        item for item in (memory.get("conflicts", []) or [])
+        if isinstance(item, dict) and item.get("status") == "pending"
+    ][:3]
+    if pending_conflicts:
+        out.append("")
+        out.append(
+            "[UNRESOLVED MEMORY CONFLICTS — the existing value was retained; the proposal "
+            "was not confirmed. Never choose between them automatically. Clarify only when relevant.]"
+        )
+        for item in pending_conflicts:
+            out.append(
+                f"- {item.get('category', 'unknown')}/{item.get('key', 'unknown')}: "
+                f"stored={str(item.get('existing_value') or '')[:160]!r}; "
+                f"proposed={str(item.get('proposed_value') or '')[:160]!r} "
+                f"(review id: {item.get('id', '')})"
+            )
 
     # 3. The index of what is on disk but not in this prompt
     if indexed:

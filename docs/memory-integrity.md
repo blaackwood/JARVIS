@@ -10,7 +10,7 @@ Session summaries and startup-briefing markers use the same protected save path.
 
 ## Invalid memory shape
 
-The live schema expects object-valued sections for `identity`, `preferences`, `projects`, `relationships`, `wishes` and `notes`, plus a list-valued `sessions` section. If an existing built-in section has the wrong type, JARVIS first preserves the original value in `long_term.json.quarantine.json`, then normalizes the live section and writes a repaired primary. The pre-repair primary remains in `.bak`.
+The live schema expects object-valued sections for `identity`, `preferences`, `projects`, `relationships`, `wishes` and `notes`, plus list-valued `sessions` and `conflicts` sections. If an existing built-in section has the wrong type, JARVIS first preserves the original value in `long_term.json.quarantine.json`, then normalizes the live section and writes a repaired primary. The pre-repair primary remains in `.bak`.
 
 Quarantine records include the section name, expected-type reason, local timestamp, source filename, original value and a SHA-256 fingerprint. Repeated encounters with the same malformed section are deduplicated. Unknown extension fields are not discarded. An optional `monitors` extension is normalized to an object when malformed.
 
@@ -65,3 +65,16 @@ The memory panel's VERIFY action asks the user to confirm the exact currently st
 The prompt and `recall_memory` surface outdated or undated facts as needing verification. Session summaries remain historical context and are not subjected to fact review intervals.
 
 Default review intervals are 90 days for projects, 180 days for wishes, 365 days for relationships and general notes, 540 days for preferences, and 730 days for identity. Age, city, job, school and language use shorter identity intervals (365 days for age and 180 days for city, job, school and language); name, birthday and nationality use 1,825 days. A fact becomes overdue at twice its review interval. These are conservative operational reminders and can be revised as the user's workflow requires.
+
+
+## Conflicting facts and review
+
+Rejected same-key writes are recorded in the local `conflicts` list with the current value, proposed value, source labels, timestamp and a stable review id. The current fact remains authoritative until the user explicitly chooses otherwise. Repeated attempts to submit the same still-pending proposal are deduplicated, and the review history is bounded to the latest 200 records.
+
+The `review_memory_conflicts` action supports read-only listing of pending proposals and a conservative scan for differing values stored under the same identity attribute in different categories. The scan is a suggestion only; it does not merge, rank or rewrite entries. It intentionally limits cross-category checks to identity fields such as name, age, city, job, school and language, because arbitrary similarly named fields can refer to different contexts.
+
+A proposal may be accepted, kept as-is or dismissed only after the user makes that choice. Accepting a proposal records it as a conversational correction. Before applying it, JARVIS checks that the current stored value still matches the value shown when the conflict was created; a stale decision is refused rather than overwriting newer data. The system never resolves contradictions by recency, confidence score or model inference alone.
+
+## Adaptive communication preferences
+
+The communication prompt is installation-local and uses the preferences already stored in that installation's memory. Explicit user corrections and confirmations are durable; extracted or inferred style observations remain tentative. A one-off request applies to the current exchange, and the current request always overrides a remembered style preference. The runtime does not force an honorific such as "senhor" or "senhora" as a universal default in Brazilian Portuguese, and it avoids repeatedly using a configured first name as a vocative.

@@ -2270,15 +2270,18 @@ class JarvisLive:
         _app_language = app_language()
         if _app_language == "pt-BR":
             _addr = (
-                "ADDRESS: In Brazilian Portuguese, address the user respectfully as 'senhor' by default. "
-                "Maintain a composed and considerate register. "
-                + (f"The configured first name is '{_user_name}'. " if _user_name else "")
+                "ADDRESS: In Brazilian Portuguese, use a natural, respectful and conversational register. "
+                "Do not default to 'senhor' or 'senhora', and do not repeat the user's name as a vocative. "
+                "Follow this installation's explicit durable communication preferences and the current request; "
+                "use a form of address only when it feels natural. "
+                + (f"The configured first name is '{_user_name}'. Use it only when natural. " if _user_name else "")
             )
         else:
             _addr = (
                 "ADDRESS: In English, use a respectful, composed and natural form of address. "
-                "Do not force honorifics into every sentence. "
-                + (f"The configured first name is '{_user_name}'. " if _user_name else "")
+                "Do not force honorifics or repeat the user's name as a vocative. "
+                "Follow this installation's explicit durable communication preferences and the current request. "
+                + (f"The configured first name is '{_user_name}'. Use it only when natural. " if _user_name else "")
             )
         identity_ctx = (
             f"[IDENTITY]\n"
