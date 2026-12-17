@@ -862,6 +862,8 @@ def test_mission_commander_is_available_without_external_profile_file(tmp_path):
     assert "mission_verify" in profile.instructions
     assert "mission_recovery" in profile.instructions
     assert "mission_memory" in profile.instructions
+    assert "mission_request_foreground" in profile.tools
+    assert "mission_request_foreground" in profile.instructions
 
 
 def test_mission_screen_interactions_block_external_commitment_buttons(tmp_path):

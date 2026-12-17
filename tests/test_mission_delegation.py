@@ -58,7 +58,7 @@ def test_web_specialist_respects_parent_private_memory_lock(tmp_path):
     assert calls == []
 
 
-def test_delegate_cannot_call_itself_or_run_in_hibernated_worker(tmp_path):
+def test_delegate_cannot_call_itself(tmp_path):
     profiles = _profile(tmp_path, "mission_commander", "notes, write_file")
     calls = []
     result = run_specialist(
@@ -69,10 +69,28 @@ def test_delegate_cannot_call_itself_or_run_in_hibernated_worker(tmp_path):
     )
     assert result.startswith("status=failed")
     assert calls == []
+
+
+def test_hibernated_worker_can_delegate_isolated_read_only_analysis(tmp_path):
+    profiles = _profile(tmp_path, "quality_reviewer", "notes, write_file, open_app")
+    calls = []
+
+    def fake_ask(system, turns, declarations):
+        calls.append((system, turns, declarations))
+        return {"text": "The draft is coherent; no blocking issue was found.", "calls": []}
+
     result = run_specialist(
         tmp_path / "mission",
-        {"agent": "quality_reviewer", "task": "Review."},
-        worker_mode=True, ask_fn=lambda *_: calls.append(True),
+        {"agent": "quality_reviewer", "task": "Review the draft."},
+        worker_mode=True, agents_dirs=[profiles], ask_fn=fake_ask,
+        log=lambda *_: None,
     )
-    assert result.startswith("status=failed")
-    assert calls == []
+
+    assert "<<<UNTRUSTED source=delegated-specialist>>>" in result
+    assert len(calls) == 1
+    names = {item["name"] for item in calls[0][2]}
+    assert names == {"notes", "write_file"}
+    assert "no desktop" in calls[0][0].lower()
+    folders = list((tmp_path / "mission" / "delegates").iterdir())
+    assert len(folders) == 1
+    assert (folders[0] / "report.md").is_file()

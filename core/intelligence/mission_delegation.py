@@ -56,10 +56,12 @@ def _profile_dirs():
 
 def run_specialist(workdir, args, *, select_context_mode=None, worker_mode=False,
                    agents_dirs=None, ask_fn=None, log=print):
-    """Run one bounded specialist loop inside the parent mission workspace."""
+    """Run one bounded specialist loop inside the parent mission workspace.
+
+    Delegation is also safe during hibernation: specialists receive TaskTools
+    only, never the live ActionRegistry or interactive device capabilities.
+    """
     args = dict(args or {})
-    if worker_mode:
-        return outcome.failed("mission_delegate", "delegation is disabled while the hibernated worker is read-only")
     agent = str(args.get("agent") or "").strip().lower()
     task = " ".join(str(args.get("task") or "").split())
     if not re.fullmatch(r"[a-z][a-z0-9_-]{1,31}", agent):

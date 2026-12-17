@@ -70,7 +70,8 @@ MISSION_COMMANDER = AgentProfile(
         "youtube_video", "video_player", "show_visual",
         "present_visual_lesson", "highlight_screen_target", "inspect_visual",
         "inspect_screen_marks", "show_screen_marks", "clear_visual",
-        "clear_screen_marks", "edit_visual", "edit_screen_marks", "mission_delegate", "send_message",
+        "clear_screen_marks", "edit_visual", "edit_screen_marks", "mission_delegate",
+        "mission_request_foreground", "send_message",
     ],
     minutes=30, rounds=100,
     instructions=(
@@ -85,7 +86,9 @@ MISSION_COMMANDER = AgentProfile(
         "anything blocked or unverified. Never send a message unless the user explicitly requested it; "
         "use send_message, which requires a one-time confirmation showing the recipient and exact text. "
         "Wait for its final result and report unverified delivery honestly. Never buy, book, publish, "
-        "handle credentials or bypass authorization."
+        "handle credentials or bypass authorization. During hibernation, delegate safe analysis through mission_delegate; "
+        "when an in-progress step truly needs the live interface, call mission_request_foreground so the task "
+        "resumes from its checkpoint after the user wakes JARVIS."
     ),
 )
 

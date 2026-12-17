@@ -70,6 +70,13 @@ def ensure(player=None, action_registry=None):
             _engine = TaskEngine(tasks_dir(), reports_dir(), [agents_dir()],
                                  notify=_notify, max_parallel=_max_parallel(),
                                  tools_factory=tools_factory)
+        # A hibernated Mission Commander may have parked at a foreground
+        # handoff. Only the live desktop attaches an ActionRegistry, so this
+        # resumes those missions after their full interactive toolset exists.
+        if _action_registry is not None:
+            resumed = _engine.resume_foreground_waiters()
+            if resumed:
+                print(f"[Tasks] resumed {len(resumed)} mission(s) after foreground handoff")
         return _engine
 
 
@@ -128,6 +135,8 @@ def _notify(event: str, task: dict | None, text: str) -> None:
         _call("write_log", f"SYS: Background task waiting for a model (quota) — {title}")
     elif event == "paused":
         _call("write_log", f"SYS: Background task paused — {title}")
+    elif event == "foreground_required":
+        _call("write_log", f"SYS: Mission waiting for the live JARVIS interface — {title}: {text[:160]}")
     elif event == "resumed":
         _call("write_log", f"SYS: Background task resumed — {title}")
     elif event == "cancelled":
