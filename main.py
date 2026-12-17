@@ -564,8 +564,12 @@ TOOL_DECLARATIONS = [
             "Camera mode shows the live camera preview on the HUD and streams sampled camera frames "
             "to the current Live model. Screen mode streams sampled screenshots. The existing microphone "
             "audio continues through this same Live session only while its normal awake/mute/push-to-talk "
-            "gates permit it; this tool never opens or unmutes a microphone. Optional system and Home "
-            "Assistant sensor context is sent as untrusted text snapshots. Nothing is recorded to disk. "
+            "gates permit it; this tool never opens or unmutes a microphone. Periodic context can include "
+            "system metrics and, only with separate opt-in flags, process summaries, aggregate network "
+            "counters, screen accessibility labels/non-edit text and Home Assistant states. Screen text, "
+            "processes, network data and device states are never included unless their flag is enabled. "
+            "These are untrusted text snapshots. Nothing "
+            "is recorded to disk. "
             "A stream auto-stops after at most 300 seconds. Use only after the user directly requests "
             "continuous observation; stop it when asked."
         ),
@@ -574,10 +578,14 @@ TOOL_DECLARATIONS = [
             "properties": {
                 "mode": {"type": "STRING", "enum": ["camera", "screen"]},
                 "frame_interval_seconds": {"type": "NUMBER", "description": "2-10 seconds between image frames; default 2."},
-                "context_interval_seconds": {"type": "NUMBER", "description": "10-60 seconds between system/sensor context snapshots; default 15."},
+                "context_interval_seconds": {"type": "NUMBER", "description": "10-60 seconds between selected system/screen/process/device context snapshots; default 15."},
                 "max_duration_seconds": {"type": "INTEGER", "description": "30-300 seconds before automatic stop; default 120."},
                 "include_devices": {"type": "BOOLEAN", "description": "Explicitly include Home Assistant entity states in periodic context snapshots."},
-                "entity_domain": {"type": "STRING", "description": "Optional Home Assistant domain filter such as sensor or binary_sensor."}
+                "entity_domain": {"type": "STRING", "description": "Optional Home Assistant domain filter such as sensor or binary_sensor."},
+                "include_processes": {"type": "BOOLEAN", "description": "Explicitly include process names, PIDs and resource use; no paths or command lines."},
+                "include_network": {"type": "BOOLEAN", "description": "Explicitly include aggregate network byte/packet counters only; no addresses or traffic contents."},
+                "include_screen_context": {"type": "BOOLEAN", "description": "Explicitly include active app/window and visible accessibility control labels in periodic context snapshots."},
+                "include_screen_text": {"type": "BOOLEAN", "description": "Explicitly include readable non-edit screen text; automatically enables screen context."}
             },
             "required": ["mode"]
         }
@@ -2879,15 +2887,22 @@ class JarvisLive:
         return (
             f"PERCEPTION_STREAM_ACTIVE: {config.mode} frames are being sent to the current Live session "
             f"every {config.frame_interval_seconds:g}s for up to {config.max_duration_seconds}s. "
-            f"System context arrives every {config.context_interval_seconds:g}s. "
-            + ("Home Assistant states are included." if config.include_devices else "Home Assistant states are not included.")
-            + " Say stop live perception or use stop_perception_stream to end it sooner."
+            f"Context arrives every {config.context_interval_seconds:g}s; "
+            + ("Home Assistant states are included. " if config.include_devices else "Home Assistant states are not included. ")
+            + ("Process summaries are included. " if config.include_processes else "Process summaries are not included. ")
+            + ("Aggregate network counters are included. " if config.include_network else "Aggregate network counters are not included. ")
+            + ("Screen accessibility context is included. " if config.include_screen_context else "Screen accessibility context is not included. ")
+            + ("Non-edit screen text is included. " if config.include_screen_text else "Non-edit screen text is not included. ")
+            + "Say stop live perception or use stop_perception_stream to end it sooner."
         )
 
     async def _run_perception_stream(self, config, session, stop_event):
         from core import outcome
         from core.intelligence.perception import collect_snapshot
-        from core.intelligence.perception_stream import microphone_audio_is_forwarded
+        from core.intelligence.perception_stream import (
+            build_stream_context,
+            microphone_audio_is_forwarded,
+        )
 
         started = time.monotonic()
         next_context = 0.0
@@ -2925,23 +2940,22 @@ class JarvisLive:
                             include_tasks=False,
                             include_devices=config.include_devices,
                             entity_domain=config.entity_domain,
+                            include_processes=config.include_processes,
+                            include_network=config.include_network,
+                            include_screen=config.include_screen_context,
+                            include_screen_text=config.include_screen_text,
                         )
-                        context = {
-                            "captured_at": snapshot.get("captured_at"),
-                            "system": snapshot.get("system"),
-                            "audio_input_active": microphone_audio_is_forwarded(
+                        context = build_stream_context(
+                            snapshot,
+                            config,
+                            microphone_audio_is_forwarded(
                                 awake=bool(self._awake),
                                 muted=bool(self.ui.muted),
                                 phone_active=bool(self._phone_active),
                                 push_to_talk_enabled=bool(self._ptt_enabled),
                                 push_to_talk_held=bool(self._ptt_held),
                             ),
-                            "camera_or_screen_mode": config.mode,
-                            "persistent_recording": False,
-                        }
-                        if config.include_devices:
-                            home = snapshot.get("home")
-                            context["home_assistant"] = home[:20] if isinstance(home, list) else home
+                        )
                         context_text = outcome.untrusted(
                             "continuous-perception-context",
                             json.dumps(context, ensure_ascii=False, default=str),
