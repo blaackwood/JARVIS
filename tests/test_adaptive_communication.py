@@ -53,7 +53,7 @@ class AdaptiveCommunicationTests(unittest.TestCase):
     def test_runtime_address_rule_does_not_force_honorifics(self):
         runtime = MAIN_PATH.read_text(encoding="utf-8")
         self.assertIn("Do not default to 'senhor' or 'senhora'", runtime)
-        self.assertIn("Do not repeat the user's name as a vocative", runtime)
+        self.assertIn("do not repeat the user's name as a vocative", runtime)
         self.assertNotIn("address the user respectfully as 'senhor' by default", runtime)
 
     def test_memory_prompt_distinguishes_durable_preferences_from_inference(self):

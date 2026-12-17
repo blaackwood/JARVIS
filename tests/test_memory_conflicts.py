@@ -91,10 +91,11 @@ class MemoryConflictTests(unittest.TestCase):
                     source="conversation_corrected",
                 )
                 review = mm.list_memory_conflicts()
+                history = mm.list_memory_conflicts(include_resolved=True)
 
         self.assertEqual(result["status"], "conflict")
         self.assertEqual(review["pending"], 0)
-        self.assertEqual(review["conflicts"][0]["status"], "accepted_new")
+        self.assertEqual(history["conflicts"][0]["status"], "accepted_new")
 
     def test_identity_scan_flags_different_values_for_same_attribute_across_categories(self):
         with tempfile.TemporaryDirectory() as folder:
