@@ -2278,7 +2278,7 @@ def test_mission_observe_unifies_environment_sources_as_untrusted_data(monkeypat
         "entity_domain": "light",
     })
 
-    assert result.startswith("<<<UNTRUSTED source=mission-environment-observation>>>")
+    assert result.startswith("<<<UNTRUSTED source=mission-observation>>>")
     assert captured == {
         "include_screen": True,
         "include_tasks": False,

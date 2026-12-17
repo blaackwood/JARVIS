@@ -406,7 +406,7 @@ class MissionTools(TaskTools):
                 entity_domain=str(args.get("entity_domain") or "").strip(),
             )
             return outcome.untrusted(
-                "mission-environment-observation",
+                "mission-observation",
                 json.dumps(snapshot, ensure_ascii=False, default=str),
             )
         except Exception as exc:
