@@ -902,6 +902,118 @@ def all_entries_for_ui() -> list[dict]:
     rows.sort(key=lambda row: (row["updated"] or "0000-00-00"), reverse=True)
     return rows
 
+def find_memory_duplicate_candidates(
+    limit: int = 40, *, scan_limit: int = 250, min_similarity: float = 0.96
+) -> dict:
+    """Return non-destructive exact/near-duplicate suggestions for stored facts.
+
+    Only durable fact categories are scanned; session summaries are historical
+    text and are intentionally excluded. Near matches require long values to
+    avoid treating short common words as duplicate facts. The newest entries
+    are scanned first when the store exceeds scan_limit.
+    """
+    memory = load_memory()
+    entries = []
+    for category in sorted(_VALID_CATEGORIES):
+        items = memory.get(category, {})
+        if not isinstance(items, dict):
+            continue
+        for key, entry in items.items():
+            value = _entry_value(entry)
+            normalized = _normalize_fact(value)
+            if not normalized:
+                continue
+            provenance = _entry_provenance(entry)
+            entries.append({
+                "category": category,
+                "key": str(key),
+                "value": value,
+                "normalized": normalized,
+                "updated": (entry.get("updated", "") if isinstance(entry, dict) else ""),
+                "source": provenance["source"],
+                "source_label": provenance["label"],
+                "confidence": provenance["confidence"],
+                "confidence_label": _confidence_label(provenance["confidence"]),
+            })
+
+    entries.sort(key=lambda item: (item["updated"] or "0000-00-00"), reverse=True)
+    total_entries = len(entries)
+    scan_limit = max(2, int(scan_limit))
+    scanned = entries[:scan_limit]
+    candidates = []
+    seen_pairs = set()
+
+    def add_candidate(left, right, kind, similarity):
+        pair = tuple(sorted((
+            (left["category"], left["key"]),
+            (right["category"], right["key"]),
+        )))
+        if pair in seen_pairs:
+            return
+        seen_pairs.add(pair)
+        def public_item(item):
+            return {key: item[key] for key in (
+                "category", "key", "value", "updated", "source",
+                "source_label", "confidence", "confidence_label",
+            )}
+        candidates.append({
+            "kind": kind,
+            "similarity": round(float(similarity), 3),
+            "left": public_item(left),
+            "right": public_item(right),
+        })
+
+    # Exact duplicates can be grouped in linear time.
+    exact_groups = {}
+    for item in scanned:
+        exact_groups.setdefault(item["normalized"], []).append(item)
+    for group in exact_groups.values():
+        if len(group) > 1:
+            for index, left in enumerate(group):
+                for right in group[index + 1:]:
+                    add_candidate(left, right, "exact", 1.0)
+
+    # Near-duplicate comparison is bounded by scan_limit and excludes exact
+    # matches already handled above.
+    from difflib import SequenceMatcher
+    try:
+        threshold = float(min_similarity)
+    except (TypeError, ValueError):
+        threshold = 0.96
+    threshold = min(1.0, max(0.90, threshold))
+    for index, left in enumerate(scanned):
+        left_norm = left["normalized"]
+        if len(left_norm) < 28:
+            continue
+        for right in scanned[index + 1:]:
+            right_norm = right["normalized"]
+            if left_norm == right_norm or len(right_norm) < 28:
+                continue
+            max_length = max(len(left_norm), len(right_norm))
+            if abs(len(left_norm) - len(right_norm)) / max_length > (1.0 - threshold):
+                continue
+            similarity = SequenceMatcher(
+                None, left_norm, right_norm, autojunk=False
+            ).ratio()
+            if similarity >= threshold:
+                add_candidate(left, right, "near", similarity)
+
+    candidates.sort(key=lambda item: (
+        -item["similarity"],
+        0 if item["kind"] == "exact" else 1,
+        item["left"]["category"],
+        item["left"]["key"],
+    ))
+    limit = max(1, int(limit))
+    return {
+        "candidates": candidates[:limit],
+        "total_candidates": len(candidates),
+        "total_entries": total_entries,
+        "scanned_entries": len(scanned),
+        "truncated": total_entries > len(scanned),
+    }
+
+
 def remember(key: str, value: str, category: str = "notes") -> str:
     valid = {"identity", "preferences", "projects", "relationships", "wishes", "notes"}
     if category not in valid:

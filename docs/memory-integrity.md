@@ -45,3 +45,11 @@ The source is assigned by trusted application call sites. The `save_memory` tool
 Older memory files remain readable and are not bulk-rewritten merely to add metadata. Until a fact is confirmed or safely re-saved from a known source, the system treats its origin as unknown. No automatic expiration is applied: a timestamp indicates when it was captured, not whether it is still true. The assistant should verify time-sensitive or changed circumstances in conversation.
 
 The local memory panel and `recall_memory` output show each entry's source and confidence classification so the assistant and user can distinguish confirmed facts from imports, historical summaries, inferences and legacy entries.
+
+## Duplicate review
+
+The persistent-memory panel offers a non-destructive duplicate review. It reports exact matches after normalization and near matches for longer facts using a conservative text-similarity threshold. Short values are only grouped when they are exact matches; they are not compared as fuzzy text because common short phrases can be misleading.
+
+The review excludes session summaries, reports the number of facts scanned, and examines at most the 250 most recently updated facts by default. When the store is larger, the UI clearly states that older facts were outside the scan. Similarity is a review signal, not proof that two entries mean the same thing.
+
+JARVIS never merges, overwrites or deletes entries during this review. The user must inspect each suggested pair and manually edit or forget entries through the existing memory controls.
