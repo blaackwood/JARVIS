@@ -668,13 +668,21 @@ class MainWindow(QMainWindow):
         box.setIcon(QMessageBox.Icon.Information)
         box.setWindowTitle(_tr("Update available"))
         box.setText(f"JARVIS {info.version} {_tr('is available.')}")
+        package_description = (
+            "Only files changed since your installed version will be downloaded. "
+            "Unchanged application files will stay in place."
+            if info.package_kind == "delta"
+            else "A complete update package will be downloaded because this version "
+                 "does not have a compatible file delta."
+        )
         box.setInformativeText(
             f"{_tr('Installed version')}: {APP_VERSION}\n\n"
+            + _tr(package_description)
+            + "\n\n"
             + _tr(
-                "The official installer will be downloaded from GitHub and verified "
-                "with SHA-256. JARVIS will then close, update and restart. "
-                "Your memory, credentials and settings will be preserved. "
-                "On macOS, an administrator approval may be requested for /Applications."
+                "The package is verified with SHA-256. JARVIS will close, apply the "
+                "update and restart. Your memory, credentials and settings will be "
+                "preserved. On macOS, administrator approval may be requested for /Applications."
             )
         )
         update_button = box.addButton(
@@ -697,9 +705,15 @@ class MainWindow(QMainWindow):
 
     def _start_update_download(self, info):
         self._pending_update_version = info.version
+        self._pending_update_info = info
         self._update_cancel_event = threading.Event()
+        download_message = (
+            "Downloading only the changed JARVIS files..."
+            if info.package_kind == "delta"
+            else "Downloading and verifying the complete JARVIS update package..."
+        )
         dialog = QProgressDialog(
-            _tr("Downloading and verifying the official JARVIS installer..."),
+            _tr(download_message),
             _tr("Cancel"), 0, 100, self,
         )
         dialog.setWindowTitle(f"{_tr('JARVIS update')} {info.version}")
@@ -750,7 +764,14 @@ class MainWindow(QMainWindow):
         try:
             from core.updater import launch_installer
 
-            launch_installer(path, self._pending_update_version)
+            info = self._pending_update_info
+            launch_installer(
+                path,
+                self._pending_update_version,
+                from_version=info.from_version,
+                package_kind=info.package_kind,
+                package_sha256=info.sha256,
+            )
         except Exception as exc:
             QMessageBox.warning(
                 self, _tr("Could not start the update"), str(exc)[:1200]

@@ -1,10 +1,11 @@
 """Verified, opt-in self-updates for Windows and macOS.
 
-Windows updates use the published Inno Setup installer. macOS updates use a
-versioned ZIP containing the matching JARVIS.app bundle and replace that bundle
-in place after the current process exits. Both paths verify GitHub's SHA-256
-asset digest before any installer is launched. Mutable user data stays outside
-the app bundle and is never included in release archives.
+Windows and macOS prefer version-matched file-level delta packages and change
+only the listed files inside the existing installation. The full Inno Setup
+installer and macOS app ZIP remain available as fallbacks for skipped versions
+or recovery. Package and per-file SHA-256 checks, path restrictions, staged
+replacements and file-level rollback protect the update. Mutable user data is
+excluded from delta operations.
 """
 from __future__ import annotations
 
@@ -63,6 +64,10 @@ class UpdateInfo:
     release_url: str
     release_notes: str = ""
     asset_name: str = "JARVIS-Setup.exe"
+    package_kind: str = "full"
+    from_version: str | None = None
+    system: str = ""
+    machine: str = ""
 
 
 def _version_tuple(value: str) -> tuple[int, int, int]:
@@ -95,6 +100,20 @@ def _asset_name_for_platform(
         return "JARVIS-Setup.exe"
     if system == "Darwin":
         return f"JARVIS-{version}-macOS-{_mac_architecture(machine)}.zip"
+    raise UpdateError(f"Automatic updates are not supported on {system}.")
+
+
+def _delta_asset_name_for_platform(
+    system: str,
+    version: str,
+    from_version: str,
+    machine: str | None = None,
+) -> str:
+    if system == "Windows":
+        return f"JARVIS-{version}-from-{from_version}-windows-x64.delta.zip"
+    if system == "Darwin":
+        arch = _mac_architecture(machine)
+        return f"JARVIS-{version}-from-{from_version}-macOS-{arch}.delta.zip"
     raise UpdateError(f"Automatic updates are not supported on {system}.")
 
 
@@ -188,18 +207,33 @@ def check_for_update(
         return None
 
     version = ".".join(str(part) for part in latest)
-    asset_name = _asset_name_for_platform(os_name, version, machine)
+    full_asset_name = _asset_name_for_platform(os_name, version, machine)
+    base_version = ".".join(str(part) for part in current)
+    delta_asset_name = _delta_asset_name_for_platform(
+        os_name, version, base_version, machine
+    )
     assets = release.get("assets")
     if not isinstance(assets, list):
         raise UpdateError("The latest release has no valid asset list.")
+
+    # Prefer a delta only when it was built from exactly this installed version.
+    # The full installer/app ZIP stays available for skipped or older releases.
     installer = next(
         (asset for asset in assets
-         if isinstance(asset, dict) and asset.get("name") == asset_name),
+         if isinstance(asset, dict) and asset.get("name") == delta_asset_name),
         None,
     )
+    package_kind = "delta" if installer is not None else "full"
+    asset_name = delta_asset_name if installer is not None else full_asset_name
+    if installer is None:
+        installer = next(
+            (asset for asset in assets
+             if isinstance(asset, dict) and asset.get("name") == full_asset_name),
+            None,
+        )
     if installer is None:
         raise UpdateError(
-            f"The latest release does not include the installer for this platform: {asset_name}."
+            f"The latest release does not include an update package for this platform: {asset_name}."
         )
 
     asset_url = str(installer.get("browser_download_url") or "")
@@ -237,6 +271,10 @@ def check_for_update(
         release_url=str(release.get("html_url") or f"https://github.com/{REPOSITORY}/releases/tag/{tag}"),
         release_notes=str(release.get("body") or "")[:6000],
         asset_name=asset_name,
+        package_kind=package_kind,
+        from_version=base_version if package_kind == "delta" else None,
+        system=os_name,
+        machine=machine or platform.machine(),
     )
 
 
@@ -293,6 +331,14 @@ def download_release_installer(
     if target.is_file():
         try:
             if target.stat().st_size == info.size and _file_sha256(target) == info.sha256:
+                if info.package_kind == "delta":
+                    from core.incremental_updater import validate_delta_archive
+                    validate_delta_archive(
+                        target, version=info.version,
+                        from_version=info.from_version or "",
+                        system=info.system or platform.system(),
+                        machine=info.machine or None,
+                    )
                 if progress:
                     progress(100)
                 return target
@@ -337,6 +383,14 @@ def download_release_installer(
             )
         if digest.hexdigest() != info.sha256:
             raise UpdateError("The installer SHA-256 checksum does not match GitHub's digest.")
+        if info.package_kind == "delta":
+            from core.incremental_updater import validate_delta_archive
+            validate_delta_archive(
+                partial, version=info.version,
+                from_version=info.from_version or "",
+                system=info.system or platform.system(),
+                machine=info.machine or None,
+            )
 
         os.replace(partial, target)
         if progress:
@@ -546,11 +600,32 @@ def launch_macos_update(
         raise UpdateError(f"Could not start the macOS app updater: {exc}") from exc
 
 
-def launch_installer(installer_path: Path | str, version: str | None = None):
-    """Start the native installer for the current platform."""
+def launch_installer(
+    installer_path: Path | str,
+    version: str | None = None,
+    from_version: str | None = None,
+    package_kind: str = "full",
+    package_sha256: str | None = None,
+):
+    """Start a full native installer or apply a version-matched file delta."""
     path = Path(installer_path).resolve()
     if not path.is_file():
         raise UpdateError("The verified JARVIS update file could not be found.")
+
+    if package_kind == "delta":
+        if (
+            not version or not from_version or path.suffix.lower() != ".zip"
+            or not re.fullmatch(r"[0-9a-f]{64}", package_sha256 or "")
+        ):
+            raise UpdateError("The verified incremental update package, checksum or base version is missing.")
+        from core.incremental_updater import (
+            launch_macos_delta_update,
+            launch_windows_delta_update,
+        )
+        if sys.platform == "win32":
+            return launch_windows_delta_update(path, version, from_version, package_sha256 or "")
+        if sys.platform == "darwin":
+            return launch_macos_delta_update(path, version, from_version, package_sha256 or "")
 
     if sys.platform == "win32":
         if path.suffix.lower() != ".exe":

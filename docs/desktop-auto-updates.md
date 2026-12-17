@@ -7,11 +7,16 @@ builds and their validations have succeeded:
 - macOS Apple Silicon: DMG installer and a versioned ZIP containing JARVIS.app.
 - macOS Intel: DMG installer and a versioned ZIP containing JARVIS.app.
 
-The application version lives in core/version.py. A stable tag such as v0.3.1
+Each release also includes version-to-version file-level delta packages for
+Windows, macOS Apple Silicon and macOS Intel. The full installers and macOS app
+ZIPs remain published as fallback and manual-recovery packages.
+
+The application version lives in core/version.py. A stable tag such as v0.3.3
 must match that version. The tag-driven workflow builds Windows and both native
-macOS architectures, verifies the installer checksums and app bundles, and then
-publishes every platform asset in a single release step. The separate manual
-macOS workflow is for build validation only; it does not publish releases.
+macOS architectures, generates deltas against the latest stable release,
+verifies the checksums and app bundles, and publishes all assets together. The
+separate manual macOS workflow is for build validation only; it does not
+publish releases.
 
 ## In-app update behavior
 
@@ -21,46 +26,69 @@ are cached for twelve hours. The tray/menu-bar menu also contains
 "Check for updates" for a manual check.
 
 An available update is offered to the user. Nothing is installed without
-confirmation. The update package is downloaded from the official JARVIS
-GitHub Release, verified against the SHA-256 digest returned by GitHub, and
-rejected when incomplete, oversized, redirected to an untrusted host or
-checksum-mismatched.
+confirmation. The updater prefers a delta package built from exactly the
+installed version. It downloads only files that are new or whose contents or
+permissions changed, plus a small manifest listing files to remove. Unchanged
+files are left in place. If the exact base-version delta is unavailable, the
+updater uses the matching full installer or app ZIP instead. Skipped versions
+never receive an incorrectly chained delta.
+
+The archive itself is verified against GitHub's SHA-256 digest. The manifest,
+platform, architecture, source/target versions, paths and individual file
+hashes are checked before changes are applied. The detached installer checks
+the package digest again after the app exits, before touching the installation.
+File replacements are staged, existing files are backed up, and failures
+trigger rollback. User data and credentials are excluded from delta operations.
 
 ### Windows
 
-The updater downloads JARVIS-Setup.exe and lets Inno Setup perform the in-place
-upgrade in the existing per-user installation directory. JARVIS is relaunched
-after the installer finishes. User memory, conversation history, credentials
-and configuration stay outside the installer payload.
+The updater applies only the changed files inside the existing per-user
+installation directory. It closes JARVIS, stages the changed files, verifies
+each payload hash, backs up files being replaced or removed, applies the
+delta, then starts JARVIS again. If an operation or immediate restart fails,
+the previous files are restored. Application memory, conversation history,
+credentials, settings, reports, workspace data and the Playwright browser cache are not part of the delta.
+Existing files under custom agents, plugins, skills and tools are never
+overwritten or removed. Newly introduced built-in files in those directories
+are added only when the destination file does not already exist.
 
 ### macOS
 
-The updater chooses the ZIP that matches the Mac's architecture:
+The updater chooses the delta that matches both the Mac's architecture and
+the installed base version:
 
-- JARVIS-<version>-macOS-arm64.zip for Apple Silicon.
-- JARVIS-<version>-macOS-x86_64.zip for Intel.
+- JARVIS-<version>-from-<base>-macOS-arm64.delta.zip for Apple Silicon.
+- JARVIS-<version>-from-<base>-macOS-x86_64.delta.zip for Intel.
 
-Before launching the updater, JARVIS checks the ZIP for path traversal,
-unexpected top-level entries, excessive expanded size, the expected bundle
-identifier and the release version recorded in Info.plist. After the current
-JARVIS process exits, the helper extracts the app, stages a replacement beside
-the installed app bundle, verifies its ad-hoc signature, and swaps it into
-place with a rollback path if the replacement fails.
+Only files under the existing JARVIS.app bundle are eligible. Existing custom
+agents, plugins, skills, tools and config files in the app's Resources folders
+are never overwritten or removed; newly introduced built-in files are added
+only if the destination does not already exist. The app's signature metadata
+is regenerated after patching and the resulting bundle is verified before
+the update is considered complete. Symbolic links are handled as links, not
+copied as regular files. Files that are unchanged are not downloaded or overwritten.
+
+The complete architecture-specific ZIP remains available when a Mac is on an
+older version for which no exact delta was built. The DMG remains the manual
+installation and recovery package.
 
 When the app is installed in a user-writable location, the replacement runs
 without elevation. If it is in a protected location such as /Applications,
-macOS requests administrator authorization before replacing the app. JARVIS
+macOS requests administrator authorization before changing the app. JARVIS
 then reopens the updated app.
 
 macOS settings, memory, credentials and other mutable state live in
 ~/Library/Application Support/JARVIS. They are not inside JARVIS.app and are
-not part of the update ZIP, so replacing the app bundle does not remove them.
+never part of either update package.
 
-## One-time migration
+## One-time migration to incremental updates
 
-The macOS release before 0.3.1 did not contain the in-app updater. Users on v0.2.1 must install v0.3.1 or newer manually once. Users on v0.3.1 can update to v0.3.2 from JARVIS.
-
-Windows v0.3.0 and newer already include the Windows updater and can update directly to v0.3.2. Users on v0.2.1 or older must install a Windows package containing the updater once.
+The updater already shipped in v0.3.2 only understands complete installers and
+app archives. Therefore, the first release that introduces delta support must
+be installed once through the existing full-package updater (or manually).
+That update installs the new delta-aware updater. Starting with the following
+release, users who are on the immediately previous version receive only the
+changed files. Users who skip a version still get a safe full-package update.
 
 ## Signing and platform notes
 
