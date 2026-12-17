@@ -187,7 +187,11 @@ options and state feedback before reporting success.
 
 action=areas/action=area_entities and action=floors/action=floor_entities
 read the Home Assistant room/floor registries and inspect supported entities
-assigned to those locations. action=area_control and action=floor_control apply
+assigned to those locations. action=health reports unavailable entities, unknown
+states, invalid numeric sensor readings and optional sensor freshness from a
+read-only state snapshot. The IoT workspace can also create an opt-in aggregate
+health watch that alerts on device-state problems or Home Assistant connectivity
+loss. action=area_control and action=floor_control apply
 one allow-listed service to one device domain in a room or on a floor (lights,
 switches, climate, fans or media players). They show the exact affected devices
 in the HUD, require confirmation, recheck location membership after approval,

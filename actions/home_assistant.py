@@ -37,6 +37,15 @@ def home_assistant(parameters: dict, player=None) -> str:
         if action == "floors":
             rows = client.list_floors(limit=max(1, min(100, int(args.get("limit") or 50))))
             return outcome.untrusted("home-assistant-floors", json.dumps(rows, ensure_ascii=False))
+        if action == "health":
+            report = client.health_check(
+                stale_after_minutes=args.get("stale_after_minutes"),
+                limit=max(1, min(1000, int(args.get("limit") or 500))),
+            )
+            return outcome.untrusted(
+                "home-assistant-ecosystem-health",
+                json.dumps(report, ensure_ascii=False),
+            )
         if action == "floor_entities":
             rows = client.list_floor_entities(
                 floor_id=str(args.get("floor_id") or ""),
@@ -135,7 +144,7 @@ def home_assistant(parameters: dict, player=None) -> str:
                 str(result.get("verification_error") or "Home Assistant accepted the service, but the device state could not be confirmed."),
                 **facts,
             )
-        return "Invalid action. Use status, discover, list, get, call, areas, area_entities, area_control, floors, floor_entities, floor_control, alexa_targets or announce."
+        return "Invalid action. Use status, discover, list, get, call, areas, area_entities, area_control, floors, floor_entities, floor_control, health, alexa_targets or announce."
     except (HomeAssistantError, TypeError, ValueError) as exc:
         return f"Home Assistant action failed: {exc}"
 
@@ -145,7 +154,7 @@ TOOL = {
     "description": (
         "Connect to the user's configured Home Assistant instance using the IoT workspace settings or legacy environment overrides. "
         "action=status checks setup; discover lists supported device entities; list shows states; get reads one entity. "
-        "action=areas and action=floors list Home Assistant locations read-only; action=area_entities and action=floor_entities list supported live entities assigned to a room or floor. "
+        "action=areas and action=floors list Home Assistant locations read-only; action=area_entities and action=floor_entities list supported live entities assigned to a room or floor. action=health reads entity states and reports unavailable, unknown, invalid numeric and optionally stale sensor readings without sending commands. "
         "action=area_control and action=floor_control apply one allow-listed service to one domain in a discovered room or floor, with a 30-device limit and per-device verification. "
         "Group controls are limited to lights, switches, climate devices, fans and media players; locks, alarms, covers, garage doors and other "
         "safety-sensitive domains are excluded. For climate devices, JARVIS supports target temperature, HVAC mode, fan mode, swing mode, presets, "
@@ -158,7 +167,7 @@ TOOL = {
     "parameters": {
         "type": "OBJECT",
         "properties": {
-            "action": {"type": "STRING", "enum": ["status", "discover", "list", "get", "call", "areas", "area_entities", "area_control", "floors", "floor_entities", "floor_control", "alexa_targets", "announce"]},
+            "action": {"type": "STRING", "enum": ["status", "discover", "list", "get", "call", "areas", "area_entities", "area_control", "floors", "floor_entities", "floor_control", "health", "alexa_targets", "announce"]},
             "domain": {"type": "STRING"},
             "area_id": {"type": "STRING"},
             "area_name": {"type": "STRING"},
@@ -167,6 +176,7 @@ TOOL = {
             "entity_id": {"type": "STRING"},
             "service": {"type": "STRING"},
             "limit": {"type": "INTEGER"},
+            "stale_after_minutes": {"type": "INTEGER", "description": "Optional sensor freshness threshold for action=health; 5 to 10080 minutes. Omit to avoid assuming that event-driven sensors are stale."},
             "message": {"type": "STRING"},
             "data": {"type": "OBJECT", "properties": {
                 "brightness_pct": {"type": "NUMBER"},
@@ -187,5 +197,5 @@ TOOL = {
     },
     "handler": home_assistant,
     "tier": "core",
-    "brief": "Read Home Assistant devices, rooms and floors; control allow-listed devices individually or by room/floor after exact-target confirmation; announce through discovered Alexa speakers.",
+    "brief": "Read Home Assistant devices, rooms, floors and ecosystem health; control allow-listed devices individually or by room/floor after exact-target confirmation; announce through discovered Alexa speakers.",
 }

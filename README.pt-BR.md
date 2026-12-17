@@ -138,9 +138,10 @@ configurações do aplicativo.
   gravação contínua; monitoramentos opt-in de CPU, memória, disco, processos e
   Home Assistant. Um alerta pode iniciar uma missão definida pelo usuário.
 - **Casa inteligente:** integração opcional com Home Assistant para descobrir
-  dispositivos, organizar aparelhos por cômodo e andar e controlar grupos
-  com prévia dos alvos, além de ar-condicionado (temperatura, modos HVAC/ventilação/
-  oscilação e presets), luzes, interruptores, mídia e ventiladores. Dispositivos
+  dispositivos, diagnosticar indisponibilidade e sensores inválidos, organizar
+  aparelhos por cômodo e andar e controlar grupos com prévia dos alvos, além de
+  ar-condicionado (temperatura, modos HVAC/ventilação/oscilação e presets),
+  luzes, interruptores, mídia e ventiladores. Dispositivos
   Echo compatíveis podem receber avisos falados pelo JARVIS; o Home Assistant
   também pode compartilhar aparelhos selecionados com a Alexa. Controles físicos
   e anúncios exigem confirmação explícita no HUD. Consulte o

@@ -43,6 +43,7 @@ class JARVISWorkspace(QWidget):
     home_assistant_area_entities_finished = pyqtSignal(str, object, str)
     home_assistant_floors_finished = pyqtSignal(object, str)
     home_assistant_floor_entities_finished = pyqtSignal(str, object, str)
+    home_assistant_health_finished = pyqtSignal(object, str)
 
     NAV = (
         ("overview", "OVERVIEW"),
@@ -80,6 +81,7 @@ class JARVISWorkspace(QWidget):
         self.home_assistant_area_entities_finished.connect(self._on_home_assistant_area_entities_finished)
         self.home_assistant_floors_finished.connect(self._on_home_assistant_floors_finished)
         self.home_assistant_floor_entities_finished.connect(self._on_home_assistant_floor_entities_finished)
+        self.home_assistant_health_finished.connect(self._on_home_assistant_health_finished)
         self.setObjectName("JarvisSystemWorkspace")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -1641,6 +1643,39 @@ class JARVISWorkspace(QWidget):
         self._iot_ha_floor_details.setPlaceholderText("Discover floors to inspect the devices assigned across their rooms.")
         floor_body.addWidget(self._iot_ha_floor_details)
 
+        health_card, health_body = self._section_card(
+            ha_body, "Ecosystem health",
+            "Run a read-only check for unavailable entities, unknown states and invalid numeric sensor readings. Sensor age is optional because event-driven sensors may not update continuously.",
+        )
+        health_row = QHBoxLayout()
+        self._iot_ha_health_button = self._action_button("RUN HEALTH CHECK", CYAN, True)
+        self._iot_ha_health_button.clicked.connect(self._iot_check_home_assistant_health)
+        health_row.addWidget(self._iot_ha_health_button)
+        self._iot_ha_health_stale = QComboBox()
+        self._iot_ha_health_stale.addItem("Ignore sensor age", 0)
+        self._iot_ha_health_stale.addItem("Older than 1 hour", 60)
+        self._iot_ha_health_stale.addItem("Older than 6 hours", 360)
+        self._iot_ha_health_stale.addItem("Older than 24 hours", 1440)
+        self._iot_ha_health_stale.addItem("Older than 7 days", 10080)
+        health_row.addWidget(self._iot_ha_health_stale, 1)
+        health_body.addLayout(health_row)
+        self._iot_ha_health_status = self._status_label(
+            "No health check has been run in this session."
+        )
+        health_body.addWidget(self._iot_ha_health_status)
+        self._iot_ha_health_details = QPlainTextEdit()
+        self._iot_ha_health_details.setReadOnly(True)
+        self._iot_ha_health_details.setMaximumHeight(190)
+        self._iot_ha_health_details.setPlaceholderText("Health check results and affected entities will appear here.")
+        health_body.addWidget(self._iot_ha_health_details)
+        self._iot_ha_health_watch_button = self._action_button("ENABLE PROACTIVE HEALTH ALERTS", VIOLET)
+        self._iot_ha_health_watch_button.clicked.connect(self._iot_ha_toggle_health_watch)
+        health_body.addWidget(self._iot_ha_health_watch_button)
+        self._iot_ha_health_watch_status = self._status_label(
+            "Proactive ecosystem alerts are opt-in and never issue device commands."
+        )
+        health_body.addWidget(self._iot_ha_health_watch_status)
+
         watch_card, watch_body = self._section_card(
             ha_body, "Proactive alerts for Home Assistant",
             "Create persistent alerts from the selected entity. State conditions work for supported entities; numeric thresholds are available for sensor entities. Alerts notify JARVIS and never control the device.",
@@ -2294,6 +2329,127 @@ class JARVISWorkspace(QWidget):
 
         threading.Thread(target=worker, daemon=True, name="jarvis-home-assistant-discovery").start()
 
+    def _iot_check_home_assistant_health(self):
+        url = self._iot_ha_url.text().strip()
+        token = self._iot_ha_token.text()
+        stale_after = int(self._iot_ha_health_stale.currentData() or 0)
+        self._iot_ha_health_button.setEnabled(False)
+        self._iot_ha_health_status.setText(
+            "Checking Home Assistant entity states. This is read-only; no device services will be called."
+        )
+        self._iot_ha_health_status.setStyleSheet(f"color:{MUTED};background:transparent;font-size:9px;")
+
+        def worker():
+            try:
+                from core.intelligence.home_assistant import HomeAssistantClient
+                client = HomeAssistantClient(base_url=url or None, token=token or None)
+                report = client.health_check(
+                    stale_after_minutes=stale_after or None,
+                    limit=500,
+                )
+                self.home_assistant_health_finished.emit(report, "")
+            except Exception as exc:
+                self.home_assistant_health_finished.emit({}, str(exc)[:220])
+
+        threading.Thread(
+            target=worker, daemon=True, name="jarvis-home-assistant-health"
+        ).start()
+
+    def _on_home_assistant_health_finished(self, report, error):
+        self._iot_ha_health_button.setEnabled(True)
+        if error:
+            self._iot_ha_health_status.setText("Health check failed: " + str(error))
+            self._iot_ha_health_status.setStyleSheet(f"color:{DANGER};background:transparent;font-size:9px;")
+            self._iot_ha_health_details.setPlainText("No health report was returned.")
+            return
+
+        report = report if isinstance(report, dict) else {}
+        counts = report.get("counts") if isinstance(report.get("counts"), dict) else {}
+        status = str(report.get("status") or "unknown").upper().replace("_", " ")
+        summary = str(report.get("summary") or "No health summary was returned.")
+        self._iot_ha_health_status.setText(f"{status}  ·  {summary}")
+        color = CYAN if status == "HEALTHY" else (MUTED if status == "NO DEVICES" else DANGER)
+        self._iot_ha_health_status.setStyleSheet(f"color:{color};background:transparent;font-size:9px;")
+
+        lines = [
+            f"Entities checked: {counts.get('total', 0)}",
+            f"Healthy: {counts.get('healthy', 0)}",
+            f"Unavailable: {counts.get('unavailable', 0)}",
+            f"Unknown: {counts.get('unknown', 0)}",
+            f"Invalid numeric sensor readings: {counts.get('invalid_sensor', 0)}",
+            f"Stale sensors: {counts.get('stale_sensor', 0)}",
+            f"Sensors without usable freshness timestamps: {counts.get('timestamp_missing', 0)}",
+            f"Affected entities: {counts.get('affected_entities', 0)}",
+        ]
+        if report.get("stale_after_minutes"):
+            lines.append(f"Freshness threshold: {report['stale_after_minutes']} minutes")
+        if report.get("truncated"):
+            lines.append("WARNING: inventory limit reached; this report may not include every supported entity.")
+        issues = report.get("issues") if isinstance(report.get("issues"), list) else []
+        if issues:
+            lines.append("")
+            lines.append("ISSUES")
+            for issue in issues[:30]:
+                if not isinstance(issue, dict):
+                    continue
+                label = str(issue.get("name") or issue.get("entity_id") or "Home Assistant")
+                entity = str(issue.get("entity_id") or "")
+                category = str(issue.get("category") or "issue").replace("_", " ")
+                message = str(issue.get("message") or "")[:180]
+                lines.append(
+                    f"[{str(issue.get('severity') or 'info').upper()}] {label}"
+                    + (f" ({entity})" if entity else "")
+                    + f" — {category}: {message}"
+                )
+            if len(issues) > 30:
+                lines.append(f"...and {len(issues) - 30} additional reported issue(s).")
+        self._iot_ha_health_details.setPlainText("\n".join(lines))
+
+    def _iot_ha_toggle_health_watch(self):
+        try:
+            engine = self._iot_ha_watch_engine()
+            existing = [
+                row for row in engine.list_watches()
+                if row.get("source") == "home_assistant_health"
+                and row.get("target") == "ecosystem"
+            ]
+            if existing:
+                removed = sum(1 for row in existing if engine.remove(str(row.get("id") or "")))
+                self._iot_ha_refresh_watches()
+                self._iot_ha_health_watch_status.setText(
+                    f"Disabled the Home Assistant ecosystem alert ({removed} watch(es) removed)."
+                )
+                self._iot_ha_health_watch_status.setStyleSheet(
+                    f"color:{MUTED};background:transparent;font-size:9px;"
+                )
+                return
+
+            stale_after = int(self._iot_ha_health_stale.currentData() or 0)
+            engine.add(
+                source="home_assistant_health",
+                target="ecosystem",
+                condition="has_issues",
+                value=stale_after or None,
+                name="Home Assistant ecosystem health",
+                interval_seconds=300,
+                cooldown_seconds=1800,
+            )
+            self._iot_ha_refresh_watches()
+            self._iot_ha_health_watch_status.setText(
+                "Proactive health alerts enabled. JARVIS checks every 5 minutes and notifies on unavailable entities, unknown states, invalid numeric readings, "
+                + (f"or sensor readings older than {stale_after} minutes." if stale_after else "or connectivity loss. Sensor-age checks are disabled.")
+            )
+            self._iot_ha_health_watch_status.setStyleSheet(
+                f"color:{CYAN};background:transparent;font-size:9px;"
+            )
+        except Exception as exc:
+            self._iot_ha_health_watch_status.setText(
+                "Could not change proactive health alerts: " + str(exc)[:180]
+            )
+            self._iot_ha_health_watch_status.setStyleSheet(
+                f"color:{DANGER};background:transparent;font-size:9px;"
+            )
+
     def _iot_discover_home_assistant_areas(self):
         url = self._iot_ha_url.text().strip()
         token = self._iot_ha_token.text()
@@ -2570,7 +2726,7 @@ class JARVISWorkspace(QWidget):
         try:
             watches = [
                 row for row in self._iot_ha_watch_engine().list_watches()
-                if row.get("source") == "home_assistant"
+                if row.get("source") in {"home_assistant", "home_assistant_health"}
             ]
         except Exception as exc:
             self._iot_ha_watch_status.setText("Alerts unavailable: " + str(exc)[:180])
@@ -2579,13 +2735,22 @@ class JARVISWorkspace(QWidget):
             self._iot_ha_watch_remove.clear()
             return
 
-        self._iot_ha_watch_summary.setPlainText(
-            "\n".join(
+        summary_rows = []
+        for row in watches:
+            if row.get("source") == "home_assistant_health":
+                threshold = row.get("value")
+                condition = "ecosystem health" + (
+                    f" · stale > {threshold} min" if threshold else " · sensor age ignored"
+                )
+            else:
+                condition = f"{row.get('condition')} {row.get('value')}"
+            summary_rows.append(
                 f"{row.get('name') or row.get('target')}  ·  {row.get('target')}  ·  "
-                f"{row.get('condition')} {row.get('value')}  ·  {row.get('health', 'watching')}"
+                f"{condition}  ·  {row.get('health', 'watching')}"
                 + (f"  ·  ERROR: {row.get('last_error')}" if row.get("last_error") else "")
-                for row in watches
-            ) or "No Home Assistant alerts configured."
+            )
+        self._iot_ha_watch_summary.setPlainText(
+            "\n".join(summary_rows) or "No Home Assistant alerts configured."
         )
         selected = self._iot_ha_watch_remove.currentData()
         self._iot_ha_watch_remove.clear()
@@ -2598,8 +2763,25 @@ class JARVISWorkspace(QWidget):
             index = self._iot_ha_watch_remove.findData(selected)
             if index >= 0:
                 self._iot_ha_watch_remove.setCurrentIndex(index)
+        health_watches = [
+            row for row in watches if row.get("source") == "home_assistant_health"
+        ]
+        entity_watches = len(watches) - len(health_watches)
+        self._iot_ha_health_watch_button.setText(
+            "DISABLE PROACTIVE HEALTH ALERTS" if health_watches
+            else "ENABLE PROACTIVE HEALTH ALERTS"
+        )
+        self._iot_ha_health_watch_status.setText(
+            "Whole-ecosystem health monitoring is enabled; no device commands are sent."
+            if health_watches else
+            "Whole-ecosystem health monitoring is disabled. Enable it to receive proactive alerts."
+        )
+        self._iot_ha_health_watch_status.setStyleSheet(
+            f"color:{CYAN if health_watches else MUTED};background:transparent;font-size:9px;"
+        )
         self._iot_ha_watch_status.setText(
-            f"{len(watches)} Home Assistant proactive alert(s) active. Alerts notify only; they do not control devices."
+            f"{entity_watches} entity alert(s) and {len(health_watches)} ecosystem health monitor(s) active. "
+            "Alerts notify only; they do not control devices."
         )
         self._iot_ha_watch_status.setStyleSheet(f"color:{CYAN if watches else MUTED};background:transparent;font-size:9px;")
 

@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import math
 import os
 import re
 import ssl
 import time
+from datetime import datetime, timezone
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -252,6 +254,227 @@ class HomeAssistantClient:
             if len(out) >= max_items:
                 break
         return out
+
+    def health_check(self, *, stale_after_minutes: int | None = None,
+                     limit: int = 500, now: datetime | None = None) -> dict:
+        """Read supported HA entities and report unavailable or unhealthy states.
+
+        Freshness checks are opt-in: event-driven sensors often update only
+        when their value changes, so the default does not call an old reading
+        stale. This method never invokes a Home Assistant service.
+        """
+        threshold = None
+        if stale_after_minutes not in (None, "", 0, "0"):
+            if isinstance(stale_after_minutes, bool) or (
+                isinstance(stale_after_minutes, float)
+                and (not math.isfinite(stale_after_minutes) or not stale_after_minutes.is_integer())
+            ) or (
+                isinstance(stale_after_minutes, str)
+                and not stale_after_minutes.strip().isdigit()
+            ):
+                raise HomeAssistantError("stale_after_minutes must be a whole number from 5 to 10080.")
+            try:
+                threshold = int(stale_after_minutes)
+            except (TypeError, ValueError, OverflowError):
+                raise HomeAssistantError("stale_after_minutes must be a whole number from 5 to 10080.") from None
+            if not 5 <= threshold <= 10080:
+                raise HomeAssistantError("stale_after_minutes must be between 5 and 10080.")
+
+        checked_at = now or datetime.now(timezone.utc)
+        if checked_at.tzinfo is None:
+            checked_at = checked_at.replace(tzinfo=timezone.utc)
+        checked_at = checked_at.astimezone(timezone.utc)
+
+        empty_counts = {
+            "total": 0,
+            "healthy": 0,
+            "unavailable": 0,
+            "unknown": 0,
+            "invalid_sensor": 0,
+            "stale_sensor": 0,
+            "timestamp_missing": 0,
+            "affected_entities": 0,
+            "inventory_truncated": 0,
+        }
+        try:
+            raw_rows = self._request("/api/states")
+        except HomeAssistantError:
+            return {
+                "connected": False,
+                "status": "disconnected",
+                "checked_at": checked_at.isoformat(),
+                "stale_after_minutes": threshold,
+                "issue_count": 1,
+                "summary": "Home Assistant could not complete the authenticated health-check request.",
+                "counts": dict(empty_counts),
+                "by_domain": {},
+                "issues": [{
+                    "category": "connection",
+                    "severity": "critical",
+                    "name": "Home Assistant connection",
+                    "message": "Home Assistant could not complete the authenticated state request.",
+                }],
+                "truncated": False,
+            }
+        if not isinstance(raw_rows, list):
+            raise HomeAssistantError("Home Assistant returned an unexpected state list.")
+
+        maximum = max(1, min(1000, int(limit)))
+        supported = []
+        truncated = False
+        for row in raw_rows:
+            if not isinstance(row, dict):
+                continue
+            entity_id = str(row.get("entity_id") or "")
+            domain = entity_id.partition(".")[0]
+            if domain not in SUPPORTED_ENTITY_DOMAINS or not _ENTITY_RE.fullmatch(entity_id):
+                continue
+            if len(supported) >= maximum:
+                truncated = True
+                break
+            supported.append(row)
+
+        counts = dict(empty_counts)
+        counts["total"] = len(supported)
+        counts["inventory_truncated"] = int(truncated)
+        per_domain = {}
+        issues = []
+        affected = set()
+        for row in supported:
+            entity_id = str(row.get("entity_id") or "")
+            domain = entity_id.partition(".")[0]
+            state = str(row.get("state") or "").strip()
+            normalized_state = state.casefold()
+            attrs = row.get("attributes") if isinstance(row.get("attributes"), dict) else {}
+            name = " ".join(str(attrs.get("friendly_name") or entity_id).split())[:120]
+            device_class = str(attrs.get("device_class") or "")[:64]
+            unit = str(attrs.get("unit_of_measurement") or "")[:32]
+            domain_counts = per_domain.setdefault(domain, {
+                "total": 0, "healthy": 0, "unavailable": 0, "unknown": 0,
+                "invalid_sensor": 0, "stale_sensor": 0, "timestamp_missing": 0,
+            })
+            domain_counts["total"] += 1
+            entity_categories = []
+
+            if normalized_state == "unavailable":
+                entity_categories.append((
+                    "unavailable", "critical",
+                    "Home Assistant currently reports this entity as unavailable.",
+                ))
+            elif normalized_state in {"", "unknown"}:
+                entity_categories.append((
+                    "unknown", "warning",
+                    "Home Assistant has no known state for this entity.",
+                ))
+            else:
+                state_class = str(attrs.get("state_class") or "").casefold()
+                if domain == "sensor" and state_class in {"measurement", "total", "total_increasing"}:
+                    try:
+                        numeric_state = float(state)
+                        if not math.isfinite(numeric_state):
+                            raise ValueError("non-finite")
+                    except (TypeError, ValueError, OverflowError):
+                        entity_categories.append((
+                            "invalid_sensor", "warning",
+                            "This numeric sensor does not currently expose a finite numeric reading.",
+                        ))
+
+                if threshold is not None and domain in {"sensor", "binary_sensor"}:
+                    raw_updated = str(row.get("last_updated") or "").strip()
+                    try:
+                        updated = datetime.fromisoformat(raw_updated.replace("Z", "+00:00"))
+                        if updated.tzinfo is None:
+                            updated = updated.replace(tzinfo=timezone.utc)
+                        age_minutes = max(
+                            0.0, (checked_at - updated.astimezone(timezone.utc)).total_seconds() / 60.0
+                        )
+                    except (TypeError, ValueError, OverflowError):
+                        age_minutes = None
+                    if age_minutes is None:
+                        entity_categories.append((
+                            "timestamp_missing", "warning",
+                            "The sensor has no usable last-updated timestamp, so freshness cannot be verified.",
+                        ))
+                    elif age_minutes >= threshold:
+                        entity_categories.append((
+                            "stale_sensor", "warning",
+                            f"The latest sensor state is {int(age_minutes)} minutes old (threshold: {threshold} minutes).",
+                        ))
+
+            if entity_categories:
+                affected.add(entity_id)
+            else:
+                counts["healthy"] += 1
+                domain_counts["healthy"] += 1
+
+            for category, severity, message in entity_categories:
+                counts[category] += 1
+                domain_counts[category] += 1
+                issues.append({
+                    "entity_id": entity_id,
+                    "name": name,
+                    "domain": domain,
+                    "state": state[:120],
+                    "category": category,
+                    "severity": severity,
+                    "message": message[:220],
+                    "device_class": device_class,
+                    "unit": unit,
+                    "last_updated": str(row.get("last_updated") or "")[:40],
+                })
+
+        counts["affected_entities"] = len(affected)
+        if truncated:
+            issues.append({
+                "category": "inventory_truncated",
+                "severity": "info",
+                "name": "Health-check inventory limit",
+                "message": f"Only the first {maximum} supported entities were checked. Increase the limit to inspect the full inventory.",
+            })
+
+        issue_count = sum(counts[key] for key in (
+            "unavailable", "unknown", "invalid_sensor", "stale_sensor", "timestamp_missing",
+        )) + int(truncated)
+        if not supported:
+            status = "no_devices"
+            summary = "Home Assistant is connected, but no supported device entities were found."
+        elif issue_count:
+            status = "attention"
+            parts = [f"{len(supported)} supported entities checked"]
+            for key, label in (
+                ("unavailable", "unavailable"),
+                ("unknown", "unknown"),
+                ("invalid_sensor", "invalid sensor readings"),
+                ("stale_sensor", "stale sensors"),
+                ("timestamp_missing", "sensors with unknown freshness"),
+            ):
+                if counts[key]:
+                    parts.append(f"{counts[key]} {label}")
+            if truncated:
+                parts.append("inventory truncated")
+            summary = "; ".join(parts) + "."
+        else:
+            status = "healthy"
+            summary = f"All {len(supported)} supported Home Assistant entities passed the selected checks."
+
+        severity_order = {"critical": 0, "warning": 1, "info": 2}
+        issues.sort(key=lambda item: (
+            severity_order.get(item.get("severity"), 3),
+            str(item.get("domain") or ""),
+            str(item.get("entity_id") or item.get("name") or ""),
+        ))
+        return {
+            "connected": True,
+            "status": status,
+            "checked_at": checked_at.isoformat(),
+            "stale_after_minutes": threshold,
+            "issue_count": issue_count,
+            "summary": summary,
+            "counts": counts,
+            "by_domain": per_domain,
+            "issues": issues[:100],
+            "truncated": truncated,
+        }
 
     def _websocket_command(self, command: dict):
         """Run one authenticated Home Assistant WebSocket command and close cleanly."""

@@ -946,7 +946,7 @@ def test_hibernated_mission_worker_is_strictly_read_only(tmp_path):
     ]
     assert declarations["home_assistant"]["parameters"]["properties"]["action"]["enum"] == [
         "alexa_targets", "area_entities", "areas", "discover",
-        "floor_entities", "floors", "get", "list", "status"
+        "floor_entities", "floors", "get", "health", "list", "status"
     ]
     assert declarations["mqtt_control"]["parameters"]["properties"]["action"]["enum"] == [
         "discover", "get", "list", "status"
@@ -1553,6 +1553,7 @@ def test_home_assistant_area_actions_are_read_only_in_hibernated_mission_worker(
     assert "area_entities" in enum
     assert "floors" in enum
     assert "floor_entities" in enum
+    assert "health" in enum
     assert "area_control" not in enum
     assert "floor_control" not in enum
 
@@ -2025,3 +2026,213 @@ def test_home_assistant_floor_control_confirmation_previews_exact_targets_and_ab
     final = pending["run"]()
     assert "floor's device list changed after confirmation" in final
     assert current["commands"] == []
+
+
+def test_home_assistant_health_check_reports_unavailable_unknown_invalid_and_stale_sensors():
+    from datetime import datetime, timezone
+
+    now = datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)
+    states = [
+        {"entity_id": "light.office", "state": "on",
+         "last_updated": "2026-12-17T11:59:00+00:00",
+         "attributes": {"friendly_name": "Office light"}},
+        {"entity_id": "switch.patio", "state": "unavailable",
+         "last_updated": "2026-12-17T11:00:00+00:00",
+         "attributes": {"friendly_name": "Patio switch"}},
+        {"entity_id": "sensor.motion_count", "state": "unknown",
+         "last_updated": "2026-12-17T11:30:00+00:00",
+         "attributes": {"friendly_name": "Motion count", "state_class": "measurement"}},
+        {"entity_id": "sensor.temperature", "state": "NaN",
+         "last_updated": "2026-12-17T11:59:00+00:00",
+         "attributes": {"friendly_name": "Temperature", "state_class": "measurement",
+                       "device_class": "temperature", "unit_of_measurement": "°C"}},
+        {"entity_id": "sensor.humidity", "state": "45",
+         "last_updated": "2026-12-17T10:00:00+00:00",
+         "attributes": {"friendly_name": "Humidity", "state_class": "measurement",
+                       "unit_of_measurement": "%"}},
+        {"entity_id": "binary_sensor.front_door", "state": "off",
+         "last_updated": "2026-12-17T10:00:00+00:00",
+         "attributes": {"friendly_name": "Front door"}},
+        {"entity_id": "lock.front_door", "state": "locked",
+         "attributes": {"friendly_name": "Front door lock"}},
+    ]
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self, _limit):
+            return json.dumps(states).encode("utf-8")
+
+    client = HomeAssistantClient(
+        base_url="http://homeassistant.local:8123",
+        token="health-token",
+        opener=lambda request, timeout: Response(),
+    )
+    report = client.health_check(stale_after_minutes=60, now=now)
+
+    assert report["connected"] is True
+    assert report["status"] == "attention"
+    assert report["counts"]["total"] == 6
+    assert report["counts"]["healthy"] == 1
+    assert report["counts"]["unavailable"] == 1
+    assert report["counts"]["unknown"] == 1
+    assert report["counts"]["invalid_sensor"] == 1
+    assert report["counts"]["stale_sensor"] == 2
+    assert report["counts"]["affected_entities"] == 5
+    assert report["issue_count"] == 5
+    assert "lock.front_door" not in {row.get("entity_id") for row in report["issues"]}
+    assert report["issues"][0]["category"] == "unavailable"
+    assert report["by_domain"]["sensor"]["stale_sensor"] == 1
+
+
+def test_home_assistant_health_check_does_not_assume_event_driven_sensors_are_stale():
+    from datetime import datetime, timezone
+
+    now = datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)
+    states = [{
+        "entity_id": "sensor.motion_last_seen",
+        "state": "occupied",
+        "last_updated": "2026-12-16T12:00:00+00:00",
+        "attributes": {"friendly_name": "Motion last seen"},
+    }]
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self, _limit):
+            return json.dumps(states).encode("utf-8")
+
+    client = HomeAssistantClient(
+        base_url="http://homeassistant.local:8123",
+        token="health-token",
+        opener=lambda request, timeout: Response(),
+    )
+    report = client.health_check(now=now)
+    assert report["status"] == "healthy"
+    assert report["counts"]["stale_sensor"] == 0
+    assert report["issues"] == []
+
+
+def test_home_assistant_health_check_reports_api_connectivity_failure_without_exception():
+    client = HomeAssistantClient(
+        base_url="http://homeassistant.local:8123",
+        token="health-token",
+    )
+    client._request = lambda *_args, **_kwargs: (_ for _ in ()).throw(
+        HomeAssistantError("HTTP 401")
+    )
+    report = client.health_check()
+    assert report["connected"] is False
+    assert report["status"] == "disconnected"
+    assert report["issue_count"] == 1
+    assert report["issues"][0]["category"] == "connection"
+    assert "401" not in report["summary"]
+
+
+@pytest.mark.parametrize("threshold", [1, 4, 10081, 60.5, "later", float("inf")])
+def test_home_assistant_health_check_rejects_invalid_sensor_freshness_thresholds(threshold):
+    client = HomeAssistantClient(
+        base_url="http://homeassistant.local:8123",
+        token="health-token",
+    )
+    with pytest.raises(HomeAssistantError, match="stale_after_minutes"):
+        client.health_check(stale_after_minutes=threshold)
+
+
+def test_home_assistant_health_action_is_read_only_and_returns_untrusted_report(monkeypatch):
+    import importlib
+    action_module = importlib.import_module("actions.home_assistant")
+
+    class FakeClient:
+        def health_check(self, stale_after_minutes, limit):
+            assert stale_after_minutes == 360
+            assert limit == 80
+            return {
+                "connected": True,
+                "status": "attention",
+                "issue_count": 1,
+                "issues": [{"entity_id": "sensor.office", "state": "unavailable"}],
+            }
+
+    monkeypatch.setattr(action_module, "HomeAssistantClient", FakeClient)
+    result = action_module.home_assistant({
+        "action": "health", "stale_after_minutes": 360, "limit": 80,
+    })
+    assert result.startswith("<<<UNTRUSTED")
+    assert "sensor.office" in result
+    assert classify_action("home_assistant", {"action": "health"}) == "read_only"
+
+
+def test_home_assistant_health_is_available_to_hibernated_read_only_worker(tmp_path):
+    tools = MissionTools(
+        tmp_path, ["home_assistant"], registry=FakeRegistry(), worker_mode=True,
+    )
+    declaration = next(row for row in tools.declarations() if row["name"] == "home_assistant")
+    enum = declaration["parameters"]["properties"]["action"]["enum"]
+    assert "health" in enum
+    assert "area_control" not in enum
+    assert "floor_control" not in enum
+
+
+def test_home_assistant_health_check_reports_empty_supported_inventory():
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self, _limit):
+            return json.dumps([
+                {"entity_id": "lock.front_door", "state": "locked", "attributes": {}},
+                {"entity_id": "alarm_control_panel.home", "state": "armed", "attributes": {}},
+            ]).encode("utf-8")
+
+    client = HomeAssistantClient(
+        base_url="http://homeassistant.local:8123",
+        token="health-token",
+        opener=lambda request, timeout: Response(),
+    )
+    report = client.health_check()
+    assert report["connected"] is True
+    assert report["status"] == "no_devices"
+    assert report["counts"]["total"] == 0
+    assert report["issue_count"] == 0
+
+
+def test_home_assistant_health_check_marks_truncated_inventory_as_attention():
+    states = [
+        {"entity_id": f"sensor.temperature_{index}", "state": str(index),
+         "attributes": {"state_class": "measurement"}}
+        for index in range(4)
+    ]
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self, _limit):
+            return json.dumps(states).encode("utf-8")
+
+    client = HomeAssistantClient(
+        base_url="http://homeassistant.local:8123",
+        token="health-token",
+        opener=lambda request, timeout: Response(),
+    )
+    report = client.health_check(limit=2)
+    assert report["status"] == "attention"
+    assert report["counts"]["total"] == 2
+    assert report["counts"]["inventory_truncated"] == 1
+    assert report["truncated"] is True
+    assert report["issues"][-1]["category"] == "inventory_truncated"
