@@ -106,6 +106,7 @@ class MainWindow(QMainWindow):
     _hibernate_sig  = pyqtSignal()       # full low-footprint hibernation
     _hibernate_prepared_sig = pyqtSignal(bool, str)  # background checkpoint result
     _mute_sig       = pyqtSignal(bool)       # thread-safe mute changes (wake detector thread)
+    _global_mute_sig = pyqtSignal()          # global F4 event from native keyboard monitor
     _content_sig    = pyqtSignal(str, str)   # (title, text) — thread-safe content display
     _visual_show_sig = pyqtSignal(object, object)  # payload, render acknowledgement
     _visual_lesson_sig = pyqtSignal(object, object)  # caption/progress, acknowledgement
@@ -452,6 +453,7 @@ class MainWindow(QMainWindow):
         self._hibernate_prepared_sig.connect(self._on_hibernate_prepared)
         self._hide_sig.connect(self._hide_hud)
         self._mute_sig.connect(self._set_muted)
+        self._global_mute_sig.connect(self._toggle_mute)
         self._content_sig.connect(self._show_content)
         self._visual_show_sig.connect(self._show_visual_board)
         self._visual_lesson_sig.connect(self._set_visual_lesson_status)
@@ -522,14 +524,45 @@ class MainWindow(QMainWindow):
         if not self._ready:
             self._show_setup()
 
-        # F4 is a system-wide mute key: poll its global Windows key state so
-        # it continues working when the HUD is minimized, hidden, or unfocused.
-        # QShortcut is window-scoped and was the cause of the foreground-only bug.
+        # F4 is a system-wide microphone-mute key on Windows and macOS.
+        # Windows polls the async key state; macOS uses a listen-only Quartz tap.
+        # The native tap observes only F4 and emits a Qt signal so the UI state
+        # is changed on the GUI thread. It never captures typed text.
         self._f4_was_down = False
         self._global_f4_tmr = QTimer(self)
         self._global_f4_tmr.timeout.connect(self._poll_global_f4)
+        self._global_mute_hook = None
+        self._f4_sc = None
         if _OS == "Windows":
             self._global_f4_tmr.start(35)
+        elif _OS == "Darwin":
+            try:
+                from core.global_mute import MacGlobalMuteHotkey
+                self._global_mute_hook = MacGlobalMuteHotkey(
+                    self._global_mute_sig.emit
+                )
+                scope = self._global_mute_hook.start()
+                if scope != "global":
+                    self._f4_sc = QShortcut(QKeySequence("F4"), self)
+                    self._f4_sc.activated.connect(self._toggle_mute)
+                    if self._global_mute_hook.failure_reason:
+                        self._log.append_log(
+                            "SYS: Global F4 mute unavailable; " +
+                            self._global_mute_hook.failure_reason
+                        )
+                else:
+                    self._log.append_log(
+                        "SYS: Global F4 microphone mute is active (listen-only)."
+                    )
+                app = QApplication.instance()
+                if app is not None:
+                    app.aboutToQuit.connect(self._stop_global_mute_hook)
+            except Exception as exc:
+                self._f4_sc = QShortcut(QKeySequence("F4"), self)
+                self._f4_sc.activated.connect(self._toggle_mute)
+                self._log.append_log(
+                    f"SYS: Global F4 mute could not start; using window shortcut: {exc}"
+                )
         sc_full = QShortcut(QKeySequence("F11"), self)
         sc_full.activated.connect(self._toggle_fullscreen)
         sc_intr = QShortcut(QKeySequence("Escape"), self)
@@ -4036,8 +4069,16 @@ class MainWindow(QMainWindow):
         if self.on_interrupt:
             self.on_interrupt()
 
+    def _stop_global_mute_hook(self):
+        hook, self._global_mute_hook = self._global_mute_hook, None
+        if hook is not None:
+            try:
+                hook.stop()
+            except Exception:
+                pass
+
     def _poll_global_f4(self):
-        """Detect F4 globally and toggle mute once per physical key press."""
+        """Detect F4 globally on Windows and toggle once per physical key press."""
         try:
             import ctypes
             down = bool(ctypes.windll.user32.GetAsyncKeyState(0x73) & 0x8000)

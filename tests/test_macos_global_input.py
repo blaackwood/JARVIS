@@ -104,6 +104,50 @@ class MacGlobalKeyboardTests(unittest.TestCase):
             detector.stop()
 
 
+class MacGlobalMuteHotkeyTests(unittest.TestCase):
+    def test_global_f4_toggles_once_per_physical_press_and_ignores_other_keys(self):
+        from core.global_mute import MacGlobalMuteHotkey
+
+        quartz, cf, captured = quartz_fakes()
+        toggles = []
+        with patch.dict(sys.modules, {"Quartz": quartz, "CoreFoundation": cf}):
+            listener = MacGlobalMuteHotkey(lambda: toggles.append("toggle"))
+            self.assertEqual(listener.start(), "global")
+            callback = captured["callback"]
+
+            # Key repeat while F4 is held must not repeatedly toggle mute.
+            callback(None, quartz.kCGEventKeyDown, {"keycode": 118}, None)
+            callback(None, quartz.kCGEventKeyDown, {"keycode": 118}, None)
+            callback(None, quartz.kCGEventKeyDown, {"keycode": 0}, None)
+            callback(None, quartz.kCGEventKeyUp, {"keycode": 118}, None)
+            callback(None, quartz.kCGEventKeyDown, {"keycode": 118}, None)
+            listener.stop()
+
+        self.assertEqual(toggles, ["toggle", "toggle"])
+        self.assertEqual(
+            captured["event_mask"],
+            (1 << quartz.kCGEventKeyDown) | (1 << quartz.kCGEventKeyUp),
+        )
+        quartz.CGEventTapCreate.assert_called_once()
+        self.assertEqual(
+            quartz.CGEventTapCreate.call_args.args[2],
+            quartz.kCGEventTapOptionListenOnly,
+        )
+        cf.CFMachPortInvalidate.assert_called_once()
+
+    def test_permission_denial_reports_input_monitoring_and_keeps_window_fallback(self):
+        from core.global_mute import MacGlobalMuteHotkey
+
+        request = Mock(return_value=True)
+        quartz, cf, _captured = quartz_fakes(tap_result=None, request=request)
+        with patch.dict(sys.modules, {"Quartz": quartz, "CoreFoundation": cf}):
+            listener = MacGlobalMuteHotkey(lambda: self.fail("must not be called"))
+            self.assertEqual(listener.start(), "window")
+            self.assertIn("Input Monitoring", listener.failure_reason)
+            self.assertIn("System Settings", listener.failure_reason)
+            request.assert_called_once_with()
+            listener.stop()
+
 class MacGlobalInkTests(unittest.TestCase):
     def test_mac_cursor_sampler_reports_global_points_without_window_focus(self):
         quartz = types.ModuleType("Quartz")
