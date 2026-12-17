@@ -81,3 +81,8 @@ The communication prompt is installation-local and uses the preferences already 
 
 
 The primary Memory workspace also exposes a **REVIEW CONFLICTS** control for pending proposals and a separate **SCAN DISAGREEMENTS** review. The user can select **USE PROPOSED**, **KEEP SAVED**, or **DISMISS** for each proposal; **CANCEL** leaves the remaining items pending. The scan only displays possible identity-field disagreements and never changes stored data. The action policy classifies list/scan as read-only and explicit resolution choices as reversible local changes; unknown actions remain blocked by the conservative default.
+
+
+## Memory health report
+
+The primary Memory workspace includes a read-only health report. It checks whether the primary store and previous-version backup are valid JSON objects, counts quarantine and corrupt-recovery sidecars, and reports stored-fact/session counts, pending conflicts and facts due for review. It returns storage metadata and static warning descriptions only; it does not display the contents of the primary memory, backups or recovery files. A fresh installation with no memory file yet is marked for review rather than treated as a corrupt store.
