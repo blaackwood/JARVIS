@@ -1,0 +1,19 @@
+{
+  "name": "JARVIS",
+  "subtitle": "Atualizações oficiais do JARVIS para iPhone",
+  "description": "Fonte oficial do JARVIS Companion. Novas versões são publicadas automaticamente pelo pipeline do projeto.",
+  "website": "https://github.com/blaackwood/JARVIS",
+  "nsfw": false,
+  "apps": [
+    {
+      "name": "JARVIS",
+      "bundleIdentifier": "com.blaackwood.jarvis",
+      "developerName": "JARVIS Project",
+      "subtitle": "Seu assistente JARVIS no iPhone",
+      "localizedDescription": "Companion nativo do JARVIS para iPhone. Conecta ao seu JARVIS na nuvem, mantém conversas por dispositivo e oferece interação por voz em primeiro plano.",
+      "category": "utilities",
+      "versions": []
+    }
+  ],
+  "news": []
+}

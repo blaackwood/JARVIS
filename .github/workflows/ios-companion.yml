@@ -1,0 +1,185 @@
+name: iOS companion
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "ios/**"
+      - "altstore-source.json"
+      - "scripts/update_altstore_source.py"
+      - "core/cloud.py"
+      - "plugins/cloud_agent.py"
+      - "tests/test_cloud_mobile_api.py"
+      - "tests/test_altstore_source.py"
+      - "docs/ios-companion.md"
+      - ".github/workflows/ios-companion.yml"
+      - ".github/workflows/ci-tests.yml"
+  pull_request:
+    paths:
+      - "ios/**"
+      - "altstore-source.json"
+      - "scripts/update_altstore_source.py"
+      - "core/cloud.py"
+      - "plugins/cloud_agent.py"
+      - "tests/test_cloud_mobile_api.py"
+      - "tests/test_altstore_source.py"
+      - "docs/ios-companion.md"
+      - ".github/workflows/ios-companion.yml"
+      - ".github/workflows/ci-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    name: Build iOS companion and test pairing core
+    runs-on: macos-26
+    timeout-minutes: 25
+    outputs:
+      app_version: ${{ steps.metadata.outputs.version }}
+      build_version: ${{ steps.metadata.outputs.build_version }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate --spec ios/project.yml --project ios
+
+      - name: Build iOS Simulator app
+        run: |
+          xcodebuild \
+            -project ios/JARVIS.xcodeproj \
+            -scheme JARVIS \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build/ios-simulator \
+            CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Build unsigned iPhone app
+        run: |
+          xcodebuild \
+            -project ios/JARVIS.xcodeproj \
+            -scheme JARVIS \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/ios-device \
+            CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package and verify unsigned IPA
+        id: metadata
+        run: |
+          set -euo pipefail
+          APP_PATH="build/ios-device/Build/Products/Release-iphoneos/JARVIS.app"
+          INFO_PLIST="$APP_PATH/Info.plist"
+          test -d "$APP_PATH"
+          VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$INFO_PLIST")
+          BUILD_VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$INFO_PLIST")
+          BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$INFO_PLIST")
+          MIN_OS=$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$INFO_PLIST")
+          test -n "$VERSION"
+          test "$BUILD_VERSION" = "$GITHUB_RUN_NUMBER"
+          test "$BUNDLE_ID" = "com.blaackwood.jarvis"
+          test "$MIN_OS" = "16.0"
+          mkdir -p build/ipa/Payload
+          ditto "$APP_PATH" build/ipa/Payload/JARVIS.app
+          (cd build/ipa && zip -qry ../JARVIS.ipa Payload)
+          test -s build/JARVIS.ipa
+          unzip -l build/JARVIS.ipa | grep -q 'Payload/JARVIS.app/Info.plist'
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "build_version=$BUILD_VERSION" >> "$GITHUB_OUTPUT"
+          echo "Unsigned IPA ready: $VERSION (build $BUILD_VERSION)"
+          shasum -a 256 build/JARVIS.ipa
+
+      - name: Upload unsigned iPhone IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: JARVIS-iOS-unsigned-IPA
+          path: build/JARVIS.ipa
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Run pairing unit tests on macOS
+        run: swift test --package-path ios
+
+  mobile-backend:
+    name: Test mobile API, AltStore metadata and conversations
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
+        run: python -m pip install --upgrade pip pytest
+
+      - name: Run mobile API and AltStore source tests
+        run: python -m pytest -q tests/test_cloud_mobile_api.py tests/test_cloud_credential_isolation.py tests/test_altstore_source.py
+
+  publish-ios-release:
+    name: Publish iPhone IPA and update LiveContainer/AltStore source
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [ios, mobile-backend]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python for catalog publishing
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download unsigned iPhone IPA
+        uses: actions/download-artifact@v4
+        with:
+          name: JARVIS-iOS-unsigned-IPA
+          path: build
+
+      - name: Publish release and update source catalog
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_VERSION: ${{ needs.ios.outputs.app_version }}
+          BUILD_VERSION: ${{ needs.ios.outputs.build_version }}
+        run: |
+          set -euo pipefail
+          IPA_PATH="build/JARVIS.ipa"
+          test -s "$IPA_PATH"
+          TAG="ios-v$APP_VERSION-$BUILD_VERSION"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$IPA_PATH" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" "$IPA_PATH" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "JARVIS iOS $APP_VERSION (build $BUILD_VERSION)" \
+              --notes "Unsigned iPhone IPA distributed through the LiveContainer/AltStore-compatible source catalog, which this workflow updates automatically."
+          fi
+          DOWNLOAD_URL="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/JARVIS.ipa"
+          python scripts/update_altstore_source.py \
+            --source altstore-source.json \
+            --ipa "$IPA_PATH" \
+            --download-url "$DOWNLOAD_URL" \
+            --version "$APP_VERSION" \
+            --build-version "$BUILD_VERSION" \
+            --description "Atualização automática do JARVIS para iPhone (build $BUILD_VERSION)."
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add altstore-source.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(ios): update AltStore catalog to $APP_VERSION ($BUILD_VERSION)"
+            git push origin HEAD:main
+          fi

@@ -431,8 +431,8 @@ PLUGIN_SETTINGS = {
     "title": "JARVIS cloud link",
     "fields": [
         {
-            "key": "pair_code", "label": "Legacy pairing code (optional)",
-            "type": "password", "placeholder": "jarvis://host:port/secret#certificate-fingerprint",
+            "key": "pair_code", "label": "Cloud pairing code (optional)",
+            "type": "password", "placeholder": "jarvis-cloud://host:port/secret#certificate-fingerprint",
         },
         {
             "key": "worker_url", "label": "Cloudflare Worker HTTPS URL",

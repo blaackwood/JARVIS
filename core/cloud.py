@@ -97,6 +97,7 @@ DEFAULT_PORT = 7443
 API_VERSION = "v1"
 POLL_SECONDS = 25
 MAX_BODY = 12_000_000
+MAX_MOBILE_DEVICES = 12
 
 INSTALL_DIR = Path("/opt/jarvis-cloud")
 SERVICE_USER = "jarvis"
@@ -279,6 +280,22 @@ def _cert_with_cryptography(cert_path: Path, key_path: Path, host: str) -> None:
                                            serialization.PrivateFormat.PKCS8,
                                            serialization.NoEncryption()))
     cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+
+
+MOBILE_API_ROUTES = frozenset({"mobile/hello", "mobile/chat", "mobile/history", "mobile/events", "mobile/unpair"})
+
+
+def authenticate_api_request(state, route: str, authorization: str = "",
+                              mobile_token: str = "", admin_secret: str = "") -> dict | None:
+    """Authenticate a root client or one narrowly scoped paired mobile device."""
+    if route in MOBILE_API_ROUTES:
+        device = state.authenticate_mobile_device(mobile_token)
+        if device is None:
+            raise LinkError("mobile device is not paired or has been revoked", 401)
+        return device
+    if not authorization.startswith("Bearer ") or not secret_matches(authorization[7:], admin_secret):
+        raise LinkError("unauthorized", 401)
+    return None
 
 
 class LinkError(RuntimeError):
@@ -708,6 +725,8 @@ class CloudState:
         self._deltas = _Doc(d / "memory_deltas.json", {"seq": 0, "items": []})
         self._history = _Doc(d / "history.json", {})
         self._activity = _Doc(d / "activity.json", [])
+        self._mobile_devices = _Doc(d / "mobile_devices.json", {})
+        self._mobile_events = _Doc(d / "mobile_events.json", {})
         self.brief = _Doc(d / "briefing.json", {})
         # Wakes a desktop long-poll the moment there is something for it.
         self.changed = threading.Condition()
@@ -896,6 +915,90 @@ class CloudState:
             cut += 1
         self._history.update(lambda doc: doc.__setitem__(conv, turns[cut:]))
 
+    # Paired mobile clients get their own revocable bearer token. The root
+    # link secret is used only once during registration and is never stored
+    # on the phone.
+    def register_mobile_device(self, name: str, platform_name: str = "ios") -> dict:
+        name = " ".join(str(name or "").split())[:80] or "iPhone"
+        platform_name = str(platform_name or "").strip().lower()
+        if platform_name not in {"ios", "android"}:
+            raise ValueError("unsupported mobile platform")
+        device_id = secrets.token_urlsafe(16)
+        token = secrets.token_urlsafe(32)
+        token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        created = _now_iso()
+
+        def add(doc):
+            active = sum(1 for item in doc.values() if not item.get("revoked"))
+            if active >= MAX_MOBILE_DEVICES:
+                raise ValueError(f"at most {MAX_MOBILE_DEVICES} mobile devices may be paired")
+            doc[device_id] = {"id": device_id, "name": name, "platform": platform_name,
+                              "created": created, "token_sha256": token_hash, "revoked": False}
+        self._mobile_devices.update(add)
+        return {"device_id": device_id, "device_token": token, "name": name,
+                "platform": platform_name, "created": created}
+
+    def authenticate_mobile_device(self, token: str) -> dict | None:
+        token = str(token or "")
+        if not token or len(token) > 256:
+            return None
+        digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        for device_id, item in self._mobile_devices.read().items():
+            if item.get("revoked"):
+                continue
+            if hmac.compare_digest(str(item.get("token_sha256") or ""), digest):
+                return {"id": device_id, "name": str(item.get("name") or "Mobile device"),
+                        "platform": str(item.get("platform") or "")}
+        return None
+
+    def mobile_devices(self) -> list[dict]:
+        return [{"id": str(item.get("id") or device_id),
+                 "name": str(item.get("name") or "Mobile device"),
+                 "platform": str(item.get("platform") or ""),
+                 "created": str(item.get("created") or ""),
+                 "revoked": bool(item.get("revoked"))}
+                for device_id, item in self._mobile_devices.read().items()]
+
+    def revoke_mobile_device(self, device_id: str) -> bool:
+        device_id = str(device_id or "").strip()
+        changed = False
+        def revoke(doc):
+            nonlocal changed
+            item = doc.get(device_id)
+            if item and not item.get("revoked"):
+                item["revoked"] = True
+                item["revoked_at"] = _now_iso()
+                changed = True
+        self._mobile_devices.update(revoke)
+        if changed:
+            self._history.update(lambda doc: doc.pop(f"mobile:{device_id}", None))
+            self._mobile_events.update(lambda doc: doc.pop(device_id, None))
+        return changed
+
+    def add_mobile_event(self, device_id: str, text: str, kind: str = "message") -> dict:
+        device_id = str(device_id or "").strip()
+        if not device_id:
+            raise ValueError("mobile device id is required")
+        event = {}
+        def append(doc):
+            channel = doc.setdefault(device_id, {"seq": 0, "items": []})
+            channel["seq"] = int(channel.get("seq") or 0) + 1
+            event.update({"seq": channel["seq"], "id": _new_id("mobile_event"),
+                          "at": time.time(), "kind": str(kind or "message")[:40],
+                          "text": str(text or "")[:3000]})
+            channel["items"] = (list(channel.get("items") or []) + [dict(event)])[-100:]
+        self._mobile_events.update(append)
+        return dict(event)
+
+    def mobile_events_after(self, device_id: str, seq: int = 0) -> tuple[list[dict], int]:
+        channel = self._mobile_events.read().get(str(device_id or "")) or {"seq": 0, "items": []}
+        try:
+            after = max(0, int(seq))
+        except (TypeError, ValueError):
+            after = 0
+        return ([dict(item) for item in channel.get("items") or [] if int(item.get("seq") or 0) > after],
+                int(channel.get("seq") or 0))
+
 
 # ═════════════════════════════════════════════════════════════════════════════
 #  BRAIN — the same prompt and memory, thinking in text, with tools
@@ -917,9 +1020,9 @@ You are {assistant_name}. This is your cloud body: the same assistant the user
 talks to on their computer — same name, same memory, same judgement — running
 on their own server ({platform}), awake around the clock.
 
-You have no face, no microphone and no screen here. The user reaches you in
-writing, usually over Telegram from their phone, so your replies are read, not
-heard: plain text, no Markdown symbols, short paragraphs.
+You have no face, no microphone and no screen here. The user reaches you
+in writing from their phone, so your replies are read, not heard: plain text,
+no Markdown symbols, short paragraphs.
 
 You are NOT on the user's computer. You cannot see it, touch its files or run
 its applications. The home_computer tool is the one bridge to it, and only a
@@ -1195,7 +1298,7 @@ class ToolBox:
                         "images, spreadsheets, audio, video, archives). file_path is relative to the "
                         "workspace.")
             out.append({"name": tool["name"], "description": desc, "parameters": tool["parameters"]})
-        if (ctx or {}).get("origin") != "telegram":
+        if (ctx or {}).get("origin") not in ("telegram", "mobile"):
             out = [d for d in out if d["name"] in _JOB_TOOLS]
         return out
 
@@ -1204,7 +1307,7 @@ class ToolBox:
 
         args = dict(args or {})
         self.rt.log(f"[Tool] {name} {json.dumps(args, ensure_ascii=False)[:200]}")
-        if ctx.get("origin") != "telegram" and name not in _JOB_TOOLS:
+        if ctx.get("origin") not in ("telegram", "mobile") and name not in _JOB_TOOLS:
             return outcome.failed(name, "background work cannot use this tool")
         try:
             fn = getattr(self, f"_t_{name}", None)
@@ -1265,13 +1368,14 @@ class ToolBox:
 
         action = str(a.get("action") or "status").lower()
         info, wake_cfg, chat = self.state.desktop_info(), self.state.wake_cfg.read(), ctx.get("chat")
+        mobile_device_id = str(ctx.get("device_id") or "")
         can_wake = wake_configured(wake_cfg)
         if action == "status":
             return outcome.done("home_computer", online=info["online"],
                                 last_seen_seconds=info["seconds_since_seen"],
                                 accepts_commands=bool(info.get("accept_commands")), can_wake=can_wake,
                                 queued_commands=len(self.state.pending_commands()))
-        if ctx.get("origin") != "telegram":
+        if ctx.get("origin") not in ("telegram", "mobile"):
             return outcome.failed("home_computer", "background work can never reach the user's computer")
         if ctx.get("tainted"):
             return outcome.failed("home_computer", (
@@ -1282,7 +1386,7 @@ class ToolBox:
             if info["online"]:
                 return outcome.done("home_computer", note="it is already on and connected")
             sent = send_wake(wake_cfg)
-            self.rt.watch_wake(chat)
+            self.rt.watch_wake(chat, mobile_device_id=mobile_device_id)
             return outcome.started("home_computer", what="wake signal sent", detail=sent,
                                    note="you will be told when the computer checks in")
         if action not in ("command", "screenshot", "system"):
@@ -1298,9 +1402,12 @@ class ToolBox:
             if not can_wake:
                 return outcome.failed("home_computer", "the computer is off and waking it is not set up")
             woke = send_wake(wake_cfg)
-            self.rt.watch_wake(chat)
+            self.rt.watch_wake(chat, mobile_device_id=mobile_device_id)
         cmd = self.state.queue_command(action, text=text, chat=chat)
-        self.state.on_command_output(cmd["id"], lambda p, c=chat: self.rt.relay_output(c, p))
+        if mobile_device_id:
+            self.state.on_command_output(cmd["id"], lambda p, d=mobile_device_id: self.rt.mobile_output(d, p))
+        else:
+            self.state.on_command_output(cmd["id"], lambda p, c=chat: self.rt.relay_output(c, p))
         return outcome.started("home_computer",
                                what=f"{action} queued, computer waking" if woke else f"{action} sent",
                                detail=woke or None,
@@ -1316,8 +1423,8 @@ class ToolBox:
             if not task:
                 return outcome.failed("cloud_jobs", "start needs a task")
             try:
-                job = rt.start_job(task, origin="telegram", chat=ctx.get("chat"),
-                                   agent=str(a.get("agent") or "general"), minutes=a.get("minutes"))
+                job = rt.start_job(task, origin=ctx.get("origin") or "telegram", chat=ctx.get("chat"),
+                                   agent=str(a.get("agent") or "general"), minutes=a.get("minutes"), mobile_device_id=str(ctx.get("device_id") or ""))
             except ValueError as e:
                 return outcome.failed("cloud_jobs", str(e))
             return outcome.started("cloud_jobs", job_id=job["id"], agent=job["agent"],
@@ -1388,7 +1495,7 @@ class ToolBox:
                                  trigger={"type": "time", "rule": rule}, agent="general",
                                  minutes=minutes, source="cloud", next_ts=first.timestamp(),
                                  options={"chat": ctx.get("chat"), "origin": origin,
-                                          "notify": "both" if origin == "desk" else "phone"})
+                                          "notify": "both" if origin == "desk" else "phone", "mobile_device_id": str(ctx.get("device_id") or "")})
             if text:
                 routines.update(saved["id"], options={"jarvis_reminder": {
                     "id": external_id or saved["id"], "cloud_id": saved["id"],
@@ -1929,7 +2036,7 @@ def serve(runtime, host: str, port: int, cert: Path, key: Path):
         server_version, sys_version = "jarvis-cloud", ""
 
         def setup(self):
-            self.request.settimeout(70)
+            self.request.settimeout(180)
             try:
                 self.request.do_handshake()
             except (ssl.SSLError, OSError):
@@ -1962,14 +2069,18 @@ def serve(runtime, host: str, port: int, cert: Path, key: Path):
             if self.path.startswith("/dav/") or self.path.split("?", 1)[0] in {"/dav", "/.well-known/caldav"}:
                 return _proxy_caldav_request(self, runtime)
             ip = self.client_address[0]
+            route = self.path.split("?", 1)[0].strip("/").removeprefix(f"{API_VERSION}/")
             if blocked(ip):
                 return self._send(429, {"error": "too many failed attempts"})
-            auth = self.headers.get("Authorization", "")
-            if not auth.startswith("Bearer ") or not secret_matches(auth[7:], current_secret()):
+            try:
+                mobile_device = authenticate_api_request(
+                    state, route, self.headers.get("Authorization", ""),
+                    self.headers.get("X-JARVIS-Device", ""), current_secret())
+            except LinkError as exc:
                 with fails_lock:
                     fails.setdefault(ip, []).append(time.time())
-                runtime.log(f"SYS: link — rejected an unauthenticated request from {ip}")
-                return self._send(401, {"error": "unauthorized"})
+                runtime.log(f"SYS: rejected an unauthenticated API request from {ip}")
+                return self._send(exc.status or 401, {"error": str(exc)})
             with fails_lock:
                 fails.pop(ip, None)
             try:
@@ -1983,7 +2094,18 @@ def serve(runtime, host: str, port: int, cert: Path, key: Path):
             except ValueError:
                 return self._send(400, {"error": "not JSON"})
             route = self.path.split("?", 1)[0].strip("/").removeprefix(f"{API_VERSION}/")
-            fn = routes.get(route)
+            if route == "mobile/hello" and mobile_device:
+                fn = lambda _body: {**runtime.hello(), "device": mobile_device}
+            elif route == "mobile/chat" and mobile_device:
+                fn = lambda payload: runtime.mobile_chat(mobile_device["id"], payload.get("message"))
+            elif route == "mobile/history" and mobile_device:
+                fn = lambda _body: runtime.mobile_history(mobile_device["id"])
+            elif route == "mobile/events" and mobile_device:
+                fn = lambda payload: runtime.mobile_events(mobile_device["id"], payload.get("after", 0))
+            elif route == "mobile/unpair" and mobile_device:
+                fn = lambda _body: {"revoked": state.revoke_mobile_device(mobile_device["id"])}
+            else:
+                fn = routes.get(route)
             if fn is None:
                 return self._send(404, {"error": "no such route"})
             try:
@@ -2077,11 +2199,24 @@ def serve(runtime, host: str, port: int, cert: Path, key: Path):
             return {"ok": False, "error": "CalDAV is not running"}
         return {"ok": True, **runtime.caldav.info()}
 
+    def mobile_register(body):
+        return state.register_mobile_device(body.get("name") or "iPhone", body.get("platform") or "ios")
+
+    def mobile_devices(body):
+        return {"devices": state.mobile_devices()}
+
+    def mobile_revoke(body):
+        device_id = str(body.get("device_id") or "").strip()
+        if not device_id:
+            raise ValueError("device_id is required")
+        return {"revoked": state.revoke_mobile_device(device_id)}
     routes = {"hello": lambda b: runtime.hello(), "caldav_info": caldav_info,
               "sync": runtime.apply_sync, "poll": poll,
               "output": output, "delegate": delegate, "jobs": jobs, "schedule": schedule,
               "telegram": telegram, "bye": bye, "diag": diag,
-              "reminder_button": button, "briefing": briefing}
+              "reminder_button": button, "briefing": briefing,
+              "mobile/register": mobile_register, "mobile/devices": mobile_devices,
+              "mobile/revoke": mobile_revoke}
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.load_cert_chain(str(cert), str(key))
@@ -2140,6 +2275,8 @@ class Runtime:
         self._quick = ThreadPoolExecutor(max_workers=2, thread_name_prefix="cloud-quick")
         self._waking: set = set()
         self._progress: dict = {}
+        self._mobile_chat_locks: dict[str, threading.Lock] = {}
+        self._mobile_chat_locks_guard = threading.Lock()
         self._brief_lock = threading.Lock()
         # The engines the desktop runs too. Neither starts before run(): a task
         # resumed from before a restart must not finish, and a reminder must not
@@ -2172,6 +2309,49 @@ class Runtime:
                              daemon=True).start()
             return
         self._inbox.put((True, chat, text))
+
+    def mobile_chat(self, device_id: str, message: str) -> dict:
+        """Run one foreground conversation turn for a paired mobile device."""
+        device_id = str(device_id or "").strip()
+        message = str(message or "").strip()
+        if not device_id or not message:
+            raise ValueError("device_id and message are required")
+        if len(message) > 10_000:
+            raise ValueError("message is too long (maximum 10,000 characters)")
+        with self._mobile_chat_locks_guard:
+            lock = self._mobile_chat_locks.setdefault(device_id, threading.Lock())
+        with lock:
+            conversation = f"mobile:{device_id}"
+            self.state.add_activity("phone", message, device_id=device_id)
+            final, turns = self.brain.run(
+                self.state.history(conversation), message, tools=True,
+                ctx={"chat": None, "origin": "mobile", "device_id": device_id})
+            self.state.save_history(conversation, turns)
+            if final:
+                self.state.add_activity("reply", final[:500], device_id=device_id)
+            return {"reply": str(final or ""), "messages": self.mobile_history(device_id)["messages"]}
+
+    def mobile_history(self, device_id: str) -> dict:
+        turns = self.state.history(f"mobile:{device_id}")
+        messages = []
+        for turn in turns:
+            role = str(turn.get("role") or "")
+            text = str(turn.get("text") or "").strip()
+            if role in {"user", "model"} and text:
+                messages.append({"role": "assistant" if role == "model" else "user",
+                                 "text": text[:12_000]})
+        return {"messages": messages[-100:]}
+
+    def mobile_events(self, device_id: str, after: int = 0) -> dict:
+        events, seq = self.state.mobile_events_after(device_id, after)
+        return {"events": events, "sequence": seq}
+
+    def mobile_output(self, device_id: str, payload: dict) -> None:
+        text = str((payload or {}).get("text") or (payload or {}).get("error") or "").strip()
+        if (payload or {}).get("photo"):
+            text = (text + "\n[The computer also returned a screenshot.] ").strip()
+        if text:
+            self.state.add_mobile_event(device_id, text, kind="computer_output")
 
     def submit(self, fn, *args) -> None:
         self._quick.submit(fn, *args)
@@ -2216,35 +2396,40 @@ class Runtime:
         threading.Thread(target=self.telegram.send_bytes, daemon=True,
                          args=(chat, "document", path.read_bytes(), path.name, path.name)).start()
 
-    def watch_wake(self, chat) -> None:
-        if (chat or 0) in self._waking:
+    def watch_wake(self, chat, mobile_device_id: str = "") -> None:
+        wake_key = f"mobile:{mobile_device_id}" if mobile_device_id else str(chat or 0)
+        if wake_key in self._waking:
             return
-        self._waking.add(chat or 0)
+        self._waking.add(wake_key)
 
         def wait():
             try:
                 deadline = time.monotonic() + 7 * 60
                 while time.monotonic() < deadline and not self.stop.is_set():
                     if self.state.desktop_online():
-                        return self.queue_event(chat, "[EVENT] The user's computer just came online "
-                                                "after you woke it, and its assistant connected. "
-                                                "Tell the user in one short sentence, in their language.")
+                        message = "Your computer just came online after the wake request, and JARVIS connected."
+                        if mobile_device_id:
+                            self.state.add_mobile_event(mobile_device_id, message, kind="computer_status")
+                            return
+                        return self.queue_event(chat, "[EVENT] " + message +
+                                                " Tell the user in one short sentence, in their language.")
                     time.sleep(3)
-                self.queue_event(chat, "[EVENT] You sent a wake signal seven minutes ago and the "
-                                 "computer has not checked in. Tell the user briefly, in their "
-                                 "language: the usual causes are the wake signal not reaching it, "
-                                 "or JARVIS not set to auto-start and connect to the cloud on launch.")
+                message = ("The wake signal was sent, but the computer has not checked in. "
+                           "Check whether wake-on-LAN reaches it and whether JARVIS starts and connects automatically.")
+                if mobile_device_id:
+                    self.state.add_mobile_event(mobile_device_id, message, kind="computer_status")
+                else:
+                    self.queue_event(chat, "[EVENT] " + message + " Tell the user briefly, in their language.")
             finally:
-                self._waking.discard(chat or 0)
+                self._waking.discard(wake_key)
         threading.Thread(target=wait, daemon=True, name="cloud-wake-watch").start()
-
     # ── jobs: core/tasks, reported the server's way ──────────────────────────
     def start_job(self, task: str, origin: str, chat=None, notify: str | None = None,
-                  agent: str = "general", minutes=None, title: str = "") -> dict:
+                  agent: str = "general", minutes=None, title: str = "", mobile_device_id: str = "") -> dict:
         if notify not in ("phone", "desk", "both"):
             notify = "desk" if origin == "desk" else "phone"
         t = self.tasks.start(task, agent=agent or "general", minutes=minutes, origin=origin,
-                             title=title, extra={"cloud": {"chat": chat, "notify": notify}})
+                             title=title, extra={"cloud": {"chat": chat, "notify": notify, "mobile_device_id": str(mobile_device_id or "")}})
         self.log(f"SYS: job {t['id']} started ({t['agent']}) — {(title or task)[:80]}")
         return self._view(t)
 
@@ -2293,14 +2478,21 @@ class Runtime:
             return
         meta = task.get("cloud") or {}
         chat, notify = meta.get("chat"), meta.get("notify") or "phone"
+        mobile_device_id = str(meta.get("mobile_device_id") or "")
         to_phone, name = notify in ("phone", "both"), _assistant_name()
+
+        def notify_phone(message: str, kind: str) -> None:
+            if mobile_device_id:
+                self.state.add_mobile_event(mobile_device_id, message, kind=kind)
+            else:
+                self.telegram.reply(chat, message, name)
         if event == "progress":
             sent = self._progress.setdefault(task["id"], {"at": 0.0, "n": 0})
             if (not to_phone or sent["n"] >= _PROGRESS_MAX
                     or time.monotonic() - sent["at"] < _PROGRESS_GAP):
                 return
             sent["at"], sent["n"] = time.monotonic(), sent["n"] + 1
-            self.telegram.reply(chat, f"⏳ {text}", name)
+            notify_phone(text, "job_progress")
             return
         if event in ("started", "waiting"):
             self.log(f"SYS: job {task['id']} {event}" + (f" — {text[:160]}" if text else ""))
@@ -2309,6 +2501,8 @@ class Runtime:
         self.log(f"SYS: job {task['id']} {task['status']}.")
         if event == "cancelled":
             self.state.add_activity("job", "", task=task["task"], status="cancelled")
+            if to_phone:
+                notify_phone(f"Task cancelled: {task['task']}", "job_cancelled")
             return
         if event == "done":
             final = (task.get("result") or text or "").strip() or "The job finished without a written report."
@@ -2318,22 +2512,25 @@ class Runtime:
         desk_online = self.state.desktop_online()
         if to_phone or not desk_online:
             if len(final) <= 3500:
-                self.telegram.reply(chat, final, name)
+                notify_phone(final, "job_done" if event == "done" else "job_failed")
             else:
-                self.telegram.reply(chat, final[:3000].rstrip() + "\n\n(full report attached)", name)
+                notify_phone(final[:3000].rstrip() + "\n\nThe full report remains in the JARVIS cloud workspace.", "job_done")
                 report = Path(task.get("report") or "")
-                if task.get("report") and report.is_file():
+                if not mobile_device_id and task.get("report") and report.is_file():
                     self.send_file(chat, report)
         if desk_online and notify in ("desk", "both"):
             self.state.push_desk_event("job_done", task=task["task"], status=task["status"],
                                        result=final[:6000])
 
     # ── reminders and scheduled tasks: core/routines ─────────────────────────
-    def fire_reminder(self, text: str, chat=None, reminder_id: str = "") -> None:
+    def fire_reminder(self, text: str, chat=None, reminder_id: str = "", mobile_device_id: str = "") -> None:
         """Sent as written — no model in the way. A reminder that depends on a
         model answering is a reminder that is lost the day the quota runs out."""
-        self.telegram.send_markup(chat, f"⏰ {text}", reminder_keyboard())
-        self.state.set_last_reminder(chat, text, reminder_id=reminder_id)
+        if mobile_device_id:
+            self.state.add_mobile_event(mobile_device_id, text, kind="reminder")
+        else:
+            self.telegram.send_markup(chat, f"⏰ {text}", reminder_keyboard())
+            self.state.set_last_reminder(chat, text, reminder_id=reminder_id)
         self.state.add_activity("reminder", text)
         self.log(f"SYS: reminder sent — {text[:80]}")
         if self.state.desktop_online():
@@ -2869,8 +3066,10 @@ class CloudHost:
 
     def say(self, text: str) -> None:
         current = self.rt.routines.firing() or {}
-        self.rt.fire_reminder(text, self._options().get("chat"),
-                              reminder_id=str(current.get("id") or ""))
+        options = self._options()
+        self.rt.fire_reminder(text, options.get("chat"),
+                              reminder_id=str(current.get("id") or ""),
+                              mobile_device_id=str(options.get("mobile_device_id") or ""))
 
     def start_task(self, text: str, agent: str, minutes: int, deliver: str) -> None:
         opts = self._options()
@@ -2878,7 +3077,7 @@ class CloudHost:
                           f"Do it now. Your final message is sent to the user as it is: "
                           f"write it to them, in the language the task is written in.",
                           "schedule", opts.get("chat"), opts.get("notify") or "phone",
-                          agent=agent, minutes=minutes, title=text)
+                          agent=agent, minutes=minutes, title=text, mobile_device_id=str(opts.get("mobile_device_id") or ""))
 
     def prompt(self, text: str) -> None:
         # An instruction for the assistant to carry out "now". With no voice
