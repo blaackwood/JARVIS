@@ -950,7 +950,7 @@ def test_mqtt_health_check_does_not_claim_physical_failure_when_broker_is_down()
     assert report["connected"] is False
     assert report["issue_count"] == 1
     assert report["devices"] == []
-    assert "device state could not be inspected" in report["summary"]
+    assert "device state and presence could not be inspected" in report["summary"]
     assert client.published == []
 
 
