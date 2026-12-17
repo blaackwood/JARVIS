@@ -1,0 +1,48 @@
+name: JARVIS
+options:
+  bundleIdPrefix: com.blaackwood
+  deploymentTarget:
+    iOS: "16.0"
+
+targets:
+  JARVIS:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.blaackwood.jarvis
+        SWIFT_VERSION: "5.9"
+        IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "O JARVIS usa o microfone somente quando você toca no botão de voz."
+        INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: "O JARVIS converte sua fala em texto durante o uso do botão de voz."
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        CODE_SIGN_STYLE: Automatic
+
+  JARVISTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+    dependencies:
+      - target: JARVIS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.blaackwood.jarvis.tests
+        SWIFT_VERSION: "5.9"
+        GENERATE_INFOPLIST_FILE: YES
+        IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_STYLE: Automatic
+
+schemes:
+  JARVIS:
+    build:
+      targets:
+        JARVIS: all
+    test:
+      targets:
+        - JARVISTests
