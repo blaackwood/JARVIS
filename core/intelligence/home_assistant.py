@@ -16,6 +16,9 @@ import urllib.request
 
 
 _ENTITY_RE = re.compile(r"^[a-z_]+\.[a-zA-Z0-9_]+$")
+_DISCOVERY_DOMAINS = frozenset({
+    "binary_sensor", "climate", "fan", "light", "media_player", "sensor", "switch",
+})
 _SERVICES = {
     "light": {
         "turn_on": {"brightness_pct", "color_temp_kelvin", "transition"},
@@ -195,6 +198,32 @@ class HomeAssistantClient:
                 "last_changed": str(row.get("last_changed") or ""),
             })
             if len(out) >= max(1, min(500, int(limit))):
+                break
+        return out
+
+    def list_supported_entities(self, limit: int = 500) -> list[dict]:
+        """Discover readable device entities without exposing unsafe control domains."""
+        rows = self._request("/api/states")
+        if not isinstance(rows, list):
+            raise HomeAssistantError("Home Assistant returned an unexpected state list.")
+        max_items = max(1, min(500, int(limit)))
+        out = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            entity_id = str(row.get("entity_id") or "")
+            domain = entity_id.partition(".")[0]
+            if domain not in _DISCOVERY_DOMAINS or not _ENTITY_RE.fullmatch(entity_id):
+                continue
+            attrs = row.get("attributes") if isinstance(row.get("attributes"), dict) else {}
+            out.append({
+                "entity_id": entity_id,
+                "domain": domain,
+                "state": str(row.get("state") or ""),
+                "name": str(attrs.get("friendly_name") or entity_id),
+                "last_changed": str(row.get("last_changed") or ""),
+            })
+            if len(out) >= max_items:
                 break
         return out
 

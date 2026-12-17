@@ -92,6 +92,10 @@ class SingleVisualSkinTests(unittest.TestCase):
         self.assertIn('("iot", "IOT")', workspace)
         self.assertIn('if key == "iot":', workspace)
         self.assertIn('def _build_iot_panel(self, parent):', workspace)
+        self.assertIn('self._iot_ha_discover_button.clicked.connect(self._iot_discover_home_assistant)', workspace)
+        self.assertIn('client.list_supported_entities(limit=500)', workspace)
+        self.assertIn('home_assistant_discovery_finished.connect(self._on_home_assistant_discovery_finished)', workspace)
+        self.assertIn('def _on_home_assistant_discovery_finished(self, rows, error):', workspace)
 
 if __name__ == "__main__":
     unittest.main()

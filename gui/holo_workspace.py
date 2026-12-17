@@ -37,6 +37,7 @@ class JARVISWorkspace(QWidget):
     setup_validation_finished = pyqtSignal(object)
     iot_test_finished = pyqtSignal(bool, str)
     home_assistant_test_finished = pyqtSignal(bool, str)
+    home_assistant_discovery_finished = pyqtSignal(object, str)
 
     NAV = (
         ("overview", "OVERVIEW"),
@@ -68,6 +69,7 @@ class JARVISWorkspace(QWidget):
         self.setup_validation_finished.connect(self._on_setup_validation_finished)
         self.iot_test_finished.connect(self._on_iot_test_finished)
         self.home_assistant_test_finished.connect(self._on_home_assistant_test_finished)
+        self.home_assistant_discovery_finished.connect(self._on_home_assistant_discovery_finished)
         self.setObjectName("JarvisSystemWorkspace")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -1555,6 +1557,21 @@ class JARVISWorkspace(QWidget):
                 self._iot_ha_status.setText("Home Assistant URL loaded, but the OS credential vault is unavailable.")
         ha_body.addWidget(self._iot_ha_status)
 
+        discovery_row = QHBoxLayout()
+        self._iot_ha_discover_button = self._action_button("DISCOVER DEVICES", CYAN, True)
+        self._iot_ha_discover_button.clicked.connect(self._iot_discover_home_assistant)
+        discovery_row.addWidget(self._iot_ha_discover_button)
+        self._iot_ha_entities = QComboBox()
+        self._iot_ha_entities.setMinimumWidth(260)
+        self._iot_ha_entities.addItem("No entities discovered yet", "")
+        self._iot_ha_entities.currentIndexChanged.connect(self._iot_show_discovered_entity)
+        discovery_row.addWidget(self._iot_ha_entities, 1)
+        ha_body.addLayout(discovery_row)
+        self._iot_ha_entity_details = self._status_label(
+            "Discovery reads entity names and current states only. It never calls a Home Assistant service."
+        )
+        ha_body.addWidget(self._iot_ha_entity_details)
+
         device_card, device_body = self._section_card(
             root, "Device registry",
             "Add sensors as read-only. Lights, switches, fans and low-voltage demos may have fixed ON/OFF command topics. Locks, alarms and gates are not supported.",
@@ -1828,6 +1845,72 @@ class JARVISWorkspace(QWidget):
                 self.home_assistant_test_finished.emit(False, str(exc)[:200])
 
         threading.Thread(target=worker, daemon=True, name="jarvis-home-assistant-test").start()
+
+    def _iot_discover_home_assistant(self):
+        url = self._iot_ha_url.text().strip()
+        token = self._iot_ha_token.text()
+        self._iot_ha_discover_button.setEnabled(False)
+        self._iot_ha_status.setText("Discovering supported Home Assistant entities… Read-only request in progress.")
+        self._iot_ha_status.setStyleSheet(f"color:{MUTED};background:transparent;font-size:9px;")
+
+        def worker():
+            try:
+                from core.intelligence.home_assistant import HomeAssistantClient
+                client = HomeAssistantClient(base_url=url or None, token=token or None)
+                rows = client.list_supported_entities(limit=500)
+                self.home_assistant_discovery_finished.emit(rows, "")
+            except Exception as exc:
+                self.home_assistant_discovery_finished.emit([], str(exc)[:220])
+
+        threading.Thread(target=worker, daemon=True, name="jarvis-home-assistant-discovery").start()
+
+    def _on_home_assistant_discovery_finished(self, rows, error):
+        self._iot_ha_discover_button.setEnabled(True)
+        self._iot_ha_entities.clear()
+        if error:
+            self._iot_ha_discovered_by_id = {}
+            self._iot_ha_entities.addItem("Discovery failed", "")
+            self._iot_ha_entity_details.setText("Discovery error: " + str(error))
+            self._iot_ha_status.setText("Home Assistant discovery failed. Check the URL, token and API connection.")
+            self._iot_ha_status.setStyleSheet(f"color:{DANGER};background:transparent;font-size:9px;")
+            return
+
+        rows = rows if isinstance(rows, list) else []
+        self._iot_ha_discovered_by_id = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            entity_id = str(row.get("entity_id") or "").strip()
+            if not entity_id:
+                continue
+            self._iot_ha_discovered_by_id[entity_id] = row
+            name = str(row.get("name") or entity_id)
+            state = str(row.get("state") or "unknown")
+            self._iot_ha_entities.addItem(f"{name}  ·  {entity_id}  ·  {state}", entity_id)
+
+        count = len(self._iot_ha_discovered_by_id)
+        if not count:
+            self._iot_ha_entities.addItem("No supported devices found", "")
+        self._iot_ha_status.setText(
+            f"Discovery complete: {count} supported entity(ies) found. No device command was sent."
+            if count else "Home Assistant is connected, but no supported device entities were found."
+        )
+        self._iot_ha_status.setStyleSheet(f"color:{CYAN if count else MUTED};background:transparent;font-size:9px;")
+        self._iot_show_discovered_entity()
+
+    def _iot_show_discovered_entity(self, *_args):
+        entity_id = self._iot_ha_entities.currentData()
+        row = getattr(self, "_iot_ha_discovered_by_id", {}).get(entity_id)
+        if not row:
+            self._iot_ha_entity_details.setText(
+                "Select a discovered entity to inspect its current read-only state."
+            )
+            return
+        self._iot_ha_entity_details.setText(
+            f"Selected: {row.get('name') or entity_id}  ·  {entity_id}  ·  "
+            f"Domain: {row.get('domain') or entity_id.partition('.')[0]}  ·  "
+            f"State: {row.get('state') or 'unknown'}"
+        )
 
     def _on_home_assistant_test_finished(self, ok, message):
         self._iot_ha_test_button.setEnabled(True)
