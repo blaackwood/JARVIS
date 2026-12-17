@@ -1648,6 +1648,7 @@ def test_home_assistant_room_control_confirmation_previews_exact_targets_and_abo
     from core import authorization, confirm
 
     action_module = importlib.import_module("actions.home_assistant")
+    ha_module = importlib.import_module("core.intelligence.home_assistant")
     current = {
         "rows": [{
             "entity_id": "light.ceiling",
@@ -1677,6 +1678,7 @@ def test_home_assistant_room_control_confirmation_previews_exact_targets_and_abo
             return {"accepted": True, "verified": True, "state": "off"}
 
     monkeypatch.setattr(action_module, "HomeAssistantClient", FakeClient)
+    monkeypatch.setattr(ha_module, "HomeAssistantClient", FakeClient)
     monkeypatch.setattr(authorization, "authorize", lambda *_args: ("physical_device_control", "confirm"))
     monkeypatch.setattr(authorization, "record", lambda *_args: None)
     monkeypatch.setattr(confirm, "pending_title", lambda: "")
