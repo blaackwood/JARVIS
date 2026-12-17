@@ -1,5 +1,7 @@
 #define MyAppName "JARVIS"
-#define MyAppVersion "0.2.0"
+#ifndef MyAppVersion
+  #define MyAppVersion "0.3.0"
+#endif
 #define MyAppPublisher "blaackwood"
 #define MyAppExeName "JARVIS.exe"
 
@@ -43,3 +45,18 @@ Name: "{autodesktop}\JARVIS"; Filename: "{app}\JARVIS.exe"; WorkingDir: "{app}";
 
 [Run]
 Filename: "{app}\JARVIS.exe"; Description: "Iniciar JARVIS"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\JARVIS.exe"; Flags: nowait; Check: IsJARVISUpdate
+
+[Code]
+function IsJARVISUpdate: Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+    if CompareText(ParamStr(I), '/JARVISUPDATE') = 0 then
+    begin
+      Result := True;
+      Exit;
+    end;
+end;

@@ -7,6 +7,16 @@ $Out = Join-Path $B "package"
 $Py = Join-Path $P ".venv\Scripts\python.exe"
 Set-Location $P
 
+# Read the app version once; the frozen app, Inno Setup and release tag must agree.
+$VersionSource = Get-Content (Join-Path $P "core\version.py") -Raw
+$VersionMatch = [regex]::Match($VersionSource, 'APP_VERSION\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"')
+if (-not $VersionMatch.Success) { throw "Could not read APP_VERSION from core/version.py." }
+$PackageVersion = $VersionMatch.Groups[1].Value
+if ($env:JARVIS_VERSION -and $env:JARVIS_VERSION.TrimStart('v') -ne $PackageVersion) {
+    throw "Release tag version $env:JARVIS_VERSION does not match app version $PackageVersion."
+}
+$env:JARVIS_VERSION = $PackageVersion
+
 # A reproducible build environment: Python 3.13 is the tested release target.
 if (-not (Test-Path $Py)) {
     if (-not (Get-Command py -ErrorAction SilentlyContinue)) {
@@ -124,8 +134,13 @@ if ($HooksDist) {
 $PackageStats = Get-ChildItem $Out -Recurse -File | Measure-Object Length -Sum
 Write-Host ("Package files: {0}; bytes: {1}" -f $PackageStats.Count,$PackageStats.Sum)
 
-$ISCC = Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe"
-if (-not (Test-Path $ISCC)) {
+$ISCCCandidates = @(
+    (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe"),
+    (Join-Path ([Environment]::GetFolderPath("ProgramFilesX86")) "Inno Setup 6\ISCC.exe"),
+    (Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe")
+)
+$ISCC = $ISCCCandidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+if (-not $ISCC) {
     $Compiler = Get-Command ISCC.exe -ErrorAction SilentlyContinue
     if ($Compiler) { $ISCC = $Compiler.Source }
     else { throw "Inno Setup 6 compiler not found. Install Inno Setup 6 and retry." }
@@ -137,7 +152,7 @@ Write-Host "Compiling JARVIS Windows x64 installer..."
 $BuiltSetup = Join-Path $B "release\JARVIS-Setup.exe"
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $BuiltSetup) | Out-Null
 if (Test-Path $BuiltSetup) { Remove-Item $BuiltSetup -Force }
-& $ISCC /Qp $InstallerScript
+& $ISCC /Qp "/DMyAppVersion=$PackageVersion" $InstallerScript
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed ($LASTEXITCODE)" }
 if (-not (Test-Path $BuiltSetup)) { throw "Inno Setup returned success but no installer was produced." }
 

@@ -13,7 +13,7 @@
 
 <p align="center"><strong>Um JARVIS de verdade no seu desktop: voz ao vivo, controle do computador e aulas 3D sobre qualquer assunto.</strong></p>
 
-**Windows 10/11 · 64 bits · v0.2.1**
+**Windows 10/11 · 64 bits · v0.3.0**
 
 **[⬇ Baixar instalador do JARVIS](https://github.com/blaackwood/JARVIS/releases/latest/download/JARVIS-Setup.exe)** · [Ver todas as versões](https://github.com/blaackwood/JARVIS/releases) · cerca de 435 MB
 
@@ -23,8 +23,8 @@ Criado por [blaackwood](https://github.com/blaackwood).
 
 Para macOS 14.4 ou superior, baixe o instalador correspondente:
 
-- Apple Silicon (arm64): [Baixar JARVIS-0.2.1-macOS-arm64.dmg](https://github.com/blaackwood/JARVIS/releases/latest/download/JARVIS-0.2.1-macOS-arm64.dmg)
-- Intel (x86_64): [Baixar JARVIS-0.2.1-macOS-x86_64.dmg](https://github.com/blaackwood/JARVIS/releases/latest/download/JARVIS-0.2.1-macOS-x86_64.dmg)
+- Apple Silicon (arm64): [Baixar JARVIS-0.2.1-macOS-arm64.dmg](https://github.com/blaackwood/JARVIS/releases/download/v0.2.1/JARVIS-0.2.1-macOS-arm64.dmg)
+- Intel (x86_64): [Baixar JARVIS-0.2.1-macOS-x86_64.dmg](https://github.com/blaackwood/JARVIS/releases/download/v0.2.1/JARVIS-0.2.1-macOS-x86_64.dmg)
 
 Abra o DMG e arraste JARVIS.app para Aplicativos. A versão inicial é assinada ad hoc,
 mas ainda não foi notarizada pela Apple. Na primeira abertura, o macOS pode exibir
@@ -104,6 +104,19 @@ O instalador do Windows continua disponível para Windows 10/11 x64. Para macOS 
    exigir privilégios de administrador.
 3. Ao terminar, inicie o JARVIS pelo atalho criado.
 4. Na primeira abertura, informe sua chave Gemini pessoal e valide-a.
+
+### Atualizações automáticas
+
+A partir da versão **0.3.0**, o JARVIS verifica novas versões estáveis
+automaticamente e avisa quando uma atualização estiver disponível. Você pode
+também usar **Verificar atualizações** no menu do ícone do JARVIS perto do
+relógio do Windows. O aplicativo baixa o instalador oficial, valida o SHA-256
+e pede sua aprovação antes de atualizar e reiniciar. Memória, credenciais e
+configurações locais são preservadas.
+
+Quem ainda usa a versão 0.2.1 ou anterior precisa instalar a 0.3.0 uma última
+vez manualmente. Depois disso, as próximas atualizações do Windows serão
+oferecidas pelo próprio JARVIS.
 
 Crie ou gerencie sua chave no
 [Google AI Studio](https://aistudio.google.com/apikey). O JARVIS só libera a

@@ -86,9 +86,9 @@ def _read_full_config() -> dict:
         return {}
 
 
-# Single source of truth for the release name — the window title, the header
-# badge and the readme must never disagree again.
-APP_VERSION  = "0.2.1"
+# The packaged app, updater and installer read the same release version.
+from core.version import APP_VERSION
+
 APP_PROTOCOL = APP_VERSION.split()[-1]
 
 _DEFAULT_W, _DEFAULT_H = 980, 700
