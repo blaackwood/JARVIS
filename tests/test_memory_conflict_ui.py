@@ -50,6 +50,13 @@ class MemoryConflictUiTests(unittest.TestCase):
         self.assertIn("find_memory_conflict_candidates(scan_limit=250)", source)
         self.assertIn("No fact was changed, merged or deleted.", source)
 
+    def test_memory_workspace_exposes_integrity_diagnostics(self):
+        source = WORKSPACE.read_text(encoding="utf-8")
+        self.assertIn('"CHECK MEMORY HEALTH"', source)
+        self.assertIn("self._show_memory_health()", source)
+        self.assertIn("get_memory_health_report", source)
+        self.assertIn("does not display the contents", source)
+
 
 if __name__ == "__main__":
     unittest.main()

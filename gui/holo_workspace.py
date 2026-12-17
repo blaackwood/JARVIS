@@ -1083,6 +1083,34 @@ class JARVISWorkspace(QWidget):
             else:
                 conflict_summary.setText("No unresolved memory proposals.")
 
+        health_card, health_layout = self._section_card(
+            root, "Memory integrity",
+            "Check local storage, last-known-good backup and recovery sidecars without exposing their private contents."
+        )
+        health_summary = self._status_label()
+        health_layout.addWidget(health_summary)
+        health_btn = self._action_button("CHECK MEMORY HEALTH", CYAN)
+        health_layout.addWidget(health_btn)
+
+        def update_memory_health_status():
+            from memory.memory_manager import get_memory_health_report
+            report = get_memory_health_report()
+            state = {
+                "healthy": "HEALTHY",
+                "review_recommended": "REVIEW RECOMMENDED",
+                "warning": "WARNING",
+            }.get(report.get("status"), "UNKNOWN")
+            health_summary.setText(
+                f"{state} · {report.get('fact_count', 0)} facts · "
+                f"{report.get('session_count', 0)} session summaries · "
+                f"{report.get('pending_conflicts', 0)} pending conflicts"
+            )
+
+        def show_memory_health():
+            update_memory_health_status()
+            self._show_memory_health()
+
+        health_btn.clicked.connect(show_memory_health)
         list_card, list_layout = self._section_card(root, "Stored entries")
         summary = self._status_label()
         list_layout.addWidget(summary)
@@ -1198,6 +1226,7 @@ class JARVISWorkspace(QWidget):
             self._apply_translations()
         search.textChanged.connect(refresh)
         category.currentIndexChanged.connect(refresh)
+        update_memory_health_status()
         refresh()
         return frame
 
@@ -1247,6 +1276,62 @@ class JARVISWorkspace(QWidget):
             "Review the values before editing or forgetting an entry."
         )
         QMessageBox.information(self, "Memory duplicate review", message)
+
+    def _show_memory_health(self):
+        from memory.memory_manager import get_memory_health_report
+
+        report = get_memory_health_report()
+        status = {
+            "healthy": self._tr("HEALTHY"),
+            "review_recommended": self._tr("REVIEW RECOMMENDED"),
+            "warning": self._tr("WARNING"),
+        }.get(report.get("status"), self._tr("UNKNOWN"))
+        backup = (
+            self._tr("available and valid") if report.get("backup_schema_valid") is True
+            else self._tr("available but invalid") if report.get("backup_exists")
+            else self._tr("not created yet")
+        )
+        primary = (
+            self._tr("not created yet") if not report.get("primary_exists")
+            else self._tr("valid") if report.get("primary_schema_valid")
+            else self._tr("invalid or needs repair")
+        )
+        lines = [
+            f"{self._tr('Status')}: {status}",
+            f"{self._tr('Primary store')}: {primary}",
+            f"{self._tr('Primary size')}: {report.get('primary_size_bytes', 0):,} bytes",
+            f"{self._tr('Last saved')}: {report.get('last_saved_at') or self._tr('unknown')}",
+            f"{self._tr('Previous-version backup')}: {backup}",
+            f"{self._tr('Stored facts')}: {report.get('fact_count', 0)}",
+            f"{self._tr('Session summaries')}: {report.get('session_count', 0)}",
+            f"{self._tr('Pending conflicts')}: {report.get('pending_conflicts', 0)}",
+            f"{self._tr('Facts due for review')}: {report.get('review_due', 0)}",
+            f"{self._tr('Quarantine sidecars / records')}: "
+            f"{report.get('quarantine_files', 0)} / {report.get('quarantine_records', 0)}",
+            f"{self._tr('Damaged quarantine files')}: "
+            f"{report.get('damaged_quarantine_files', 0)}",
+            f"{self._tr('Preserved corrupt originals')}: "
+            f"{report.get('corrupt_recovery_files', 0)}",
+        ]
+        warnings = report.get("warnings", [])
+        if warnings:
+            lines.append("")
+            lines.append(self._tr("Review notes:"))
+            lines.extend(f"• {self._tr(str(warning))}" for warning in warnings)
+        else:
+            lines.extend(["", self._tr("No integrity or recovery warnings were reported.")])
+        lines.extend([
+            "",
+            self._tr(
+                "This report contains storage metadata only. It does not display the contents "
+                "of the primary store, backups or recovery files."
+            ),
+        ])
+        message = "\n".join(lines)
+        if report.get("status") == "warning":
+            QMessageBox.warning(self, self._tr("Memory health"), message)
+        else:
+            QMessageBox.information(self, self._tr("Memory health"), message)
 
     def _review_memory_conflicts(self, refresh=None):
         from memory.memory_manager import list_memory_conflicts, resolve_memory_conflict

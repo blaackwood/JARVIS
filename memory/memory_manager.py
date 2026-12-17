@@ -1329,6 +1329,139 @@ def all_entries_for_ui() -> list[dict]:
     rows.sort(key=lambda row: (row["updated"] or "0000-00-00"), reverse=True)
     return rows
 
+
+def get_memory_health_report() -> dict:
+    """Return local integrity metadata without exposing facts or mutating storage."""
+    backup_path = MEMORY_PATH.with_suffix(MEMORY_PATH.suffix + ".bak")
+    quarantine_paths = []
+    default_quarantine = MEMORY_PATH.with_suffix(".quarantine.json")
+    if default_quarantine.exists():
+        quarantine_paths.append(default_quarantine)
+    quarantine_paths.extend(sorted(
+        MEMORY_PATH.parent.glob(f"{MEMORY_PATH.stem}.quarantine-*.json")
+    ))
+    corrupt_paths = sorted(
+        MEMORY_PATH.parent.glob(f"{MEMORY_PATH.stem}.corrupt-*.json")
+    )
+
+    def read_object_json(path: Path):
+        try:
+            parsed = json.loads(path.read_text(encoding="utf-8-sig"))
+            return parsed if isinstance(parsed, dict) else None
+        except Exception:
+            return None
+
+    primary_exists = MEMORY_PATH.exists()
+    backup_exists = backup_path.exists()
+    primary_raw = read_object_json(MEMORY_PATH) if primary_exists else None
+    backup_raw = read_object_json(backup_path) if backup_exists else None
+    primary_valid = primary_raw is not None
+    backup_valid = backup_raw is not None
+    if primary_valid:
+        memory, malformed_sections = _complete_memory_shape(primary_raw)
+    elif backup_valid:
+        memory, malformed_sections = _complete_memory_shape(backup_raw)
+    else:
+        memory, malformed_sections = _empty_memory(), []
+    if backup_valid:
+        _backup_shape, backup_malformed_sections = _complete_memory_shape(backup_raw)
+    else:
+        backup_malformed_sections = []
+
+    quarantine_records = 0
+    damaged_quarantine_files = 0
+    for path in quarantine_paths:
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8-sig"))
+            items = payload.get("items") if isinstance(payload, dict) else None
+            if not isinstance(items, list):
+                raise ValueError("invalid quarantine shape")
+            quarantine_records += len(items)
+        except Exception:
+            damaged_quarantine_files += 1
+
+    fact_count = 0
+    category_counts = {}
+    review_due = 0
+    for category in _VALID_CATEGORIES:
+        items = memory.get(category, {})
+        valid_items = (
+            [(key, entry) for key, entry in items.items() if _entry_value(entry)]
+            if isinstance(items, dict) else []
+        )
+        category_counts[category] = len(valid_items)
+        fact_count += len(valid_items)
+        for key, entry in valid_items:
+            if memory_freshness(entry, category, key).get("is_due"):
+                review_due += 1
+    sessions = memory.get("sessions", [])
+    session_count = len(sessions) if isinstance(sessions, list) else 0
+    conflicts = memory.get("conflicts", [])
+    pending_conflicts = sum(
+        1 for item in conflicts
+        if isinstance(item, dict) and item.get("status") == "pending"
+    ) if isinstance(conflicts, list) else 0
+
+    warnings = []
+    if primary_exists and not primary_valid:
+        warnings.append("Primary memory file is not a valid JSON object.")
+    elif not primary_exists:
+        warnings.append("Primary memory file has not been initialized; it will be created on the first save.")
+    if malformed_sections:
+        warnings.append("The primary store has malformed sections that require quarantine and shape repair.")
+    if backup_exists and not backup_valid:
+        warnings.append("The previous-version backup is not a valid JSON object.")
+    if backup_malformed_sections:
+        warnings.append("The previous-version backup contains malformed sections.")
+    if not backup_exists:
+        warnings.append("No previous-version backup exists yet.")
+    if quarantine_records:
+        warnings.append("Malformed memory sections are preserved in quarantine for inspection.")
+    if damaged_quarantine_files:
+        warnings.append("One or more quarantine sidecars need manual inspection.")
+    if corrupt_paths:
+        warnings.append("Corrupt original memory files were preserved for recovery.")
+    if pending_conflicts:
+        warnings.append("Conflicting proposals are waiting for an explicit decision.")
+    if review_due:
+        warnings.append("Some saved facts are due for freshness review.")
+
+    try:
+        stat = MEMORY_PATH.stat()
+        file_size = int(stat.st_size)
+        saved_at = datetime.fromtimestamp(stat.st_mtime).astimezone().isoformat(timespec="seconds")
+    except OSError:
+        file_size = 0
+        saved_at = ""
+
+    return {
+        "status": "warning" if (
+            (primary_exists and (not primary_valid or bool(malformed_sections)))
+            or (backup_exists and (not backup_valid or bool(backup_malformed_sections)))
+            or damaged_quarantine_files
+        ) else ("review_recommended" if warnings else "healthy"),
+        "primary_exists": primary_exists,
+        "primary_valid": primary_valid,
+        "primary_schema_valid": primary_valid and not malformed_sections,
+        "primary_malformed_sections": len(malformed_sections),
+        "primary_size_bytes": file_size,
+        "last_saved_at": saved_at,
+        "backup_exists": backup_exists,
+        "backup_valid": backup_valid if backup_exists else None,
+        "backup_schema_valid": backup_valid and not backup_malformed_sections if backup_exists else None,
+        "quarantine_files": len(quarantine_paths),
+        "quarantine_records": quarantine_records,
+        "damaged_quarantine_files": damaged_quarantine_files,
+        "corrupt_recovery_files": len(corrupt_paths),
+        "fact_count": fact_count,
+        "category_counts": category_counts,
+        "session_count": session_count,
+        "pending_conflicts": pending_conflicts,
+        "review_due": review_due,
+        "warnings": warnings,
+    }
+
+
 def find_memory_duplicate_candidates(
     limit: int = 40, *, scan_limit: int = 250, min_similarity: float = 0.96
 ) -> dict:
