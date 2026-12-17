@@ -2488,6 +2488,8 @@ class JarvisLive:
                     category, key, value,
                     confirm_overwrite=bool(args.get("confirm_overwrite", False)),
                     confirm_duplicate=bool(args.get("confirm_duplicate", False)),
+                    source=("conversation_corrected" if bool(args.get("confirm_overwrite", False))
+                            else "conversation_extracted"),
                 )
                 status = memory_outcome["status"]
                 if status == "saved":

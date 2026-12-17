@@ -1480,7 +1480,7 @@ class MemoryOverlay(_HudOverlay):
         from memory.memory_manager import save_memory_item
         try:
             result = save_memory_item(
-                category, key, value, confirm_overwrite=True
+                category, key, value, confirm_overwrite=True, source="user_confirmed"
             )
             if result["status"] in {"duplicate", "possible_duplicate"}:
                 duplicate_answer = QMessageBox.question(
@@ -1495,7 +1495,7 @@ class MemoryOverlay(_HudOverlay):
                     return
                 result = save_memory_item(
                     category, key, value,
-                    confirm_overwrite=True, confirm_duplicate=True,
+                    confirm_overwrite=True, confirm_duplicate=True, source="user_confirmed",
                 )
             if result["status"] != "saved":
                 QMessageBox.warning(

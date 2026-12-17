@@ -1081,7 +1081,9 @@ class JARVISWorkspace(QWidget):
                      q in str(r.get("label", "")).casefold() or
                      q in str(r.get("value", "")).casefold() or
                      q in str(r.get("category", "")).casefold() or
-                     q in str(r.get("updated", "")).casefold())]
+                     q in str(r.get("updated", "")).casefold() or
+                     q in str(r.get("source_label", "")).casefold() or
+                     q in str(r.get("confidence_label", "")).casefold())]
             total_entries = len(all_entries_for_ui())
             summary_text = (
                 f"{len(rows)} de {total_entries} registros exibidos · mais recentes primeiro · salvos neste computador"
@@ -1104,7 +1106,12 @@ class JARVISWorkspace(QWidget):
                 title = QLabel(r.get("label") or str(r.get("key", "Memory")).replace("_", " "))
                 title.setStyleSheet(f"color:{TEXT};font-weight:700;background:transparent;")
                 top.addWidget(title, 1)
-                meta = QLabel((str(r.get("category") or "notes").upper() + "  ·  " + str(r.get("updated") or "—")))
+                origin = str(r.get("source_label") or "Origin unknown")
+                confidence = r.get("confidence")
+                confidence_text = (f"{float(confidence):.0%} · {r.get('confidence_label', 'unknown')}"
+                                   if confidence is not None else "confidence unknown")
+                meta = QLabel(str(r.get("category") or "notes").upper() + "  ·  " +
+                              str(r.get("updated") or "—") + "  ·  " + origin + "  ·  " + confidence_text)
                 meta.setStyleSheet(f"color:{CYAN};font-size:8px;background:transparent;")
                 top.addWidget(meta)
                 row_l.addLayout(top)
@@ -1142,12 +1149,12 @@ class JARVISWorkspace(QWidget):
         if answer != QMessageBox.StandardButton.Yes:
             return
         try:
-            result = save_memory_item(str(row["category"]), str(row["key"]), value.strip(), confirm_overwrite=True)
+            result = save_memory_item(str(row["category"]), str(row["key"]), value.strip(), confirm_overwrite=True, source="user_confirmed")
             if result.get("status") in {"duplicate", "possible_duplicate"}:
                 duplicate = QMessageBox.question(self, self._tr("Possible duplicate"), self._tr("This memory resembles another saved entry. Store it anyway?"), QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
                 if duplicate != QMessageBox.StandardButton.Yes:
                     return
-                result = save_memory_item(str(row["category"]), str(row["key"]), value.strip(), confirm_overwrite=True, confirm_duplicate=True)
+                result = save_memory_item(str(row["category"]), str(row["key"]), value.strip(), confirm_overwrite=True, confirm_duplicate=True, source="user_confirmed")
             if result.get("status") != "saved":
                 QMessageBox.warning(self, self._tr("Memory unchanged"), self._tr("The item was not updated: ") + str(result.get("status")))
                 return

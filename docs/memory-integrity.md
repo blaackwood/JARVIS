@@ -25,3 +25,23 @@ If the primary file is syntactically invalid JSON, invalidly encoded, or a valid
 The `.bak`, `.quarantine.json` and timestamped `.corrupt-*.json` files stay in the local memory directory. They may contain old personal notes, so treat them as private data and do not upload or share them casually. JARVIS does not automatically delete quarantine or corrupt-recovery files; inspect them before manually removing anything.
 
 Credential-like values are still rejected by the normal memory validation rules. This recovery layer is not a way to store passwords, API keys, tokens or payment-card numbers.
+
+## Provenance and confidence
+
+New fact entries include a `provenance` object with a call-site-assigned `source`, a heuristic `confidence` score, and a local `captured_at` timestamp. Explicit UI confirmation and a clearly confirmed conversational correction also record `verified_at`. The confidence score is a deterministic trust weight based on how the entry was captured; it is not a measured probability that the statement is true.
+
+Sources are kept distinct:
+
+- `user_confirmed` — the user directly reviewed or entered the fact in the memory interface.
+- `conversation_corrected` — the user clearly corrected an existing fact in conversation and the assistant used the correction path.
+- `conversation_extracted` — a durable fact extracted from the user's own conversation.
+- `user_imported` — content the user deliberately imported; it may still be old or quoted.
+- `assistant_inferred` — an assistant-side inference; tentative and lower trust.
+- `session_summary` — historical continuity, not a current fact.
+- `legacy_unknown` — an older entry with no reliable provenance metadata.
+
+The source is assigned by trusted application call sites. The `save_memory` tool schema cannot set provenance or confidence itself. A lower-trust write cannot replace a higher-trust fact. The ordinary save path still detects same-key conflicts and asks for the appropriate confirmation instead of silently overwriting them. The cloud memory path uses the same conflict-safe function as the desktop.
+
+Older memory files remain readable and are not bulk-rewritten merely to add metadata. Until a fact is confirmed or safely re-saved from a known source, the system treats its origin as unknown. No automatic expiration is applied: a timestamp indicates when it was captured, not whether it is still true. The assistant should verify time-sensitive or changed circumstances in conversation.
+
+The local memory panel and `recall_memory` output show each entry's source and confidence classification so the assistant and user can distinguish confirmed facts from imports, historical summaries, inferences and legacy entries.
