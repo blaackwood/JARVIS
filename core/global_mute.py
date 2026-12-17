@@ -22,7 +22,7 @@ class MacGlobalMuteHotkey:
         self._quartz = None
         self._cf = None
         self._tap = None
-        self._run_loop = None
+        self._cf_run_loop = None
         self._callback = None
         self._key_down = False
         self._scope = "window"
@@ -135,16 +135,16 @@ class MacGlobalMuteHotkey:
             self._scope = "window"
 
     def _wake_run_loop(self) -> None:
-        if self._run_loop is not None and self._cf is not None:
+        if self._cf_run_loop is not None and self._cf is not None:
             try:
-                self._cf.CFRunLoopStop(self._run_loop)
-                self._cf.CFRunLoopWakeUp(self._run_loop)
+                self._cf.CFRunLoopStop(self._cf_run_loop)
+                self._cf.CFRunLoopWakeUp(self._cf_run_loop)
             except Exception:
                 pass
 
     def _clear_native_refs(self) -> None:
         self._tap = None
-        self._run_loop = None
+        self._cf_run_loop = None
         self._callback = None
         self._quartz = None
         self._cf = None
@@ -156,7 +156,7 @@ class MacGlobalMuteHotkey:
             if source is None:
                 raise RuntimeError("Quartz could not create the F4 event source.")
             run_loop = cf.CFRunLoopGetCurrent()
-            self._run_loop = run_loop
+            self._cf_run_loop = run_loop
             cf.CFRunLoopAddSource(run_loop, source, cf.kCFRunLoopDefaultMode)
             if self._stop.is_set():
                 return
