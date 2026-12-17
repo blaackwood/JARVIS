@@ -450,4 +450,5 @@ def test_home_assistant_ecosystem_health_watch_treats_missing_configuration_as_c
     report = engine._read_source(watch)
     assert report["connected"] is False
     assert report["issue_count"] == 1
-    assert "not configured" not in report["summary"]
+    assert "not configured" in report["summary"]
+    assert "credential vault is unavailable" in report["summary"]
