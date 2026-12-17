@@ -119,13 +119,19 @@ Assistant services are not controllable through this adapter. Room and floor
 discovery uses Home Assistant's authenticated WebSocket API; these registries
 are read-only and are never modified by JARVIS.
 
-### Home Assistant ecosystem health
+### Home Assistant entity health
 
-Use the health action with the home_assistant tool or select **RUN HEALTH CHECK** in the IoT workspace. The check reads one Home Assistant state snapshot and reports supported entities that Home Assistant marks unavailable, entities whose state is unknown, non-finite or invalid numeric sensor readings (when a numeric state class is declared), and an optional inventory truncation warning. The result is a read-only, untrusted observation; no Home Assistant service is called.
+The home_assistant tool's action=health remains available as a standalone, read-only Home Assistant entity snapshot. It reports unavailable and unknown supported entities, invalid numeric sensor readings and optional sensor freshness. It never calls a Home Assistant service. Sensor-age checks are opt-in: without a threshold, an event-driven sensor is not considered stale merely because it has not changed.
 
-Sensor freshness is opt-in. Choose a threshold from 5 to 10,080 minutes to identify old sensor and binary_sensor readings. With no threshold, JARVIS does not call an unchanged event-driven sensor stale. An entity being unavailable means Home Assistant currently has no usable state for it; it is not proof that the physical device itself has lost power or failed.
+### Unified IoT ecosystem health
 
-To enable a persistent aggregate alert, use **ENABLE PROACTIVE HEALTH ALERTS** in the health panel or create a watch with source home_assistant_health, target ecosystem and condition has_issues. The scheduler checks every five minutes and uses the normal 30-minute notification cooldown and retry handling. It can alert on unavailable/unknown entities, invalid numeric readings, the optional sensor-age threshold, or Home Assistant connection/authentication loss. The alert is opt-in, never calls a device service, and can be disabled from the same panel.
+The **Unified IoT ecosystem health** card in **System Workspace → IoT** runs a read-only cross-layer diagnostic. It checks MQTT broker connectivity, subscription acknowledgements and state-topic telemetry for registered devices, then checks the Home Assistant API and supported entity states. The iot_ecosystem_health tool with action=check returns the same aggregate report; mqtt_control also exposes action=health for an MQTT-only report.
+
+MQTT results distinguish a broker connection failure, a rejected/timed-out topic subscription, invalid state payloads, unknown/unavailable reports and a topic that returned no state during the bounded check. No state message is reported as **no telemetry received**, not as proof that the physical device is offline. Each received value is marked as a retained snapshot or a live update: a retained value is only the broker's last known state and does not prove the device is currently online. If the broker is unreachable, the diagnostic does not guess individual device states. Integrations that are not configured are shown as not_configured and do not create a false alert.
+
+The optional freshness threshold applies to Home Assistant sensors. An unchanged event-driven sensor is not called stale unless the user enables an age threshold. A Home Assistant unavailable entity is also not proof that the physical appliance has failed.
+
+Select **ENABLE UNIFIED IOT ALERTS** to create a persistent iot_ecosystem_health watch (target=ecosystem, condition=has_issues). The scheduler checks every five minutes with a 30-minute notification cooldown and the normal bounded retry policy. It notifies only; it never publishes MQTT commands, calls Home Assistant services, repairs/restarts devices or changes integration configuration. Individual entity/device watches remain separate.
 
 ## MQTT device bridge
 

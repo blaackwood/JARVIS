@@ -297,7 +297,7 @@ class MQTTBridge:
         result = client.subscribe(topic, qos=qos)
         if isinstance(result, tuple) and result and result[0] != getattr(mqtt, "MQTT_ERR_SUCCESS", 0):
             raise MQTTBridgeError("The MQTT broker rejected a subscription.")
-        if not ready.wait(max(0.2, float(timeout))):
+        if not ready.wait(max(0.0, float(timeout))):
             raise MQTTBridgeError("The MQTT broker did not acknowledge a subscription in time.")
         if failure["message"]:
             raise MQTTBridgeError(failure["message"])
@@ -403,6 +403,234 @@ class MQTTBridge:
             return list(found.values())[:max_items]
         finally:
             self._disconnect(client)
+
+    def health_check(self, *, limit: int = 50) -> dict:
+        """Read-only broker and device-state diagnostics using one bounded session.
+
+        A missing state message is reported as unknown/no telemetry, never as
+        proof that a physical device is offline. No command topics are published.
+        """
+        from datetime import datetime, timezone
+
+        try:
+            max_devices = max(1, min(_MAX_DEVICES, int(limit)))
+        except (TypeError, ValueError, OverflowError):
+            max_devices = _MAX_DEVICES
+        inventory = list(self.devices.values())
+        selected = inventory[:max_devices]
+        truncated = len(inventory) > len(selected)
+        checked_at = datetime.now(timezone.utc).isoformat()
+        counts = {
+            "state_available": 0,
+            "no_state": 0,
+            "subscription_failed": 0,
+            "invalid_state": 0,
+            "unknown_state": 0,
+            "unavailable": 0,
+        }
+        broker = {
+            "configured": self.broker_configured,
+            "connected": None,
+            "host": self.host or None,
+            "port": self.port,
+            "tls": self.use_tls,
+            "authentication_configured": bool(self.username),
+        }
+        if not self.broker_configured:
+            return {
+                "checked_at": checked_at,
+                "status": "not_configured",
+                "connected": None,
+                "broker": broker,
+                "device_count": len(inventory),
+                "checked_devices": 0,
+                "truncated": truncated,
+                "issue_count": 0,
+                "affected_devices": 0,
+                "counts": counts,
+                "devices": [],
+                "summary": "MQTT broker is not configured; no connection was attempted.",
+            }
+
+        topic_aliases: dict[str, list[MQTTDevice]] = {}
+        for device in selected:
+            topic_aliases.setdefault(device.state_topic, []).append(device)
+        received: dict[str, dict] = {}
+        invalid: dict[str, str] = {}
+        changed = threading.Event()
+
+        def on_message(_client, _userdata, message):
+            topic = str(getattr(message, "topic", "") or "")
+            if topic not in topic_aliases:
+                return
+            raw = getattr(message, "payload", b"") or b""
+            if len(raw) > _MAX_STATE_BYTES:
+                received.pop(topic, None)
+                invalid[topic] = "oversized"
+            else:
+                try:
+                    value = raw.decode("utf-8")
+                    if not value.strip():
+                        received.pop(topic, None)
+                        invalid[topic] = "empty"
+                    else:
+                        invalid.pop(topic, None)
+                        received[topic] = {
+                            "state": value[:_MAX_STATE_BYTES],
+                            "retained": bool(getattr(message, "retain", False)),
+                        }
+                except UnicodeDecodeError:
+                    received.pop(topic, None)
+                    invalid[topic] = "invalid_utf8"
+            changed.set()
+
+        try:
+            client, mqtt = self._connect(on_message=on_message)
+        except MQTTBridgeError as exc:
+            broker["connected"] = False
+            category = str(getattr(exc, "health_category", "client_error"))
+            status_by_category = {
+                "authentication_rejected": "authentication_failed",
+                "authorization_rejected": "authorization_failed",
+                "broker_unavailable": "disconnected",
+                "broker_refused": "connection_refused",
+                "connection_timeout": "connection_timeout",
+                "tls_error": "tls_error",
+                "transport_error": "transport_error",
+            }
+            summary_by_category = {
+                "authentication_rejected": "MQTT broker rejected the configured username/password; device state could not be inspected.",
+                "authorization_rejected": "MQTT broker refused this client's authorization; check its ACL/permissions.",
+                "broker_unavailable": "MQTT broker reported that it is unavailable; device state could not be inspected.",
+                "broker_refused": "MQTT broker refused the connection; device state could not be inspected.",
+                "connection_timeout": "Timed out while connecting to the MQTT broker; device state could not be inspected.",
+                "tls_error": "MQTT TLS negotiation or certificate validation failed; device state could not be inspected.",
+                "transport_error": "A network transport error prevented the MQTT connection; device state could not be inspected.",
+                "client_error": "MQTT client support could not initialize; check the local MQTT dependency and configuration.",
+            }
+            return {
+                "checked_at": checked_at,
+                "status": status_by_category.get(category, "disconnected"),
+                "connected": False,
+                "connection_issue": category,
+                "broker": broker,
+                "device_count": len(inventory),
+                "checked_devices": 0,
+                "truncated": truncated,
+                "issue_count": 1,
+                "affected_devices": 0,
+                "counts": counts,
+                "devices": [],
+                "summary": summary_by_category.get(
+                    category, "MQTT connection failed; device state could not be inspected."
+                ),
+            }
+
+        device_results = []
+        try:
+            broker["connected"] = True
+            if selected:
+                # Subscribe to the fixed registry topics only. One shared deadline
+                # keeps a large registry from multiplying the per-topic timeout.
+                subscribe_deadline = time.monotonic() + self.timeout
+                failed_topics = {}
+                for topic in topic_aliases:
+                    remaining = subscribe_deadline - time.monotonic()
+                    if remaining <= 0:
+                        failed_topics[topic] = "timeout"
+                        continue
+                    try:
+                        self._subscribe_ready(
+                            client, mqtt, topic, qos=0, timeout=remaining
+                        )
+                    except MQTTBridgeError as exc:
+                        failed_topics[topic] = (
+                            "rejected" if "reject" in str(exc).casefold() else "timeout"
+                        )
+
+                pending = {
+                    topic for topic in topic_aliases
+                    if topic not in failed_topics
+                } - set(received) - set(invalid)
+                deadline = time.monotonic() + self.timeout
+                while pending and time.monotonic() < deadline:
+                    changed.wait(min(0.2, max(0.0, deadline - time.monotonic())))
+                    changed.clear()
+                    pending -= set(received) | set(invalid)
+
+                for topic, devices in topic_aliases.items():
+                    for device in devices:
+                        row = {
+                            "alias": device.alias,
+                            "name": device.name,
+                            "kind": device.kind,
+                        }
+                        if topic in failed_topics:
+                            row["status"] = "subscription_failed"
+                            row["subscription_result"] = failed_topics[topic]
+                        elif topic in invalid:
+                            row["status"] = "invalid_state"
+                            row["state_error"] = invalid[topic]
+                        elif topic not in received:
+                            row["status"] = "no_state"
+                        else:
+                            observation = received[topic]
+                            state = observation["state"]
+                            folded = state.strip().casefold()
+                            row["state"] = state
+                            row["retained"] = observation["retained"]
+                            row["state_delivery"] = "retained" if observation["retained"] else "live"
+                            if folded in {"unavailable", "offline", "disconnected"}:
+                                row["status"] = "unavailable"
+                            elif folded in {"", "unknown"}:
+                                row["status"] = "unknown_state"
+                            else:
+                                # A retained state is the broker's last known value,
+                                # not proof that the physical device is online now.
+                                row["status"] = "state_available"
+                        counts[row["status"]] += 1
+                        device_results.append(row)
+        finally:
+            self._disconnect(client)
+
+        issue_count = sum(
+            count for key, count in counts.items() if key != "state_available"
+        )
+        affected = issue_count
+        status = "attention" if issue_count or truncated else (
+            "no_devices" if not selected else "healthy"
+        )
+        retained_count = sum(
+            1 for row in device_results if row.get("state_delivery") == "retained"
+        )
+        live_count = sum(
+            1 for row in device_results if row.get("state_delivery") == "live"
+        )
+        summary = (
+            f"MQTT broker reachable; {counts['state_available']} device(s) returned a usable state "
+            f"({retained_count} retained snapshot(s), {live_count} live update(s)); "
+            f"{counts['no_state']} had no state message; "
+            f"{counts['subscription_failed']} subscription(s) failed; "
+            f"{counts['invalid_state']} invalid state payload(s); "
+            f"{counts['unknown_state']} unknown state(s); "
+            f"{counts['unavailable']} reported unavailable."
+        )
+        if truncated:
+            summary += " The device inventory was truncated by the diagnostic limit."
+        return {
+            "checked_at": checked_at,
+            "status": status,
+            "connected": True,
+            "broker": broker,
+            "device_count": len(inventory),
+            "checked_devices": len(selected),
+            "truncated": truncated,
+            "issue_count": issue_count + int(truncated),
+            "affected_devices": affected,
+            "counts": counts,
+            "devices": device_results,
+            "summary": summary,
+        }
 
     def test_connection(self) -> dict:
         """Open a short-lived broker session without publishing or subscribing."""
@@ -545,13 +773,15 @@ class MQTTBridge:
                     tls_version=ssl.PROTOCOL_TLS_CLIENT,
                 )
             except (OSError, ValueError, TypeError):
-                raise MQTTBridgeError("Could not configure MQTT TLS. Check the configured CA certificate path.") from None
+                error = MQTTBridgeError("Could not configure MQTT TLS. Check the configured CA certificate path.")
+                error.health_category = "tls_error"
+                raise error from None
         return client, mqtt
 
     def _connect(self, on_message=None):
         client, mqtt = self._new_client()
         connected = threading.Event()
-        connect_error = {"message": ""}
+        connect_error = {"message": "", "category": ""}
 
         def on_connect(_client, _userdata, _flags, reason_code, *_extra):
             code = getattr(reason_code, "value", reason_code)
@@ -562,7 +792,22 @@ class MQTTBridge:
             if accepted:
                 connected.set()
             else:
-                connect_error["message"] = "MQTT broker refused the connection."
+                try:
+                    reason = int(code)
+                except (TypeError, ValueError, OverflowError):
+                    reason = -1
+                if reason == 4:
+                    connect_error["category"] = "authentication_rejected"
+                    connect_error["message"] = "MQTT broker rejected the configured username/password."
+                elif reason == 5:
+                    connect_error["category"] = "authorization_rejected"
+                    connect_error["message"] = "MQTT broker refused this client's authorization."
+                elif reason == 3:
+                    connect_error["category"] = "broker_unavailable"
+                    connect_error["message"] = "MQTT broker reported that it is unavailable."
+                else:
+                    connect_error["category"] = "broker_refused"
+                    connect_error["message"] = "MQTT broker refused the connection."
                 connected.set()
 
         client.on_connect = on_connect
@@ -572,16 +817,31 @@ class MQTTBridge:
             client.connect(self.host, self.port, keepalive=20)
             client.loop_start()
             if not connected.wait(self.timeout):
-                raise MQTTBridgeError("Timed out while connecting to the MQTT broker.")
+                error = MQTTBridgeError("Timed out while connecting to the MQTT broker.")
+                error.health_category = "connection_timeout"
+                raise error
             if connect_error["message"]:
-                raise MQTTBridgeError(connect_error["message"])
+                error = MQTTBridgeError(connect_error["message"])
+                error.health_category = connect_error.get("category") or "broker_unavailable"
+                raise error
             return client, mqtt
         except MQTTBridgeError:
             self._disconnect(client)
             raise
         except (OSError, ValueError, TimeoutError) as exc:
             self._disconnect(client)
-            raise MQTTBridgeError(f"Could not connect to the MQTT broker ({type(exc).__name__}).") from None
+            if "SSL" in type(exc).__name__.upper() or "CERTIFICATE" in str(exc).upper():
+                category = "tls_error"
+                message = "MQTT TLS negotiation or certificate validation failed."
+            elif isinstance(exc, TimeoutError):
+                category = "connection_timeout"
+                message = "Timed out while connecting to the MQTT broker."
+            else:
+                category = "transport_error"
+                message = f"Could not connect to the MQTT broker ({type(exc).__name__})."
+            error = MQTTBridgeError(message)
+            error.health_category = category
+            raise error from None
 
     @staticmethod
     def _disconnect(client) -> None:

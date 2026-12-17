@@ -52,6 +52,7 @@ Each controllable entry must declare a kind: light, switch, fan or demo. Sensor 
 The JARVIS tool is named mqtt_control:
 
 - status: show whether the broker and registry are configured.
+- health: perform a read-only broker, subscription and registered-device state diagnostic. It never publishes a command. A retained state is labeled as the broker's last known snapshot; it does not prove the device is online now.
 - list: list aliases, names and whether each device is readable or controllable.
 - discover: read Home Assistant MQTT Discovery config topics as untrusted import suggestions; no devices are added automatically.
 - get: subscribe briefly to the selected device's state topic and return its latest retained/live value.

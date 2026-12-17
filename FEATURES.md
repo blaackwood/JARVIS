@@ -189,9 +189,9 @@ action=areas/action=area_entities and action=floors/action=floor_entities
 read the Home Assistant room/floor registries and inspect supported entities
 assigned to those locations. action=health reports unavailable entities, unknown
 states, invalid numeric sensor readings and optional sensor freshness from a
-read-only state snapshot. The IoT workspace can also create an opt-in aggregate
-health watch that alerts on device-state problems or Home Assistant connectivity
-loss. action=area_control and action=floor_control apply
+read-only state snapshot. The IoT workspace's unified iot_ecosystem_health
+monitor covers MQTT broker/subscription/telemetry and Home Assistant API/entity
+issues. action=area_control and action=floor_control apply
 one allow-listed service to one device domain in a room or on a floor (lights,
 switches, climate, fans or media players). They show the exact affected devices
 in the HUD, require confirmation, recheck location membership after approval,
@@ -206,6 +206,13 @@ URL and token in the JARVIS IoT workspace; secrets stay in the OS credential
 vault. The app uses REST plus its authenticated WebSocket API for room and
 floor discovery.
 
+## mqtt_control
+
+Optional MQTT bridge for explicitly registered devices. status, list, get and discover are read-only; health performs a bounded read-only broker, subscription and registered-device state-topic diagnostic. It distinguishes a broker outage from a rejected subscription, invalid/unknown/unavailable state and a registered topic with no state message. Missing telemetry does not prove physical device failure. command remains limited to configured ON/OFF operations and requires explicit HUD confirmation. The health check never publishes commands.
+
+## iot_ecosystem_health
+
+Runs a unified read-only diagnostic across MQTT broker connectivity, registered device state topics and Home Assistant API/entity health. Use action=check; optional stale_after_minutes applies only to Home Assistant sensor freshness (5-10080, or omit/0 to disable). Unconfigured integrations are labeled rather than treated as outages. The returned report is untrusted external observation and never invokes device controls. A persistent five-minute monitor is available through the IoT workspace and the jarvis_intelligence watch source iot_ecosystem_health.
 ## jarvis_intelligence
 
 Unified mission, perception and proactive-watch control surface.
@@ -215,12 +222,12 @@ mission_status/list/pause/resume/finish/cancel/steer manage it. observe returns
 a current system snapshot and can inspect the screen or configured Home
 Assistant entities only when explicitly requested. watch_add/list/remove and
 events manage opt-in monitoring of CPU, memory, disk, process state and
-Home Assistant entity state. A watch starts a mission only when the user
-supplies its mission text. Desktop actions run through ActionRegistry and the
+Home Assistant entity state and unified MQTT/Home Assistant ecosystem
+health. A watch starts a mission only when the user supplies its mission text. Desktop actions run through ActionRegistry and the
 existing authorization/confirmation policy.
 ## Internal live-session controls
 
-In addition to the 43 self-describing action modules, the live conversation
+In addition to the 44 self-describing action modules, the live conversation
 runtime contains internal operations for screen capture, camera closure,
 saving memory, monitor management, safe shutdown, and system status.
 These are wired to the active Gemini Live session rather than separate

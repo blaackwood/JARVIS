@@ -23,7 +23,7 @@ from core.tasks.tools import KNOWN as BASE_TOOL_NAMES, TaskTools
 
 MISSION_ACTIONS = {
     "open_app", "screen_perception", "file_controller", "code_helper",
-    "home_assistant", "mqtt_control", "calendar", "weather_report", "flight_finder", "web_search",
+    "home_assistant", "mqtt_control", "iot_ecosystem_health", "calendar", "weather_report", "flight_finder", "web_search",
     "youtube_video", "video_player", "show_visual",
     "present_visual_lesson", "highlight_screen_target", "inspect_visual",
     "inspect_screen_marks", "show_screen_marks", "clear_visual",
@@ -36,7 +36,8 @@ WORKER_ACTIONS = {
     "calendar": {"status", "events"},
     "file_controller": {"list", "read", "find", "largest", "disk_usage", "info"},
     "home_assistant": {"status", "discover", "list", "get", "areas", "area_entities", "floors", "floor_entities", "health", "alexa_targets"},
-    "mqtt_control": {"status", "discover", "list", "get"},
+    "mqtt_control": {"status", "health", "discover", "list", "get"},
+    "iot_ecosystem_health": {"check"},
 }
 _BASE_TOOLS = set(BASE_TOOL_NAMES)
 _STEP_STATES = {"pending", "in_progress", "done", "blocked"}

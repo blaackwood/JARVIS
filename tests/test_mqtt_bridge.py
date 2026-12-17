@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -498,8 +499,9 @@ def test_mqtt_tool_schema_only_exposes_safe_operations():
     from actions.mqtt_control import TOOL
 
     properties = TOOL["parameters"]["properties"]
-    assert properties["action"]["enum"] == ["status", "discover", "list", "get", "command"]
+    assert properties["action"]["enum"] == ["status", "health", "discover", "list", "get", "command"]
     assert properties["command"]["enum"] == ["turn_on", "turn_off"]
+    assert properties["limit"]["type"] == "INTEGER"
     assert "topic" not in properties
     assert "payload" not in properties
 
@@ -534,3 +536,229 @@ def test_broker_connection_can_be_tested_before_registering_devices():
     result = bridge.test_connection()
     assert result["connected"] is True
     assert result["devices"] == 0
+
+
+def test_mqtt_health_check_reports_broker_and_each_registered_device_without_commands():
+    bridge, client, _mqtt = _bridge(message=b"online")
+    report = bridge.health_check()
+
+    assert report["status"] == "healthy"
+    assert report["connected"] is True
+    assert report["counts"]["state_available"] == 2
+    assert all(row["state_delivery"] == "retained" for row in report["devices"])
+    assert "retained snapshot" in report["summary"]
+    assert "not proof" not in report["summary"]
+    assert report["issue_count"] == 0
+    assert {row["alias"] for row in report["devices"]} == {
+        "desk_lamp", "temperature_sensor",
+    }
+    assert client.published == []
+    assert client.disconnected is True
+    assert len(client.subscriptions) == 2
+
+
+def test_mqtt_health_check_distinguishes_no_state_from_broker_failure():
+    class SilentClient(FakeClient):
+        def subscribe(self, topic, qos=0):
+            self.subscriptions.append((topic, qos))
+            if self.on_subscribe:
+                self.on_subscribe(self, None, 1, [0], None)
+            return (0, 1)
+
+    client = SilentClient()
+    bridge = MQTTBridge(
+        env=_env(), client_factory=lambda: (client, FakeMQTT()), timeout=0.2
+    )
+    report = bridge.health_check()
+
+    assert report["connected"] is True
+    assert report["status"] == "attention"
+    assert report["counts"]["no_state"] == 2
+    assert all(row["status"] == "no_state" for row in report["devices"])
+    assert "no state message" in report["summary"]
+    assert client.published == []
+
+
+
+def test_mqtt_health_check_marks_live_updates_separately_from_retained_snapshots():
+    class LiveClient(FakeClient):
+        def subscribe(self, topic, qos=0):
+            self.subscriptions.append((topic, qos))
+            if self.on_subscribe:
+                self.on_subscribe(self, None, 1, [0], None)
+            if self.on_message:
+                self.on_message(
+                    self, None,
+                    SimpleNamespace(topic=topic, payload=self.message, retain=False),
+                )
+            return (0, 1)
+
+    client = LiveClient(message=b"online")
+    bridge = MQTTBridge(
+        env=_env(), client_factory=lambda: (client, FakeMQTT()), timeout=0.2
+    )
+    report = bridge.health_check()
+
+    assert report["counts"]["state_available"] == 2
+    assert all(row["state_delivery"] == "live" for row in report["devices"])
+    assert "2 live update(s)" in report["summary"]
+
+
+def test_mqtt_health_check_bounds_subscription_ack_wait():
+    class NoAckClient(FakeClient):
+        def subscribe(self, topic, qos=0):
+            self.subscriptions.append((topic, qos))
+            return (0, 1)
+
+    client = NoAckClient()
+    bridge = MQTTBridge(
+        env=_env(), client_factory=lambda: (client, FakeMQTT()), timeout=0.2
+    )
+    bridge.timeout = 0.05
+    started = time.monotonic()
+    report = bridge.health_check()
+    elapsed = time.monotonic() - started
+
+    assert report["counts"]["subscription_failed"] == 2
+    assert elapsed < 0.5
+    assert client.published == []
+
+
+def test_mqtt_health_check_reports_rejected_subscription_separately():
+    class RejectedClient(FakeClient):
+        def subscribe(self, topic, qos=0):
+            self.subscriptions.append((topic, qos))
+            if self.on_subscribe:
+                self.on_subscribe(self, None, 1, [128], None)
+            return (0, 1)
+
+    client = RejectedClient()
+    bridge = MQTTBridge(
+        env=_env(), client_factory=lambda: (client, FakeMQTT()), timeout=0.2
+    )
+    report = bridge.health_check()
+
+    assert report["connected"] is True
+    assert report["counts"]["subscription_failed"] == 2
+    assert {row["subscription_result"] for row in report["devices"]} == {"rejected"}
+    assert client.published == []
+
+
+def test_mqtt_health_check_classifies_invalid_unknown_and_unavailable_states():
+    bridge, _client, _mqtt = _bridge(message=b"unknown")
+    unknown = bridge.health_check()
+    assert unknown["counts"]["unknown_state"] == 2
+
+    bridge, _client, _mqtt = _bridge(message=b"unavailable")
+    unavailable = bridge.health_check()
+    assert unavailable["counts"]["unavailable"] == 2
+
+    bridge, _client, _mqtt = _bridge(message=b"offline")
+    offline = bridge.health_check()
+    assert offline["counts"]["unavailable"] == 2
+
+    bridge, _client, _mqtt = _bridge(message=bytes([255]))
+    invalid = bridge.health_check()
+    assert invalid["counts"]["invalid_state"] == 2
+
+
+def test_mqtt_health_check_does_not_claim_physical_failure_when_broker_is_down():
+    class RefusedClient(FakeClient):
+        def connect(self, host, port, keepalive=60):
+            self.connection = (host, port, keepalive)
+            self.on_connect(self, None, {}, 3, None)
+
+    client = RefusedClient()
+    bridge = MQTTBridge(
+        env=_env(), client_factory=lambda: (client, FakeMQTT()), timeout=0.2
+    )
+    report = bridge.health_check()
+    assert report["status"] == "disconnected"
+    assert report["connected"] is False
+    assert report["issue_count"] == 1
+    assert report["devices"] == []
+    assert "device state could not be inspected" in report["summary"]
+    assert client.published == []
+
+
+
+@pytest.mark.parametrize(
+    "reason_code,expected_status,expected_issue",
+    [
+        (4, "authentication_failed", "authentication_rejected"),
+        (5, "authorization_failed", "authorization_rejected"),
+    ],
+)
+def test_mqtt_health_check_distinguishes_credentials_from_acl_rejection(
+    reason_code, expected_status, expected_issue
+):
+    class RejectedConnectionClient(FakeClient):
+        def connect(self, host, port, keepalive=60):
+            self.connection = (host, port, keepalive)
+            self.on_connect(self, None, {}, reason_code, None)
+
+    client = RejectedConnectionClient()
+    bridge = MQTTBridge(
+        env=_env(), client_factory=lambda: (client, FakeMQTT()), timeout=0.2
+    )
+    report = bridge.health_check()
+
+    assert report["status"] == expected_status
+    assert report["connection_issue"] == expected_issue
+    assert report["connected"] is False
+    assert report["devices"] == []
+    assert client.published == []
+
+
+def test_mqtt_health_check_reports_unconfigured_and_truncated_inventory():
+    env = _env()
+    env["JARVIS_MQTT_HOST"] = ""
+    bridge = MQTTBridge(env=env)
+    assert bridge.health_check()["status"] == "not_configured"
+
+    bridge, client, _mqtt = _bridge(message=b"online")
+    report = bridge.health_check(limit=1)
+    assert report["truncated"] is True
+    assert report["status"] == "attention"
+    assert report["checked_devices"] == 1
+    assert report["issue_count"] == 1
+    assert len(report["devices"]) == 1
+    assert client.published == []
+
+
+def test_mqtt_health_check_identifies_tls_setup_failure_without_leaking_paths(monkeypatch):
+    from core.intelligence import mqtt_bridge as mqtt_module
+
+    client = FakeClient()
+
+    def rejected_tls_setup(**_kwargs):
+        raise ValueError("secret certificate path should not be returned")
+
+    client.tls_set = rejected_tls_setup
+    fake_mqtt = FakeMQTT()
+    fake_mqtt.Client = lambda **_kwargs: client
+    monkeypatch.setattr(mqtt_module.importlib, "import_module", lambda _name: fake_mqtt)
+
+    bridge = MQTTBridge(env=_env(), timeout=0.2)
+    report = bridge.health_check()
+
+    assert report["status"] == "tls_error"
+    assert report["connection_issue"] == "tls_error"
+    assert report["connected"] is False
+    assert "secret certificate path" not in report["summary"]
+    assert client.published == []
+
+
+def test_mqtt_health_action_returns_untrusted_read_only_report(monkeypatch):
+    from actions import mqtt_control as action
+
+    class StubBridge:
+        def health_check(self, limit):
+            assert limit == 3
+            return {"status": "healthy", "counts": {"state_available": 1}}
+
+    monkeypatch.setattr(action, "MQTTBridge", StubBridge)
+    result = action.mqtt_control({"action": "health", "limit": 3})
+    assert result.startswith("<<<UNTRUSTED")
+    assert '"healthy"' in result
+    assert classify_action("mqtt_control", {"action": "health"}) == "read_only"
