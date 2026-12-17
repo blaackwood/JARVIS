@@ -1,6 +1,6 @@
 """A deliberately narrow Home Assistant REST adapter.
 
-The token is read from the process environment, never from source files or logs.
+The token is read from the OS credential vault or process environment, never from project files or logs.
 Only reversible, allow-listed home services are exposed. Locks, alarms, covers,
 garage doors, arbitrary services and credential entities are not controllable.
 """
@@ -107,9 +107,30 @@ def _validate_service(domain: str, service: str, entity_id: str, data: dict | No
 class HomeAssistantClient:
     def __init__(self, base_url: str | None = None, token: str | None = None,
                  timeout: float = 6.0, opener=None):
-        raw_url = base_url if base_url is not None else os.environ.get("JARVIS_HOME_ASSISTANT_URL", "")
+        if base_url is not None:
+            raw_url = base_url
+        elif "JARVIS_HOME_ASSISTANT_URL" in os.environ:
+            raw_url = os.environ.get("JARVIS_HOME_ASSISTANT_URL", "")
+        else:
+            try:
+                from core.intelligence.mqtt_settings import load_mqtt_settings
+                raw_url = load_mqtt_settings().get("home_assistant_url", "")
+            except Exception as exc:
+                raise HomeAssistantError(str(exc)[:220]) from None
         self.base_url = _normalise_url(raw_url) if raw_url else ""
-        self.token = token if token is not None else os.environ.get("JARVIS_HOME_ASSISTANT_TOKEN", "")
+
+        if token is not None:
+            self.token = token
+        elif "JARVIS_HOME_ASSISTANT_TOKEN" in os.environ:
+            self.token = os.environ.get("JARVIS_HOME_ASSISTANT_TOKEN", "")
+        elif self.base_url:
+            try:
+                from core.intelligence.mqtt_settings import get_home_assistant_token
+                self.token = get_home_assistant_token()
+            except Exception as exc:
+                raise HomeAssistantError(str(exc)[:220]) from None
+        else:
+            self.token = ""
         self.timeout = max(1.0, min(20.0, float(timeout)))
         self._opener = opener or urllib.request.urlopen
 
@@ -121,7 +142,7 @@ class HomeAssistantClient:
         if not self.configured:
             return {
                 "configured": False,
-                "message": "Set JARVIS_HOME_ASSISTANT_URL and JARVIS_HOME_ASSISTANT_TOKEN in the environment, then restart JARVIS.",
+                "message": "Configure the Home Assistant URL and long-lived token in the JARVIS IoT workspace.",
             }
         try:
             self._request("/api/")
@@ -132,7 +153,7 @@ class HomeAssistantClient:
 
     def _request(self, path: str, method: str = "GET", payload: dict | None = None):
         if not self.configured:
-            raise HomeAssistantError("Home Assistant is not configured. Set its URL and token in the environment.")
+            raise HomeAssistantError("Home Assistant is not configured in the JARVIS IoT workspace or process environment.")
         url = self.base_url + path
         body = json.dumps(payload).encode("utf-8") if payload is not None else None
         request = urllib.request.Request(

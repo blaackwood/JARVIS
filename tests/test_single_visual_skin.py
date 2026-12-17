@@ -84,6 +84,15 @@ class SingleVisualSkinTests(unittest.TestCase):
                 self.assertNotIn(bad, preview)
 
 
+    def test_iot_settings_are_reachable_from_the_active_holographic_settings_menu(self):
+        skin = (ROOT / "visual_novo" / "live_skin.py").read_text(encoding="utf-8-sig")
+        workspace = (ROOT / "gui" / "holo_workspace.py").read_text(encoding="utf-8")
+        self.assertIn('op("iot", "Ecossistema IoT"', skin)
+        self.assertIn('self.open_workspace("iot")', skin)
+        self.assertIn('("iot", "IOT")', workspace)
+        self.assertIn('if key == "iot":', workspace)
+        self.assertIn('def _build_iot_panel(self, parent):', workspace)
+
 if __name__ == "__main__":
     unittest.main()
 

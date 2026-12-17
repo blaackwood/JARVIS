@@ -69,7 +69,9 @@ qrcode[pil]>=7,<9
 google-api-python-client     # gmail_control, calendar_control — OAuth
 google-auth-oauthlib         # gmail_control, calendar_control — OAuth
 tinytuya                     # home_assistant — Tuya / Smart Life bulbs
-paho-mqtt                    # printer_control — MQTT printers
+paho-mqtt                    # MQTT device bridge
+keyring>=25,<27               # MQTT/HA credentials — operating-system credential vault
+secretstorage>=3.3; sys_platform == "linux"  # Linux Secret Service backend for keyring
 openpyxl                     # excel_writer — spreadsheet output
 youtube-transcript-api       # youtube_video — transcript fetch for summaries
 pygetwindow                  # game_updater, chat_takeover — window geometry
@@ -89,6 +91,7 @@ pywinauto;  sys_platform == "win32"
 pyobjc-framework-ApplicationServices; sys_platform == "darwin"
 pyobjc-framework-Cocoa; sys_platform == "darwin"
 pyobjc-framework-Quartz; sys_platform == "darwin"
+pyobjc-framework-Security; sys_platform == "darwin"  # macOS Keychain backend for keyring
 
 # ── Documents, media & hardware readouts ──────────────────────────────────────
 # Also try/except-guarded at the point of use. They are declared because a

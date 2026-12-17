@@ -14,7 +14,7 @@ from PyQt6.QtWidgets import (
     QWidget, QFrame, QLabel, QPushButton, QVBoxLayout, QHBoxLayout,
     QStackedWidget, QScrollArea, QSizePolicy, QGridLayout, QLineEdit,
     QComboBox, QTextEdit, QPlainTextEdit, QProgressBar, QSlider,
-    QCheckBox, QInputDialog, QMessageBox, QApplication,
+    QCheckBox, QInputDialog, QMessageBox, QApplication, QFileDialog,
 )
 
 BG = "#070a16"
@@ -35,6 +35,8 @@ class JARVISWorkspace(QWidget):
     audio_test_finished = pyqtSignal(str, bool, str)
     plugin_test_finished = pyqtSignal(str, bool, str)
     setup_validation_finished = pyqtSignal(object)
+    iot_test_finished = pyqtSignal(bool, str)
+    home_assistant_test_finished = pyqtSignal(bool, str)
 
     NAV = (
         ("overview", "OVERVIEW"),
@@ -45,6 +47,7 @@ class JARVISWorkspace(QWidget):
         ("plugins", "EXTENSIONS"),
         ("identity", "IDENTITY"),
         ("plugin_settings", "PLUGIN CFG"),
+        ("iot", "IOT"),
         ("remote", "REMOTE"),
     )
 
@@ -63,6 +66,8 @@ class JARVISWorkspace(QWidget):
         self.audio_test_finished.connect(self._on_audio_test_finished)
         self.plugin_test_finished.connect(self._on_plugin_test_finished)
         self.setup_validation_finished.connect(self._on_setup_validation_finished)
+        self.iot_test_finished.connect(self._on_iot_test_finished)
+        self.home_assistant_test_finished.connect(self._on_home_assistant_test_finished)
         self.setObjectName("JarvisSystemWorkspace")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -471,6 +476,7 @@ class JARVISWorkspace(QWidget):
             self._card("MEMORY", "Inspect, search, update and remove stored memories.", "OPEN MEMORY  →", "memory", "#b49aff"),
             self._card("EXTENSIONS", "Installed plugins, capabilities and their configuration.", "MANAGE EXTENSIONS  →", "plugins", "#ffb45d"),
             self._card("IDENTITY", identity_detail, "CUSTOMIZE JARVIS  →", "identity", "#77b9ff"),
+            self._card("IOT ECOSYSTEM", "Home Assistant, MQTT, ESP32, Raspberry Pi, smart lights, switches and sensors.", "MANAGE DEVICES  →", "iot", CYAN),
             self._card("REMOTE ACCESS", "Secure access session and device pairing.", "OPEN REMOTE  →", "remote", "#ff829d"),
         ]
         for i, card in enumerate(cards):
@@ -488,6 +494,7 @@ class JARVISWorkspace(QWidget):
             "memory": ("Memory", "Review and maintain the assistant's persistent memory."),
             "plugins": ("Extensions", "Enable or disable installed capabilities."),
             "plugin_settings": ("Extension setup", "Configure credentials and settings for connected modules."),
+            "iot": ("IoT ecosystem", "Connect a broker and manage the devices JARVIS is allowed to read or control."),
             "identity": ("Identity", "Assistant identity, voice, appearance and conversation engine."),
             "remote": ("Remote access", "Generate a secure pairing session for another device."),
             "setup": ("Initial setup", "Connect JARVIS to its conversation service and finish the local setup."),
@@ -661,6 +668,8 @@ class JARVISWorkspace(QWidget):
             return self._build_plugins_panel(parent)
         if key == "plugin_settings":
             return self._build_plugin_settings_panel(parent)
+        if key == "iot":
+            return self._build_iot_panel(parent)
         if key == "identity":
             return self._build_identity_panel(parent)
         if key == "remote":
@@ -1426,3 +1435,410 @@ class JARVISWorkspace(QWidget):
             event.accept()
             return
         super().keyPressEvent(event)
+    def _build_iot_panel(self, parent):
+        """Configure MQTT inside the current holographic system workspace."""
+        from core.intelligence.mqtt_settings import (
+            load_mqtt_settings, mqtt_password_is_saved, home_assistant_token_is_saved,
+        )
+
+        try:
+            settings = load_mqtt_settings()
+        except Exception as exc:
+            settings = {
+                "host": "", "port": 8883, "tls": True,
+                "username": "", "tls_ca": "", "devices": {},
+            }
+            load_error = str(exc)
+        else:
+            load_error = ""
+
+        self._iot_devices = dict(settings.get("devices") or {})
+        self._iot_status = self._status_label(
+            load_error or "Not connected. Save your broker details, then test the connection."
+        )
+        self._iot_status.setStyleSheet(f"color:{DANGER if load_error else MUTED};font-size:9px;background:transparent;")
+
+        frame, root = self._module_frame(
+            parent, "IoT ecosystem",
+            "Configure MQTT once, register each device by its fixed topics, and test the broker without sending a device command.",
+        )
+
+        broker_card, broker = self._section_card(
+            root, "MQTT broker",
+            "Credentials are stored in the operating-system credential vault. The JSON settings file contains no password.",
+        )
+
+        def input_box(label, widget, hint=""):
+            box = QVBoxLayout()
+            box.setSpacing(5)
+            self._field(box, label, widget, hint)
+            return box
+
+        self._iot_host = QLineEdit(str(settings.get("host") or ""))
+        self._iot_host.setPlaceholderText("192.168.1.20 or mqtt.example.com")
+        self._iot_port = QLineEdit(str(settings.get("port") or 8883))
+        self._iot_port.setMaximumWidth(130)
+        broker_row = QHBoxLayout()
+        broker_row.addLayout(input_box("BROKER HOST", self._iot_host), 4)
+        broker_row.addLayout(input_box("PORT", self._iot_port), 1)
+        broker.addLayout(broker_row)
+
+        self._iot_tls = QCheckBox("Use TLS and validate the broker certificate")
+        self._iot_tls.setChecked(bool(settings.get("tls", True)))
+        self._iot_tls.setStyleSheet(f"color:{TEXT};background:transparent;font-size:9px;padding:5px;")
+        broker.addWidget(self._iot_tls)
+
+        self._iot_username = QLineEdit(str(settings.get("username") or ""))
+        self._iot_username.setPlaceholderText("Optional broker username")
+        self._iot_password = QLineEdit()
+        self._iot_password.setEchoMode(QLineEdit.EchoMode.Password)
+        self._iot_password.setPlaceholderText("Leave blank to keep the saved password")
+        auth_row = QHBoxLayout()
+        auth_row.addLayout(input_box("BROKER USERNAME", self._iot_username), 1)
+        auth_row.addLayout(input_box("BROKER PASSWORD", self._iot_password), 1)
+        broker.addLayout(auth_row)
+
+        self._iot_ca = QLineEdit(str(settings.get("tls_ca") or ""))
+        self._iot_ca.setPlaceholderText("Optional private CA certificate path")
+        ca_row = QHBoxLayout()
+        ca_row.addWidget(self._iot_ca, 1)
+        ca_button = self._action_button("BROWSE", VIOLET)
+        ca_button.setMaximumWidth(100)
+        ca_button.clicked.connect(self._iot_browse_ca)
+        ca_row.addWidget(ca_button)
+        ca_widget = QWidget()
+        ca_widget.setLayout(ca_row)
+        broker.addLayout(input_box("TLS CA CERTIFICATE (OPTIONAL)", ca_widget))
+
+        if load_error:
+            self._iot_status.setText("Saved settings could not be loaded: " + load_error[:180])
+        else:
+            try:
+                if settings.get("username") and mqtt_password_is_saved():
+                    self._iot_status.setText("Broker settings loaded. Saved password is present in the OS credential vault.")
+            except Exception:
+                self._iot_status.setText("Broker settings loaded, but the OS credential vault is unavailable.")
+
+        ha_card, ha_body = self._section_card(
+            root, "Home Assistant",
+            "Connect your existing Home Assistant instance. The long-lived access token is stored separately in the OS credential vault.",
+        )
+        self._iot_ha_url = QLineEdit(str(settings.get("home_assistant_url") or ""))
+        self._iot_ha_url.setPlaceholderText("https://homeassistant.example.com or http://192.168.1.20:8123")
+        self._iot_ha_token = QLineEdit()
+        self._iot_ha_token.setEchoMode(QLineEdit.EchoMode.Password)
+        self._iot_ha_token.setPlaceholderText("Leave blank to keep the saved token")
+        ha_fields = QHBoxLayout()
+        ha_fields.addLayout(input_box("HOME ASSISTANT URL", self._iot_ha_url), 1)
+        ha_fields.addLayout(input_box("LONG-LIVED ACCESS TOKEN", self._iot_ha_token), 1)
+        ha_body.addLayout(ha_fields)
+        ha_actions = QHBoxLayout()
+        self._iot_ha_save_button = self._action_button("SAVE HOME ASSISTANT", CYAN, True)
+        self._iot_ha_save_button.clicked.connect(self._iot_save_home_assistant)
+        ha_actions.addWidget(self._iot_ha_save_button)
+        self._iot_ha_test_button = self._action_button("TEST CONNECTION", VIOLET)
+        self._iot_ha_test_button.clicked.connect(self._iot_test_home_assistant)
+        ha_actions.addWidget(self._iot_ha_test_button)
+        ha_actions.addStretch(1)
+        ha_body.addLayout(ha_actions)
+        self._iot_ha_status = self._status_label(
+            "Home Assistant is not configured." if not settings.get("home_assistant_url")
+            else "Saved Home Assistant URL loaded. Test the connection to verify access."
+        )
+        if settings.get("home_assistant_url"):
+            try:
+                if home_assistant_token_is_saved():
+                    self._iot_ha_status.setText("Home Assistant URL and saved token loaded from the OS credential vault.")
+                else:
+                    self._iot_ha_status.setText("Home Assistant URL loaded. Enter a long-lived token to finish setup.")
+            except Exception:
+                self._iot_ha_status.setText("Home Assistant URL loaded, but the OS credential vault is unavailable.")
+        ha_body.addWidget(self._iot_ha_status)
+
+        device_card, device_body = self._section_card(
+            root, "Device registry",
+            "Add sensors as read-only. Lights, switches, fans and low-voltage demos may have fixed ON/OFF command topics. Locks, alarms and gates are not supported.",
+        )
+
+        self._iot_alias = QLineEdit()
+        self._iot_alias.setPlaceholderText("office_temperature")
+        self._iot_name = QLineEdit()
+        self._iot_name.setPlaceholderText("Office temperature")
+        self._iot_kind = QComboBox()
+        self._iot_kind.addItems(["sensor", "light", "switch", "fan", "demo"])
+        self._iot_state_topic = QLineEdit()
+        self._iot_state_topic.setPlaceholderText("jarvis/office/temperature")
+        self._iot_command_topic = QLineEdit()
+        self._iot_command_topic.setPlaceholderText("jarvis/desk/lamp/set")
+        self._iot_payload_on = QLineEdit("ON")
+        self._iot_payload_off = QLineEdit("OFF")
+        self._iot_payload_on.setMaximumWidth(130)
+        self._iot_payload_off.setMaximumWidth(130)
+
+        first_row = QHBoxLayout()
+        first_row.addLayout(input_box("DEVICE ALIAS", self._iot_alias), 1)
+        first_row.addLayout(input_box("DISPLAY NAME", self._iot_name), 1)
+        first_row.addLayout(input_box("DEVICE TYPE", self._iot_kind), 1)
+        device_body.addLayout(first_row)
+
+        second_row = QHBoxLayout()
+        second_row.addLayout(input_box("STATE TOPIC", self._iot_state_topic), 1)
+        second_row.addLayout(input_box("COMMAND TOPIC", self._iot_command_topic), 1)
+        device_body.addLayout(second_row)
+
+        payload_row = QHBoxLayout()
+        payload_row.addLayout(input_box("ON PAYLOAD", self._iot_payload_on), 1)
+        payload_row.addLayout(input_box("OFF PAYLOAD", self._iot_payload_off), 1)
+        payload_row.addStretch(1)
+        device_body.addLayout(payload_row)
+        self._iot_kind.currentTextChanged.connect(self._iot_kind_changed)
+        self._iot_kind_changed(self._iot_kind.currentText())
+
+        add_row = QHBoxLayout()
+        add_device = self._action_button("ADD DEVICE TO REGISTRY", CYAN, True)
+        add_device.clicked.connect(self._iot_add_device)
+        add_row.addWidget(add_device)
+        add_row.addStretch(1)
+        device_body.addLayout(add_row)
+
+        self._iot_device_summary = QPlainTextEdit()
+        self._iot_device_summary.setReadOnly(True)
+        self._iot_device_summary.setMinimumHeight(115)
+        self._iot_device_summary.setMaximumHeight(165)
+        self._iot_device_summary.setPlaceholderText("No MQTT devices registered yet.")
+        device_body.addWidget(self._iot_device_summary)
+
+        remove_row = QHBoxLayout()
+        self._iot_remove_alias = QComboBox()
+        self._iot_remove_alias.setMinimumWidth(180)
+        remove_row.addWidget(self._iot_remove_alias, 1)
+        remove_button = self._action_button("REMOVE SELECTED DEVICE", DANGER)
+        remove_button.clicked.connect(self._iot_remove_device)
+        remove_row.addWidget(remove_button)
+        device_body.addLayout(remove_row)
+        self._iot_refresh_devices()
+
+        actions = QHBoxLayout()
+        save_button = self._action_button("SAVE CONFIGURATION", CYAN, True)
+        save_button.clicked.connect(self._iot_save_settings)
+        actions.addWidget(save_button)
+        self._iot_test_button = self._action_button("TEST BROKER CONNECTION", VIOLET)
+        self._iot_test_button.clicked.connect(self._iot_test_connection)
+        actions.addWidget(self._iot_test_button)
+        actions.addStretch(1)
+        root.addLayout(actions)
+        root.addWidget(self._iot_status)
+        root.addWidget(self._status_label(
+            "Security: remote brokers require TLS. Plaintext is accepted only for localhost or private/local hosts. "
+            "A successful broker connection does not prove that a physical device completed a command."
+        ))
+        return frame
+
+    def _iot_kind_changed(self, kind):
+        sensor = str(kind).strip().lower() == "sensor"
+        self._iot_command_topic.setEnabled(not sensor)
+        if sensor:
+            self._iot_command_topic.clear()
+            self._iot_command_topic.setPlaceholderText("Read-only sensor — no command topic")
+        else:
+            self._iot_command_topic.setPlaceholderText("Optional fixed command topic")
+
+    def _iot_browse_ca(self):
+        path, _filter = QFileDialog.getOpenFileName(
+            self, "Select MQTT CA certificate", "", "Certificates (*.pem *.crt *.cer);;All files (*)"
+        )
+        if path:
+            self._iot_ca.setText(path)
+
+    def _iot_add_device(self):
+        import json
+        from core.intelligence.mqtt_bridge import MQTTBridge
+
+        alias = self._iot_alias.text().strip()
+        device = {
+            "name": self._iot_name.text().strip() or alias,
+            "kind": self._iot_kind.currentText().strip().lower(),
+            "state_topic": self._iot_state_topic.text().strip(),
+        }
+        command_topic = self._iot_command_topic.text().strip()
+        if command_topic:
+            device["command_topic"] = command_topic
+            device["payload_on"] = self._iot_payload_on.text().strip() or "ON"
+            device["payload_off"] = self._iot_payload_off.text().strip() or "OFF"
+        candidate = dict(self._iot_devices)
+        candidate[alias] = device
+        try:
+            MQTTBridge(env={
+                "JARVIS_MQTT_TLS": "true",
+                "JARVIS_MQTT_PORT": "8883",
+                "JARVIS_MQTT_DEVICES_JSON": json.dumps(candidate, ensure_ascii=False),
+            })
+        except Exception as exc:
+            self._iot_status.setText("Device not added: " + str(exc)[:200])
+            self._iot_status.setStyleSheet(f"color:{DANGER};background:transparent;font-size:9px;")
+            return
+        self._iot_devices = candidate
+        self._iot_alias.clear()
+        self._iot_name.clear()
+        self._iot_state_topic.clear()
+        self._iot_command_topic.clear()
+        self._iot_payload_on.setText("ON")
+        self._iot_payload_off.setText("OFF")
+        self._iot_refresh_devices()
+        self._iot_status.setText(f"Added {alias}. Save the configuration to make it available to JARVIS.")
+        self._iot_status.setStyleSheet(f"color:{CYAN};background:transparent;font-size:9px;")
+
+    def _iot_refresh_devices(self):
+        rows = []
+        for alias, device in sorted(getattr(self, "_iot_devices", {}).items()):
+            kind = str(device.get("kind") or "sensor").upper()
+            topic = str(device.get("state_topic") or "")
+            mode = "READ + ON/OFF" if device.get("command_topic") else "READ ONLY"
+            command = str(device.get("command_topic") or "")
+            detail = f"\n    {topic}"
+            if command:
+                detail += f"\n    command: {command}"
+            rows.append(f"{alias}  ·  {kind}  ·  {mode}{detail}")
+        self._iot_device_summary.setPlainText("\n".join(rows) if rows else "No MQTT devices registered yet.")
+        selected = self._iot_remove_alias.currentText()
+        self._iot_remove_alias.clear()
+        self._iot_remove_alias.addItems(sorted(getattr(self, "_iot_devices", {}).keys()))
+        if selected:
+            self._iot_remove_alias.setCurrentText(selected)
+
+    def _iot_remove_device(self):
+        alias = self._iot_remove_alias.currentText().strip()
+        if not alias:
+            return
+        self._iot_devices.pop(alias, None)
+        self._iot_refresh_devices()
+        self._iot_status.setText(f"Removed {alias}. Save the configuration to apply the change.")
+        self._iot_status.setStyleSheet(f"color:{CYAN};background:transparent;font-size:9px;")
+
+    def _iot_collect_settings(self):
+        return {
+            "host": self._iot_host.text().strip(),
+            "port": self._iot_port.text().strip(),
+            "tls": self._iot_tls.isChecked(),
+            "username": self._iot_username.text().strip(),
+            "tls_ca": self._iot_ca.text().strip(),
+            "devices": dict(self._iot_devices),
+        }
+
+    def _iot_save_settings(self):
+        from core.intelligence.mqtt_settings import save_mqtt_settings
+        try:
+            settings = save_mqtt_settings(
+                self._iot_collect_settings(),
+                password=self._iot_password.text(),
+            )
+        except Exception as exc:
+            self._iot_status.setText("Could not save IoT settings: " + str(exc)[:200])
+            self._iot_status.setStyleSheet(f"color:{DANGER};background:transparent;font-size:9px;")
+            return
+        self._iot_password.clear()
+        self._iot_status.setText(
+            f"Saved securely. {len(settings['devices'])} device(s) registered. "
+            "The broker is ready for a connection test."
+        )
+        self._iot_status.setStyleSheet(f"color:{CYAN};background:transparent;font-size:9px;")
+
+    def _iot_test_connection(self):
+        try:
+            settings = self._iot_collect_settings()
+            password = self._iot_password.text()
+            env = {
+                "JARVIS_MQTT_HOST": settings["host"],
+                "JARVIS_MQTT_PORT": str(settings["port"]),
+                "JARVIS_MQTT_TLS": "true" if settings["tls"] else "false",
+                "JARVIS_MQTT_USERNAME": settings["username"],
+                "JARVIS_MQTT_PASSWORD": password,
+                "JARVIS_MQTT_TLS_CA": settings["tls_ca"],
+            }
+            import json
+            env["JARVIS_MQTT_DEVICES_JSON"] = json.dumps(settings["devices"], ensure_ascii=False)
+        except Exception as exc:
+            self._iot_status.setText("Configuration error: " + str(exc)[:200])
+            self._iot_status.setStyleSheet(f"color:{DANGER};background:transparent;font-size:9px;")
+            return
+
+        self._iot_test_button.setEnabled(False)
+        self._iot_status.setText("Connecting to MQTT broker… No commands will be sent.")
+        self._iot_status.setStyleSheet(f"color:{MUTED};background:transparent;font-size:9px;")
+
+        def worker():
+            try:
+                if env["JARVIS_MQTT_USERNAME"] and not env["JARVIS_MQTT_PASSWORD"]:
+                    from core.intelligence.mqtt_settings import get_mqtt_password
+                    env["JARVIS_MQTT_PASSWORD"] = get_mqtt_password()
+                from core.intelligence.mqtt_bridge import MQTTBridge
+                result = MQTTBridge(env=env).test_connection()
+                message = (
+                    f"Connected to {result['broker']}:{result['port']} with TLS "
+                    f"{'enabled' if result['tls'] else 'disabled'}. No device command was sent."
+                )
+                self.iot_test_finished.emit(True, message)
+            except Exception as exc:
+                self.iot_test_finished.emit(False, str(exc)[:200])
+
+        threading.Thread(target=worker, daemon=True, name="jarvis-mqtt-connection-test").start()
+
+    def _iot_save_home_assistant(self):
+        from core.intelligence.mqtt_settings import save_home_assistant_settings
+        try:
+            result = save_home_assistant_settings(
+                self._iot_ha_url.text().strip(),
+                self._iot_ha_token.text(),
+            )
+        except Exception as exc:
+            self._iot_ha_status.setText("Could not save Home Assistant settings: " + str(exc)[:200])
+            self._iot_ha_status.setStyleSheet(f"color:{DANGER};background:transparent;font-size:9px;")
+            return
+        self._iot_ha_token.clear()
+        if result["home_assistant_url"]:
+            message = "Home Assistant URL saved. Token is held in the OS credential vault."
+        else:
+            message = "Home Assistant connection settings cleared."
+        self._iot_ha_status.setText(message)
+        self._iot_ha_status.setStyleSheet(f"color:{CYAN};background:transparent;font-size:9px;")
+
+    def _iot_test_home_assistant(self):
+        url = self._iot_ha_url.text().strip()
+        token = self._iot_ha_token.text()
+        self._iot_ha_test_button.setEnabled(False)
+        self._iot_ha_status.setText("Testing Home Assistant API… No device service will be called.")
+        self._iot_ha_status.setStyleSheet(f"color:{MUTED};background:transparent;font-size:9px;")
+
+        def worker():
+            try:
+                if url and not token:
+                    from core.intelligence.mqtt_settings import get_home_assistant_token
+                    token_value = get_home_assistant_token()
+                else:
+                    token_value = token
+                from core.intelligence.home_assistant import HomeAssistantClient
+                result = HomeAssistantClient(base_url=url, token=token_value).status()
+                if result.get("connected"):
+                    message = "Home Assistant API connection successful. No device service was called."
+                    self.home_assistant_test_finished.emit(True, message)
+                else:
+                    message = str(result.get("error") or result.get("message") or "Home Assistant is not configured.")
+                    self.home_assistant_test_finished.emit(False, message[:200])
+            except Exception as exc:
+                self.home_assistant_test_finished.emit(False, str(exc)[:200])
+
+        threading.Thread(target=worker, daemon=True, name="jarvis-home-assistant-test").start()
+
+    def _on_home_assistant_test_finished(self, ok, message):
+        self._iot_ha_test_button.setEnabled(True)
+        self._iot_ha_status.setText(message)
+        self._iot_ha_status.setStyleSheet(
+            f"color:{CYAN if ok else DANGER};background:transparent;font-size:9px;"
+        )
+
+    def _on_iot_test_finished(self, ok, message):
+        self._iot_test_button.setEnabled(True)
+        self._iot_status.setText(message)
+        self._iot_status.setStyleSheet(
+            f"color:{CYAN if ok else DANGER};background:transparent;font-size:9px;"
+        )

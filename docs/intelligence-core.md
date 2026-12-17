@@ -89,20 +89,9 @@ files.
 
 ## Home Assistant setup
 
-Create a long-lived access token in Home Assistant. Configure these variables
-in the environment of the JARVIS process:
+Create a long-lived access token in Home Assistant. Open the current JARVIS system workspace, choose **IOT**, and enter the Home Assistant URL and token in the Home Assistant card. Save the connection, then use **TEST CONNECTION** to verify the API. The token is stored in the operating-system credential vault; only the URL is stored in the local IoT settings file. The token is never written to project configuration or mission plans.
 
-- JARVIS_HOME_ASSISTANT_URL
-- JARVIS_HOME_ASSISTANT_TOKEN
-
-For Windows, add them as user environment variables and restart JARVIS. For
-macOS GUI launches, set them in the launchd environment for the logged-in user
-before opening JARVIS (for example with launchctl setenv in a local terminal).
-For Linux, export them in the environment used to launch the app.
-
-Plain HTTP is accepted only for local/private hosts; use HTTPS for a remote
-Home Assistant instance. The token is read only from the process environment,
-never written to project config or mission plans.
+Plain HTTP is accepted only for local/private hosts; use HTTPS for a remote Home Assistant instance. The legacy process environment variables JARVIS_HOME_ASSISTANT_URL and JARVIS_HOME_ASSISTANT_TOKEN remain supported and override the workspace settings when explicitly present.
 
 The current service allow-list is intentionally narrow:
 

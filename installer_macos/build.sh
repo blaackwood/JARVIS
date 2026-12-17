@@ -78,7 +78,8 @@ python3 -m PyInstaller --noconfirm --clean --onedir --windowed \
   --runtime-hook "$ROOT/installer_macos/runtime_hooks/portaudio.py" \
   "${DATA[@]}" \
   --collect-all google.genai --collect-all openwakeword --collect-all cv2 \
-  --collect-all sounddevice --collect-submodules core --collect-submodules actions --collect-submodules plugins --collect-submodules memory \
+  --collect-all sounddevice --collect-all keyring --collect-submodules keyring.backends \
+  --collect-submodules core --collect-submodules actions --collect-submodules plugins --collect-submodules memory \
   --collect-submodules gui --collect-submodules visual_novo \
   --hidden-import sounddevice --hidden-import mss.darwin "$ROOT/main.py"
 test -d "$APP" || { echo "PyInstaller did not create JARVIS.app." >&2; exit 1; }
@@ -88,7 +89,8 @@ python3 -m PyInstaller --noconfirm --clean --onefile \
   --name JARVIS-Tasks --distpath "$TASK_DIST" --workpath "$WORK/task-worker" --specpath "$B" \
   --target-architecture "$ARCH" --collect-submodules core.tasks \
   --collect-submodules core.intelligence --collect-submodules core.routines \
-  --collect-submodules actions --collect-all google.genai --hidden-import httpx \
+  --collect-submodules actions --collect-all keyring --collect-submodules keyring.backends \
+  --collect-all google.genai --hidden-import httpx \
   "$ROOT/task_worker.py"
 test -f "$TASK_DIST/JARVIS-Tasks" || { echo "JARVIS-Tasks was not produced." >&2; exit 1; }
 cp "$TASK_DIST/JARVIS-Tasks" "$APP/Contents/Resources/JARVIS-Tasks"
