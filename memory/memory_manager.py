@@ -382,6 +382,7 @@ def _entry_provenance(entry) -> dict:
         "label": profile["label"],
         "captured_at": str(raw.get("captured_at") or "") if isinstance(raw, dict) else "",
         "verified_at": str(raw.get("verified_at") or "") if isinstance(raw, dict) else "",
+        "verification_source": str(raw.get("verification_source") or "") if isinstance(raw, dict) else "",
     }
 
 
@@ -402,16 +403,156 @@ def _new_provenance(source: str) -> dict:
 def _provenance_hint(entry) -> str:
     provenance = _entry_provenance(entry)
     source = provenance["source"]
+    verification_valid = bool(
+        provenance["verified_at"]
+        and _parse_memory_datetime(
+            provenance["verified_at"], datetime.now().astimezone().tzinfo
+        ) is not None
+    )
+    later_user_confirmation = (
+        provenance["verification_source"] == "user_confirmed" and verification_valid
+    )
     hints = {
         "user_confirmed": "user-confirmed",
         "conversation_corrected": "user-corrected",
         "conversation_extracted": "from-user-conversation",
-        "user_imported": "user-imported; may be dated",
-        "assistant_inferred": "assistant-inferred; tentative",
+        "user_imported": (
+            "user-imported" if verification_valid
+            else "user-imported; may be dated"
+        ),
+        "assistant_inferred": (
+            "assistant-inferred" if later_user_confirmation
+            else "assistant-inferred; tentative"
+        ),
         "session_summary": "historical session summary",
-        "legacy_unknown": "origin unknown; verify when relevant",
+        "legacy_unknown": (
+            "origin unknown" if later_user_confirmation
+            else "origin unknown; verify when relevant"
+        ),
     }
-    return hints.get(source, "origin unknown; verify when relevant")
+    hint = hints.get(source, "origin unknown; verify when relevant")
+    if (later_user_confirmation
+            and source not in {"user_confirmed", "conversation_corrected"}):
+        hint += "; later user-confirmed"
+    return hint
+
+
+# Review intervals are reminders, not expiration rules. Old information stays
+# stored until the user changes or removes it; the assistant is prompted to
+# verify it rather than silently treating age as proof that it is false.
+_MEMORY_REVIEW_AFTER_DAYS = {
+    "identity": 730,
+    "preferences": 540,
+    "projects": 90,
+    "relationships": 365,
+    "wishes": 180,
+    "notes": 365,
+}
+_IDENTITY_REVIEW_AFTER_DAYS = {
+    "age": 365,
+    "city": 180,
+    "job": 180,
+    "school": 180,
+    "language": 180,
+    "name": 1825,
+    "birthday": 1825,
+    "nationality": 1825,
+}
+
+
+def _parse_memory_datetime(value: str, timezone) -> datetime | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone)
+    return parsed.astimezone(timezone)
+
+
+def memory_freshness(entry, category: str, key: str = "", *, now=None) -> dict:
+    """Classify whether a fact should be reviewed; never expires or deletes it."""
+    if category == "sessions":
+        return {
+            "status": "historical",
+            "freshness_label": "Historical session",
+            "reference_at": "",
+            "reference_kind": "historical",
+            "age_days": None,
+            "review_after_days": None,
+            "is_due": False,
+        }
+
+    current = now or datetime.now().astimezone()
+    if current.tzinfo is None:
+        current = current.astimezone()
+    provenance = _entry_provenance(entry)
+    verified_at = provenance.get("verified_at", "")
+    captured_at = provenance.get("captured_at", "")
+    updated = str(entry.get("updated", "") or "") if isinstance(entry, dict) else ""
+
+    reference = None
+    reference_kind = "unknown"
+    for candidate, kind in (
+        (verified_at, "verified"),
+        (captured_at, "captured"),
+        (updated, "recorded"),
+    ):
+        parsed = _parse_memory_datetime(candidate, current.tzinfo)
+        if parsed is not None:
+            reference = parsed
+            reference_kind = kind
+            break
+    interval = (
+        _IDENTITY_REVIEW_AFTER_DAYS.get(str(key).casefold(), _MEMORY_REVIEW_AFTER_DAYS["identity"])
+        if category == "identity"
+        else _MEMORY_REVIEW_AFTER_DAYS.get(category, 365)
+    )
+
+    if reference is None:
+        return {
+            "status": "undated",
+            "freshness_label": "Undated · verify",
+            "reference_at": "",
+            "reference_kind": "unknown",
+            "age_days": None,
+            "review_after_days": interval,
+            "is_due": True,
+        }
+
+    age_days = max(0, (current - reference).days)
+    # Imported material is often a snapshot of old notes. Its import timestamp
+    # proves when it entered JARVIS, not when its contents were last true.
+    if provenance["source"] == "user_imported" and reference_kind != "verified":
+        status, label = "review_due", "Imported · verify content"
+    elif age_days >= interval * 2:
+        status, label = "overdue", "Overdue · verify"
+    elif age_days >= interval:
+        status, label = "review_due", "Review due"
+    elif reference_kind == "verified":
+        status, label = "verified_recent", "Recently verified"
+    else:
+        status, label = "recent", "Recently recorded"
+
+    return {
+        "status": status,
+        "freshness_label": label,
+        "reference_at": reference.isoformat(timespec="seconds"),
+        "reference_kind": reference_kind,
+        "age_days": age_days,
+        "review_after_days": interval,
+        "is_due": status in {"review_due", "overdue", "undated"},
+    }
+
+
+def _freshness_hint(entry, category: str, key: str) -> str:
+    freshness = memory_freshness(entry, category, key)
+    if not freshness["is_due"]:
+        return ""
+    reference = freshness["reference_at"][:10] if freshness["reference_at"] else "unknown date"
+    return f"; freshness: {freshness['status']} (last checked/recorded {reference})"
 
 
 def _recursive_update(target: dict, updates: dict, *, source: str = "assistant_inferred") -> bool:
@@ -446,7 +587,10 @@ def _recursive_update(target: dict, updates: dict, *, source: str = "assistant_i
                 # the same fact is later confirmed by a stronger source.
                 if incoming_rank > old_rank:
                     entry = dict(existing) if isinstance(existing, dict) else {"value": old_val}
-                    entry["provenance"] = _new_provenance(source)
+                    upgraded_provenance = _new_provenance(source)
+                    if old_provenance["captured_at"]:
+                        upgraded_provenance["captured_at"] = old_provenance["captured_at"]
+                    entry["provenance"] = upgraded_provenance
                     entry.setdefault("updated", datetime.now().strftime("%Y-%m-%d"))
                     target[key] = entry
                     changed = True
@@ -578,6 +722,51 @@ def save_memory_item(category: str, key: str, value: str, *,
         return {"status": "already_stored", "match": f"{category}/{key}"}
 
 
+def confirm_memory_item(category: str, key: str, *, expected_value: str | None = None) -> dict:
+    """Record that the user reviewed a fact without changing its original source/value."""
+    category = str(category or "").strip().lower()
+    key = str(key or "").strip()
+    if category not in _VALID_CATEGORIES or not _KEY_RE.fullmatch(key):
+        return {"status": "invalid"}
+
+    with _lock:
+        memory = load_memory()
+        items = memory.get(category, {})
+        if not isinstance(items, dict) or key not in items:
+            return {"status": "not_found", "match": f"{category}/{key}"}
+        existing = items[key]
+        value = _entry_value(existing)
+        if not value:
+            return {"status": "not_found", "match": f"{category}/{key}"}
+        if expected_value is not None and _normalize_fact(value) != _normalize_fact(expected_value):
+            return {
+                "status": "conflict",
+                "match": f"{category}/{key}",
+                "existing_value": value,
+            }
+
+        entry = dict(existing) if isinstance(existing, dict) else {"value": value}
+        provenance = dict(entry.get("provenance") or {}) if isinstance(entry.get("provenance"), dict) else {}
+        original = _entry_provenance(existing)
+        provenance["source"] = original["source"]
+        provenance["confidence"] = original["confidence"]
+        if original["captured_at"]:
+            provenance["captured_at"] = original["captured_at"]
+        provenance["verified_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
+        provenance["verification_source"] = "user_confirmed"
+        entry["provenance"] = provenance
+        entry.setdefault("updated", datetime.now().strftime("%Y-%m-%d"))
+        items[key] = entry
+        memory[category] = items
+        save_memory(memory)
+        return {
+            "status": "verified",
+            "match": f"{category}/{key}",
+            "value": value,
+            "verified_at": provenance["verified_at"],
+        }
+
+
 def update_memory(memory_update: dict, *, _source: str = "assistant_inferred") -> dict:
     """Apply a validated batch, preserving higher-trust facts against weaker writes."""
     if not isinstance(memory_update, dict) or not memory_update:
@@ -676,26 +865,27 @@ def format_memory_for_prompt(memory: dict | None) -> str:
             # English" line written months ago reads like a standing order and
             # was one of the reasons a Turkish question came back in English.
             core_lines.append(
-                f"Has spoken to you in: {val} (past observation, {_provenance_hint(identity.get(field))}; "
+                f"Has spoken to you in: {val} (past observation, {_provenance_hint(identity.get(field))}"
+                f"{_freshness_hint(identity.get(field), 'identity', field)}; "
                 f"always answer in the language of their CURRENT message)")
         else:
-            core_lines.append(f"{field.title()}: {val} [source: {_provenance_hint(identity.get(field))}]")
+            core_lines.append(f"{field.title()}: {val} [source: {_provenance_hint(identity.get(field))}{_freshness_hint(identity.get(field), 'identity', field)}]")
     for key, entry in identity.items():
         if key in _IDENTITY_FIELDS:
             continue
         val = _entry_value(entry)
         if val:
-            core_lines.append(f"{_pretty(key).title()}: {val} [source: {_provenance_hint(entry)}]")
+            core_lines.append(f"{_pretty(key).title()}: {val} [source: {_provenance_hint(entry)}{_freshness_hint(entry, 'identity', key)}]")
 
     # 2. Everything else, most recently updated first
-    rest: list[tuple[str, str, str, str, str]] = []   # updated, category, key, value, provenance
+    rest: list[tuple[str, str, str, str, str, str]] = []   # updated, category, key, value, provenance, freshness
     for cat in _CATEGORY_LABELS:
         for key, entry in (memory.get(cat, {}) or {}).items():
             val = _entry_value(entry)
             if not val:
                 continue
             updated = (entry.get("updated", "") if isinstance(entry, dict) else "") or "0000-00-00"
-            rest.append((updated, cat, key, val, _provenance_hint(entry)))
+            rest.append((updated, cat, key, val, _provenance_hint(entry), _freshness_hint(entry, cat, key)))
     rest.sort(key=lambda t: t[0], reverse=True)
 
     used    = sum(len(l) + 1 for l in core_lines)
@@ -708,8 +898,8 @@ def format_memory_for_prompt(memory: dict | None) -> str:
     # matter most in conversation are also the ones that change least often, so
     # pure recency systematically buries them.
     per_cat_used: dict[str, int] = {}
-    for _updated, cat, key, val, provenance_hint in rest:
-        line = f"  - {_pretty(key).title()}: {val} [source: {provenance_hint}]"
+    for _updated, cat, key, val, provenance_hint, freshness_hint in rest:
+        line = f"  - {_pretty(key).title()}: {val} [source: {provenance_hint}{freshness_hint}]"
         if (per_cat_used.get(cat, 0) < PROMPT_MAX_PER_CATEGORY
                 and used + len(line) + 1 <= PROMPT_CORE_CHARS):
             shown.setdefault(cat, []).append(line)
@@ -805,7 +995,7 @@ def search_memory(query: str, limit: int = 8) -> str:
     memory = load_memory()
     words = [w for w in re.split(r"[^\w]+", (query or "").lower()) if len(w) > 1]
 
-    rows: list[tuple[int, str, str, str, str]] = []
+    rows: list[tuple[int, str, str, str, str, str]] = []
     for cat, items in memory.items():
         if cat == "sessions" and isinstance(items, list):
             for index, entry in enumerate(items):
@@ -817,7 +1007,7 @@ def search_memory(query: str, limit: int = 8) -> str:
                 key = str(entry.get("id") or entry.get("date") or f"session_{index + 1}")
                 score = _score(words, cat, key, val) if words else 1
                 if score > 0:
-                    rows.append((score, cat, key, val, "historical session summary"))
+                    rows.append((score, cat, key, val, "historical session summary", ""))
             continue
         if not isinstance(items, dict):
             continue
@@ -827,7 +1017,7 @@ def search_memory(query: str, limit: int = 8) -> str:
                 continue
             score = _score(words, cat, key, val) if words else 1
             if score > 0:
-                rows.append((score, cat, key, val, _provenance_hint(entry)))
+                rows.append((score, cat, key, val, _provenance_hint(entry), _freshness_hint(entry, cat, key)))
 
     if not rows:
         return (f"Nothing stored about '{query}'." if query
@@ -835,8 +1025,8 @@ def search_memory(query: str, limit: int = 8) -> str:
 
     rows.sort(key=lambda row: (-row[0], row[2]))
     lines = [
-        f"{cat}/{_pretty(key)}: {val} [source: {origin}]"
-        for _score, cat, key, val, origin in rows[:max(1, limit)]
+        f"{cat}/{_pretty(key)}: {val} [source: {origin}{freshness}]"
+        for _score, cat, key, val, origin, freshness in rows[:max(1, limit)]
     ]
     head = (f"Stored facts matching '{query}':" if query
             else "Everything currently stored:")
@@ -878,6 +1068,7 @@ def all_entries_for_ui() -> list[dict]:
                         "confidence_label": _confidence_label(profile["confidence"]),
                         "captured_at": str(entry.get("date") or ""),
                         "verified_at": "",
+                        **memory_freshness(entry, "sessions"),
                     })
             continue
         if not isinstance(items, dict):
@@ -898,6 +1089,8 @@ def all_entries_for_ui() -> list[dict]:
                 "confidence_label": _confidence_label(provenance["confidence"]),
                 "captured_at": provenance["captured_at"],
                 "verified_at": provenance["verified_at"],
+                "verification_source": provenance["verification_source"],
+                **memory_freshness(entry, cat, key),
             })
     rows.sort(key=lambda row: (row["updated"] or "0000-00-00"), reverse=True)
     return rows
