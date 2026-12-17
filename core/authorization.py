@@ -228,6 +228,12 @@ def classify_action(tool_name: str, parameters: dict | None = None) -> str:
         if code_action in {"run", "build", "auto"}:
             return "code_execution"
         return "unknown_high_impact"
+    if name == "mqtt_control":
+        if action in {"status", "list", "get"}:
+            return "read_only"
+        if action == "command" and str(params.get("command") or "").lower() in {"turn_on", "turn_off"}:
+            return "physical_device_control"
+        return "unknown_high_impact"
     if name == "home_assistant":
         if action in {"status", "list", "get"}:
             return "read_only"

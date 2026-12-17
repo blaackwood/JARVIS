@@ -1,0 +1,340 @@
+"""Allow-listed MQTT bridge for explicitly configured home devices.
+
+Credentials and device topics are read only from process environment. The
+bridge never accepts arbitrary topics or payloads from the model.
+"""
+from __future__ import annotations
+
+import importlib
+import ipaddress
+import json
+import os
+import re
+import ssl
+import threading
+import uuid
+from dataclasses import dataclass
+
+
+_ALIAS_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,39}$")
+_MAX_DEVICES = 50
+_MAX_TOPIC_LENGTH = 200
+_MAX_PAYLOAD_LENGTH = 64
+_MAX_STATE_BYTES = 512
+
+
+class MQTTBridgeError(RuntimeError):
+    """Safe, user-displayable MQTT configuration or transport error."""
+
+
+@dataclass(frozen=True)
+class MQTTDevice:
+    alias: str
+    name: str
+    state_topic: str
+    kind: str = "demo"
+    command_topic: str = ""
+    payload_on: str = "ON"
+    payload_off: str = "OFF"
+
+    @property
+    def controllable(self) -> bool:
+        return bool(self.command_topic)
+
+
+def _valid_topic(value: str, *, required: bool = True) -> str:
+    topic = str(value or "").strip()
+    if not topic and not required:
+        return ""
+    if (not topic or len(topic.encode("utf-8")) > _MAX_TOPIC_LENGTH
+            or any(ch in topic for ch in ("+", "#", "\x00"))
+            or topic.startswith("$SYS/")):
+        raise MQTTBridgeError("MQTT topics must be fixed, concrete topics without wildcards.")
+    if any(part in {"", ".", ".."} for part in topic.split("/")):
+        raise MQTTBridgeError("MQTT topic contains an invalid path segment.")
+    return topic
+
+
+def _local_host(host: str) -> bool:
+    value = str(host or "").strip().strip("[]").casefold()
+    if value in {"localhost", "127.0.0.1", "::1"} or value.endswith(".local"):
+        return True
+    try:
+        address = ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return address.is_private or address.is_loopback or address.is_link_local
+
+
+def _parse_devices(raw: str) -> dict[str, MQTTDevice]:
+    if not raw:
+        return {}
+    if len(raw.encode("utf-8")) > 16_384:
+        raise MQTTBridgeError("MQTT device configuration exceeds the 16 KB limit.")
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        raise MQTTBridgeError("JARVIS_MQTT_DEVICES_JSON must contain valid JSON.") from None
+    if not isinstance(payload, dict) or len(payload) > _MAX_DEVICES:
+        raise MQTTBridgeError("MQTT device configuration must be an object with at most 50 devices.")
+
+    devices: dict[str, MQTTDevice] = {}
+    command_topics: set[str] = set()
+    for alias, row in payload.items():
+        if not isinstance(alias, str) or not _ALIAS_RE.fullmatch(alias):
+            raise MQTTBridgeError("MQTT device aliases must start with a letter and contain only letters, numbers, _ or -.")
+        if not isinstance(row, dict):
+            raise MQTTBridgeError(f"MQTT device '{alias}' must be an object.")
+        allowed = {"name", "kind", "state_topic", "command_topic", "payload_on", "payload_off"}
+        if set(row) - allowed:
+            raise MQTTBridgeError(f"MQTT device '{alias}' contains unsupported configuration fields.")
+        command_topic = _valid_topic(row.get("command_topic", ""), required=False)
+        raw_kind = str(row.get("kind") or "").strip().lower()
+        if not raw_kind and command_topic:
+            raise MQTTBridgeError("Controllable MQTT devices must declare an explicit kind.")
+        kind = raw_kind or "sensor"
+        if kind not in {"light", "switch", "fan", "sensor", "demo"}:
+            raise MQTTBridgeError("MQTT device has an unsupported or safety-sensitive device kind.")
+        state_topic = _valid_topic(row.get("state_topic"))
+        if kind == "sensor" and command_topic:
+            raise MQTTBridgeError("MQTT sensors must be read-only and cannot have a command topic.")
+        payload_on = str(row.get("payload_on", "ON"))
+        payload_off = str(row.get("payload_off", "OFF"))
+        if command_topic:
+            if (not payload_on or not payload_off
+                    or payload_on == payload_off
+                    or len(payload_on.encode("utf-8")) > _MAX_PAYLOAD_LENGTH
+                    or len(payload_off.encode("utf-8")) > _MAX_PAYLOAD_LENGTH
+                    or "\x00" in payload_on or "\x00" in payload_off):
+                raise MQTTBridgeError(f"MQTT device '{alias}' has invalid on/off payloads.")
+            if command_topic in command_topics:
+                raise MQTTBridgeError("Each controllable MQTT device must have its own command topic.")
+            command_topics.add(command_topic)
+        name = " ".join(str(row.get("name") or alias).split())[:80] or alias
+        devices[alias] = MQTTDevice(
+            alias=alias, name=name, state_topic=state_topic, kind=kind,
+            command_topic=command_topic, payload_on=payload_on,
+            payload_off=payload_off,
+        )
+    return devices
+
+
+class MQTTBridge:
+    """Short-lived MQTT operations against a fixed device allow-list."""
+
+    def __init__(self, *, env=None, timeout: float = 4.0, client_factory=None):
+        self._env = os.environ if env is None else env
+        self.timeout = max(1.0, min(10.0, float(timeout)))
+        self.host = str(self._env.get("JARVIS_MQTT_HOST", "")).strip()
+        self.username = str(self._env.get("JARVIS_MQTT_USERNAME", ""))
+        self.password = str(self._env.get("JARVIS_MQTT_PASSWORD", ""))
+        raw_tls = str(self._env.get("JARVIS_MQTT_TLS", "true")).strip().lower()
+        if raw_tls not in {"1", "true", "yes", "on", "0", "false", "no", "off"}:
+            raise MQTTBridgeError("JARVIS_MQTT_TLS must be true or false.")
+        self.use_tls = raw_tls in {"1", "true", "yes", "on"}
+        try:
+            self.port = int(self._env.get("JARVIS_MQTT_PORT", 8883 if self.use_tls else 1883))
+        except (TypeError, ValueError):
+            raise MQTTBridgeError("JARVIS_MQTT_PORT must be a number from 1 to 65535.") from None
+        if not 1 <= self.port <= 65535:
+            raise MQTTBridgeError("JARVIS_MQTT_PORT must be a number from 1 to 65535.")
+        if len(self.host) > 253 or any(ch.isspace() for ch in self.host) or "://" in self.host:
+            raise MQTTBridgeError("JARVIS_MQTT_HOST must be a hostname or IP address, not a URL.")
+        if self.username and not self.password:
+            raise MQTTBridgeError("Set both JARVIS_MQTT_USERNAME and JARVIS_MQTT_PASSWORD, or neither.")
+        if self.password and not self.username:
+            raise MQTTBridgeError("Set both JARVIS_MQTT_USERNAME and JARVIS_MQTT_PASSWORD, or neither.")
+        if self.host and re.fullmatch(r"[A-Za-z0-9._:\-\[\]]+", self.host) is None:
+            raise MQTTBridgeError("JARVIS_MQTT_HOST must be a plain hostname or IP address.")
+        if self.host and not self.use_tls and not _local_host(self.host):
+            raise MQTTBridgeError("Unencrypted MQTT is allowed only for localhost or a private/local host. Enable TLS for remote brokers.")
+        self.ca_file = str(self._env.get("JARVIS_MQTT_TLS_CA", "")).strip()
+        self.devices = _parse_devices(str(self._env.get("JARVIS_MQTT_DEVICES_JSON", "")))
+        self._client_factory = client_factory
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.host and self.devices)
+
+    def status(self) -> dict:
+        try:
+            importlib.import_module("paho.mqtt.client")
+            client_available = True
+        except ImportError:
+            client_available = False
+        return {
+            "configured": self.configured,
+            "broker": self.host or None,
+            "port": self.port,
+            "tls": self.use_tls,
+            "authentication_configured": bool(self.username),
+            "devices": len(self.devices),
+            "mqtt_library_available": client_available,
+            "message": None if self.configured else (
+                "Set JARVIS_MQTT_HOST and JARVIS_MQTT_DEVICES_JSON in the JARVIS process environment."
+            ),
+        }
+
+    def list_devices(self) -> list[dict]:
+        return [
+            {
+                "alias": device.alias,
+                "name": device.name,
+                "kind": device.kind,
+                "readable": True,
+                "controllable": device.controllable,
+            }
+            for device in self.devices.values()
+        ]
+
+    def get_state(self, alias: str) -> dict:
+        device = self._device(alias)
+        result = {"received": threading.Event(), "value": "", "error": ""}
+
+        def on_message(_client, _userdata, message):
+            if message.topic != device.state_topic:
+                return
+            if len(message.payload) > _MAX_STATE_BYTES:
+                result["error"] = "Device state exceeded the 512-byte limit."
+            else:
+                try:
+                    result["value"] = message.payload.decode("utf-8")
+                except UnicodeDecodeError:
+                    result["error"] = "Device state was not valid UTF-8."
+            result["received"].set()
+
+        client, mqtt = self._connect(on_message=on_message)
+        try:
+            subscription = client.subscribe(device.state_topic, qos=0)
+            if isinstance(subscription, tuple) and subscription and subscription[0] != getattr(mqtt, "MQTT_ERR_SUCCESS", 0):
+                raise MQTTBridgeError("The MQTT broker rejected the state subscription.")
+            if not result["received"].wait(self.timeout):
+                raise MQTTBridgeError("No retained or live state arrived from that MQTT device before the timeout.")
+            if result["error"]:
+                raise MQTTBridgeError(result["error"])
+            return {
+                "alias": device.alias,
+                "name": device.name,
+                "state": result["value"],
+            }
+        finally:
+            self._disconnect(client)
+
+    def command(self, alias: str, command: str) -> dict:
+        device = self._device(alias)
+        command = str(command or "").strip().lower()
+        if not device.controllable:
+            raise MQTTBridgeError("This MQTT device is read-only; no command topic is configured.")
+        if command not in {"turn_on", "turn_off"}:
+            raise MQTTBridgeError("MQTT supports only the configured turn_on and turn_off commands.")
+        payload = device.payload_on if command == "turn_on" else device.payload_off
+        client, mqtt = self._connect()
+        try:
+            info = client.publish(device.command_topic, payload=payload, qos=1, retain=False)
+            if getattr(info, "rc", 0) != getattr(mqtt, "MQTT_ERR_SUCCESS", 0):
+                raise MQTTBridgeError("The MQTT broker rejected the command publish.")
+            info.wait_for_publish(timeout=self.timeout)
+            if hasattr(info, "is_published") and not info.is_published():
+                raise MQTTBridgeError("The MQTT command was not acknowledged by the client before the timeout.")
+            return {
+                "accepted": True,
+                "alias": device.alias,
+                "name": device.name,
+                "command": command,
+                "qos": 1,
+                "retained": False,
+            }
+        finally:
+            self._disconnect(client)
+
+    def _device(self, alias: str) -> MQTTDevice:
+        value = str(alias or "").strip()
+        device = self.devices.get(value)
+        if not device:
+            raise MQTTBridgeError("Unknown MQTT device alias. Use mqtt_control action=list to see configured devices.")
+        return device
+
+    def _new_client(self):
+        if not self.configured:
+            raise MQTTBridgeError("MQTT is not configured. Set the broker and at least one device in the environment.")
+        if self._client_factory:
+            return self._client_factory()
+        try:
+            mqtt = importlib.import_module("paho.mqtt.client")
+        except ImportError:
+            raise MQTTBridgeError("MQTT support requires the paho-mqtt package. Run the JARVIS setup again.") from None
+        try:
+            version = mqtt.CallbackAPIVersion.VERSION2
+            client = mqtt.Client(
+                callback_api_version=version,
+                client_id="jarvis-" + uuid.uuid4().hex[:12],
+                protocol=mqtt.MQTTv311,
+            )
+        except AttributeError:
+            client = mqtt.Client(
+                client_id="jarvis-" + uuid.uuid4().hex[:12],
+                clean_session=True,
+                protocol=getattr(mqtt, "MQTTv311", 4),
+            )
+        try:
+            client.connect_timeout = self.timeout
+        except Exception:
+            pass
+        if self.username:
+            client.username_pw_set(self.username, self.password)
+        if self.use_tls:
+            try:
+                client.tls_set(
+                    ca_certs=self.ca_file or None,
+                    cert_reqs=ssl.CERT_REQUIRED,
+                    tls_version=ssl.PROTOCOL_TLS_CLIENT,
+                )
+            except (OSError, ValueError, TypeError):
+                raise MQTTBridgeError("Could not configure MQTT TLS. Check the configured CA certificate path.") from None
+        return client, mqtt
+
+    def _connect(self, on_message=None):
+        client, mqtt = self._new_client()
+        connected = threading.Event()
+        connect_error = {"message": ""}
+
+        def on_connect(_client, _userdata, _flags, reason_code, *_extra):
+            code = getattr(reason_code, "value", reason_code)
+            try:
+                accepted = int(code) == 0
+            except (TypeError, ValueError):
+                accepted = False
+            if accepted:
+                connected.set()
+            else:
+                connect_error["message"] = "MQTT broker refused the connection."
+                connected.set()
+
+        client.on_connect = on_connect
+        if on_message is not None:
+            client.on_message = on_message
+        try:
+            client.connect(self.host, self.port, keepalive=20)
+            client.loop_start()
+            if not connected.wait(self.timeout):
+                raise MQTTBridgeError("Timed out while connecting to the MQTT broker.")
+            if connect_error["message"]:
+                raise MQTTBridgeError(connect_error["message"])
+            return client, mqtt
+        except MQTTBridgeError:
+            self._disconnect(client)
+            raise
+        except (OSError, ValueError, TimeoutError) as exc:
+            self._disconnect(client)
+            raise MQTTBridgeError(f"Could not connect to the MQTT broker ({type(exc).__name__}).") from None
+
+    @staticmethod
+    def _disconnect(client) -> None:
+        try:
+            client.disconnect()
+        except Exception:
+            pass
+        try:
+            client.loop_stop()
+        except Exception:
+            pass

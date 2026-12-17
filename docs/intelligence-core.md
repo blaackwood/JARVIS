@@ -113,7 +113,35 @@ The current service allow-list is intentionally narrow:
 - Fans: turn on/off/toggle and set percentage.
 
 Locks, alarms, covers, garage doors, security panels and arbitrary Home
-Assistant services are not controllable in this first version.
+Assistant services are not controllable through this adapter.
+
+## MQTT device bridge
+
+JARVIS also supports a separate MQTT bridge for explicitly configured devices. It uses a fixed per-device registry from `JARVIS_MQTT_DEVICES_JSON`; model requests can choose only a device alias and one of two configured operations (`turn_on` or `turn_off`). The model cannot select a broker, topic, QoS, retain flag or payload. Sensor-only devices expose state reads but have no command topic. Device state is returned as untrusted external data.
+
+Configure `JARVIS_MQTT_HOST`, optional `JARVIS_MQTT_PORT`, `JARVIS_MQTT_USERNAME`, `JARVIS_MQTT_PASSWORD`, `JARVIS_MQTT_TLS` and optional `JARVIS_MQTT_TLS_CA` in the JARVIS process environment. TLS is enabled by default and uses certificate validation. Plaintext is rejected for remote hosts; it is permitted only for localhost, `.local` names or private/loopback/link-local IP addresses. Use a dedicated broker account with topic ACLs limited to the JARVIS device namespace. Credentials are never written to project files or returned by the tool.
+
+`JARVIS_MQTT_DEVICES_JSON` maps aliases to exact state and optional command topics. Example:
+
+```json
+{
+  "desk_lamp": {
+    "name": "Desk lamp",
+    "kind": "light",
+    "state_topic": "jarvis/desk/lamp/state",
+    "command_topic": "jarvis/desk/lamp/set",
+    "payload_on": "ON",
+    "payload_off": "OFF"
+  },
+  "office_temperature": {
+    "name": "Office temperature",
+    "kind": "sensor",
+    "state_topic": "jarvis/office/temperature"
+  }
+}
+```
+
+Each entry declares a kind: `light`, `switch`, `fan`, `sensor` or `demo`. Controllable entries must declare their kind; entries without a command topic default to read-only sensors. Safety-sensitive kinds such as locks, alarms, garage doors, covers and security panels are rejected, and sensor entries cannot have command topics. The registry is capped at 50 devices. Topics must be concrete (no `+` or `#`), command topics must be unique, and the only operations are the configured on/off payloads. Commands are published at QoS 1 without the retain flag and require the normal JARVIS HUD confirmation under `physical_device_control`. The bridge does not support arbitrary publish/subscribe, locks, alarms, garage doors, firmware updates or safety-critical controls. ESP32 and Raspberry Pi devices can participate by publishing sensor state and, for a controllable low-voltage demonstration device, subscribing to its configured command topic. See `docs/mqtt-iot.md` for setup examples.
 
 ## Current boundaries
 
