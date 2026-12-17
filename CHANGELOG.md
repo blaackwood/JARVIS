@@ -2,11 +2,12 @@
 
 All notable changes to JARVIS are documented here.
 
-## [Unreleased]
+## [0.3.2] - 2026-12-17
 
 ### Added
-- macOS global push-to-talk and desktop ink gestures via a passive Quartz event tap and global pointer sampling; both work while JARVIS is not focused after the user grants Input Monitoring permission. Screen Recording permission is also required to attach the selected desktop crop.
-- The desktop ink gesture now uses the same Control+Shift chord on Windows and macOS, with native accessibility provider labels on each platform.
+- Global F4 microphone mute on macOS using a passive, listen-only Quartz event tap; Windows global mute remains unchanged.
+- Global macOS push-to-talk and Control+Shift desktop ink gesture support while JARVIS is unfocused, with explicit Input Monitoring and Screen Recording permission requirements.
+- Platform-native keyboard shortcut mapping for computer control, including Command on macOS and Ctrl on Windows.
 
 ## [0.3.1] - 2026-12-17
 

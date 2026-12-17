@@ -58,13 +58,9 @@ not part of the update ZIP, so replacing the app bundle does not remove them.
 
 ## One-time migration
 
-The macOS release before 0.3.1 did not contain the in-app updater. Users on
-v0.2.1 must install v0.3.1 manually once. Future stable macOS releases can then
-be downloaded, verified and installed from JARVIS.
+The macOS release before 0.3.1 did not contain the in-app updater. Users on v0.2.1 must install v0.3.1 or newer manually once. Users on v0.3.1 can update to v0.3.2 from JARVIS.
 
-Windows v0.3.0 already includes the Windows updater and can update directly to
-v0.3.1. Users on v0.2.1 or older must install a Windows package containing the
-updater once.
+Windows v0.3.0 and newer already include the Windows updater and can update directly to v0.3.2. Users on v0.2.1 or older must install a Windows package containing the updater once.
 
 ## Signing and platform notes
 

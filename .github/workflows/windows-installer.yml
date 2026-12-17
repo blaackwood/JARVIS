@@ -211,9 +211,9 @@ jobs:
           body: |
             JARVIS desktop release for Windows 10/11 x64, macOS Apple Silicon and macOS Intel.
 
-            Windows users can update from the app after the first installation of v0.3.1. Users on v0.2.1 or older must install v0.3.1 once manually.
+            Windows users on v0.3.0 or v0.3.1 can update from the app. Users on v0.2.1 or older must install v0.3.2 once manually.
 
-            macOS users receive separate Apple Silicon and Intel DMG installers. The matching ZIP app bundles are used by the in-app updater. Users on v0.2.1 must install v0.3.1 once manually; future stable macOS updates can be applied from JARVIS. An administrator approval may be requested when the app is in /Applications.
+            macOS users receive separate Apple Silicon and Intel DMG installers. The matching ZIP app bundles are used by the in-app updater. Users on v0.3.1 can update from JARVIS; users on v0.2.1 must install v0.3.2 once manually. Global hotkeys require Input Monitoring permission, and the desktop ink gesture also requires Screen Recording permission. An administrator approval may be requested when the app is in /Applications.
 
             macOS app bundles remain ad-hoc signed and are not notarized; first-open Gatekeeper warnings may appear.
           generate_release_notes: true
