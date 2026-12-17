@@ -23,8 +23,12 @@ brew list --versions portaudio >/dev/null 2>&1 || brew install portaudio
 PORTAUDIO="$(brew --prefix portaudio)/lib/libportaudio.2.dylib"
 test -f "$PORTAUDIO" || { echo "PortAudio dylib missing: $PORTAUDIO" >&2; exit 1; }
 
-python3 -m pip install --upgrade pip
-python3 -m pip install -r "$ROOT/requirements.txt" pyinstaller
+if [[ "${JARVIS_BUILD_DEPS_READY:-0}" != "1" ]]; then
+  python3 -m pip install --upgrade pip
+  python3 -m pip install -r "$ROOT/requirements.txt" pyinstaller
+else
+  echo "Using the verified Python build environment prepared by CI."
+fi
 
 # Validate the native Quartz/CoreFoundation bindings and the cross-platform
 # input implementation on the actual macOS build runner (no input permission
@@ -48,9 +52,10 @@ PY
 PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" python3 -m unittest discover -s "$ROOT/tests" -p "test_macos_global_input.py" -v
 
 # Bundle only Playwright's headless Chromium shell; interactive control uses the
-# browser already installed by the user.
+# browser already installed by the user. CI caches it by exact Playwright version and architecture.
 export PLAYWRIGHT_BROWSERS_PATH="$B/ms-playwright"
-rm -rf "$PLAYWRIGHT_BROWSERS_PATH"; mkdir -p "$PLAYWRIGHT_BROWSERS_PATH"
+if [[ "${JARVIS_PRESERVE_PLAYWRIGHT_CACHE:-0}" != "1" ]]; then rm -rf "$PLAYWRIGHT_BROWSERS_PATH"; fi
+mkdir -p "$PLAYWRIGHT_BROWSERS_PATH"
 python3 -m playwright install --only-shell chromium
 
 ICONSET="$B/JARVIS.iconset"; rm -rf "$ICONSET"; mkdir -p "$ICONSET"
