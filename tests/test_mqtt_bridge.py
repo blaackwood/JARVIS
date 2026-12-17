@@ -726,17 +726,20 @@ def test_mqtt_health_check_reports_unconfigured_and_truncated_inventory():
     assert client.published == []
 
 
-def test_mqtt_health_check_identifies_tls_setup_failure_without_leaking_paths():
-    env = _env()
+def test_mqtt_health_check_identifies_tls_setup_failure_without_leaking_paths(monkeypatch):
+    from core.intelligence import mqtt_bridge as mqtt_module
+
     client = FakeClient()
 
     def rejected_tls_setup(**_kwargs):
         raise ValueError("secret certificate path should not be returned")
 
     client.tls_set = rejected_tls_setup
-    bridge = MQTTBridge(
-        env=env, client_factory=lambda: (client, FakeMQTT()), timeout=0.2
-    )
+    fake_mqtt = FakeMQTT()
+    fake_mqtt.Client = lambda **_kwargs: client
+    monkeypatch.setattr(mqtt_module.importlib, "import_module", lambda _name: fake_mqtt)
+
+    bridge = MQTTBridge(env=_env(), timeout=0.2)
     report = bridge.health_check()
 
     assert report["status"] == "tls_error"

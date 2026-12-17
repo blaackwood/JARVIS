@@ -957,7 +957,9 @@ def test_hibernated_mission_worker_is_strictly_read_only(tmp_path):
         "check"
     ]
 
-    assert tools.execute("iot_ecosystem_health", {"action": "check"}).startswith("tool result for")
+    unified_health_result = tools.execute("iot_ecosystem_health", {"action": "check"})
+    assert unified_health_result.startswith("<<<UNTRUSTED")
+    assert "tool result for iot_ecosystem_health" in unified_health_result
     assert tools.execute("screen_perception", {"action": "inspect"}).startswith("<<<UNTRUSTED")
     assert tools.execute("file_controller", {"action": "list"}).startswith("<<<UNTRUSTED")
     assert tools.execute("home_assistant", {"action": "status"}).startswith("<<<UNTRUSTED")
