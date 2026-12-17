@@ -1,0 +1,109 @@
+name: JARVIS release cache prewarm
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "requirements.txt"
+      - "installer_build.ps1"
+      - "installer_macos/build.sh"
+      - ".github/workflows/windows-installer.yml"
+      - ".github/workflows/prewarm-release-cache.yml"
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  warm-playwright-cache:
+    if: github.ref == 'refs/heads/main'
+    name: Prewarm Playwright cache (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            label: Windows x64
+            cache_path: installer_build/browser-store
+          - os: macos-26
+            label: macOS Apple Silicon
+            cache_path: installer_macos/build/ms-playwright
+          - os: macos-15-intel
+            label: macOS Intel
+            cache_path: installer_macos/build/ms-playwright
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - name: Check out JARVIS
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install the matching Playwright requirement (Windows)
+        if: runner.os == 'Windows'
+        id: prepare-windows
+        shell: pwsh
+        run: |
+          $requirement = Get-Content requirements.txt | Where-Object { $_ -match '^\s*playwright([<>=!~].*)?\s*$' } | Select-Object -First 1
+          if (-not $requirement) { throw "Could not find the Playwright requirement in requirements.txt." }
+          $venv = Join-Path $env:RUNNER_TEMP "jarvis-playwright-cache-warm"
+          $py = Join-Path $venv "Scripts\python.exe"
+          py -3.13 -m venv $venv
+          if ($LASTEXITCODE -ne 0) { throw "Could not create the Python environment." }
+          $requirement = $requirement.Trim()
+          & $py -m pip install $requirement
+          if ($LASTEXITCODE -ne 0) { throw "Could not install the Playwright requirement." }
+          $version = & $py -c "from importlib.metadata import version; print(version('playwright'))"
+          if ($LASTEXITCODE -ne 0 -or -not $version) { throw "Could not determine the Playwright version." }
+          "playwright-version=$($version.Trim())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Install the matching Playwright requirement (macOS)
+        if: runner.os == 'macOS'
+        id: prepare-macos
+        shell: bash
+        run: |
+          PLAYWRIGHT_REQUIREMENT="$(grep -E '^[[:space:]]*playwright([<>=!~].*)?[[:space:]]*$' requirements.txt | head -n 1 | xargs)"
+          test -n "$PLAYWRIGHT_REQUIREMENT"
+          python3 -m pip install "$PLAYWRIGHT_REQUIREMENT"
+          PLAYWRIGHT_VERSION="$(python3 -c 'from importlib.metadata import version; print(version("playwright"))')"
+          test -n "$PLAYWRIGHT_VERSION"
+          echo "playwright-version=$PLAYWRIGHT_VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Restore or create exact-version browser cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ matrix.cache_path }}
+          key: playwright-headless-${{ runner.os }}-${{ runner.arch }}-${{ steps.prepare-windows.outputs.playwright-version || steps.prepare-macos.outputs.playwright-version }}
+
+      - name: Download and verify Chromium Headless Shell (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $browserStore = Join-Path $env:GITHUB_WORKSPACE "installer_build\browser-store"
+          New-Item -ItemType Directory -Force -Path $browserStore | Out-Null
+          $venv = Join-Path $env:RUNNER_TEMP "jarvis-playwright-cache-warm"
+          $py = Join-Path $venv "Scripts\python.exe"
+          $env:PLAYWRIGHT_BROWSERS_PATH = $browserStore
+          & $py -m playwright install --only-shell chromium
+          if ($LASTEXITCODE -ne 0) { throw "Playwright Chromium Headless Shell installation failed." }
+          $headless = Get-ChildItem $browserStore -Directory -Filter "chromium_headless_shell-*" | Select-Object -First 1
+          if (-not $headless) { throw "Chromium Headless Shell directory is missing." }
+          $executable = Get-ChildItem $headless.FullName -Recurse -File -Filter "chrome-headless-shell.exe" | Select-Object -First 1
+          $license = Get-ChildItem $headless.FullName -Recurse -File -Filter "LICENSE.headless_shell" | Select-Object -First 1
+          if (-not $executable -or -not $license) { throw "Headless Shell executable or licence is missing." }
+
+      - name: Download and verify Chromium Headless Shell (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          BROWSER_STORE="$GITHUB_WORKSPACE/installer_macos/build/ms-playwright"
+          mkdir -p "$BROWSER_STORE"
+          PLAYWRIGHT_BROWSERS_PATH="$BROWSER_STORE" python3 -m playwright install --only-shell chromium
+          compgen -G "$BROWSER_STORE/chromium_headless_shell-*" >/dev/null
