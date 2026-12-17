@@ -340,6 +340,55 @@ def test_home_assistant_status_does_not_expose_or_require_a_token():
     assert "JARVIS_HOME_ASSISTANT_TOKEN" in status["message"]
 
 
+def test_home_assistant_discovery_lists_only_supported_readable_domains():
+    states = [
+        {"entity_id": "light.office", "state": "on", "attributes": {"friendly_name": "Office lamp"}},
+        {"entity_id": "sensor.office_temperature", "state": "22.5", "attributes": {"friendly_name": "Office temperature"}},
+        {"entity_id": "binary_sensor.front_door", "state": "off", "attributes": {"friendly_name": "Front door"}},
+        {"entity_id": "switch.coffee_machine", "state": "off", "attributes": {"friendly_name": "Coffee machine"}},
+        {"entity_id": "climate.office", "state": "heat", "attributes": {"friendly_name": "Office climate"}},
+        {"entity_id": "media_player.living_room", "state": "paused", "attributes": {"friendly_name": "Living room"}},
+        {"entity_id": "fan.bedroom", "state": "on", "attributes": {"friendly_name": "Bedroom fan"}},
+        {"entity_id": "lock.front_door", "state": "locked", "attributes": {"friendly_name": "Front door lock"}},
+        {"entity_id": "alarm_control_panel.home", "state": "armed_away", "attributes": {"friendly_name": "Alarm"}},
+        {"entity_id": "cover.garage", "state": "closed", "attributes": {"friendly_name": "Garage"}},
+        {"entity_id": "automation.night", "state": "on", "attributes": {"friendly_name": "Night automation"}},
+    ]
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self, _limit):
+            return json.dumps(states).encode("utf-8")
+
+    calls = []
+
+    def opener(request, timeout):
+        calls.append((request.get_method(), request.full_url, request.get_header("Authorization"), timeout))
+        return Response()
+
+    client = HomeAssistantClient(
+        base_url="http://homeassistant.local:8123",
+        token="discovery-test-token",
+        opener=opener,
+    )
+    rows = client.list_supported_entities()
+
+    assert [row["entity_id"] for row in rows] == [
+        "light.office", "sensor.office_temperature", "binary_sensor.front_door",
+        "switch.coffee_machine", "climate.office", "media_player.living_room", "fan.bedroom",
+    ]
+    assert rows[0]["name"] == "Office lamp"
+    assert rows[0]["domain"] == "light"
+    assert calls == [
+        ("GET", "http://homeassistant.local:8123/api/states", "Bearer discovery-test-token", 6.0)
+    ]
+
+
 def test_watch_engine_persists_events_and_respects_cooldown(tmp_path):
     now = [1_000.0]
     values = {"cpu": 92.0}
