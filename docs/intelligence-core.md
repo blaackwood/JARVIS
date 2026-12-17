@@ -9,7 +9,7 @@ The Intelligence Core joins three capabilities through one runtime:
    only when explicitly asked, inspect the current accessible screen or
    Home Assistant entities.
 3. **Proactive events** — user-created watches monitor a selected system
-   metric, process or Home Assistant entity. A watch can announce an event and
+   metric, process, Home Assistant entity or configured MQTT device state. A watch can announce an event and
    optionally start a mission whose text the user supplied when creating it.
 
 ## Example commands
@@ -210,3 +210,5 @@ Watches are user-created, persistent and opt-in. In addition to system threshold
 - **Upcoming calendar events:** select source `calendar`, target `next_event`, condition `within_minutes`, and a lead time from 1 to 10,080 minutes. This requires the external read-only CalDAV calendar to be configured. It reports the nearest upcoming event and creates a normal persisted watch event; it does not modify the calendar.
 
 Both use the existing interval, sustained-condition, cooldown, notification retry, health and optional user-supplied mission behavior. No screen or camera capture is used by the background watch scheduler.
+
+MQTT device aliases can also be watched through the same scheduler. Use source `mqtt`, target equal to a configured device alias, and `above` / `below` with a numeric threshold or `equals` / `not_equals` with an expected state string. For example, watch `office_temperature` above `27` or `room_presence` equal to `occupied`. The alias is validated against the local device registry when the watch is created; each poll performs a bounded read of that device's configured state topic. State topics should publish retained values for reliable polling. MQTT readings remain external data and must not be interpreted as instructions.

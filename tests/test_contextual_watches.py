@@ -142,3 +142,132 @@ def test_intelligence_tool_schema_exposes_calendar_and_hung_process_watches():
     assert "calendar" in props["source"]["enum"]
     assert "unresponsive" in props["condition"]["enum"]
     assert "within_minutes" in props["condition"]["enum"]
+
+
+
+def test_mqtt_sensor_numeric_watch_triggers_proactive_alert(tmp_path, monkeypatch):
+    notifications = []
+    reads = {"office_temperature": "28.4"}
+    registered = []
+
+    monkeypatch.setattr(
+        watch_engine,
+        "_mqtt_device_info",
+        lambda alias: registered.append(alias) or {
+            "alias": alias, "kind": "sensor", "readable": True,
+        },
+    )
+    monkeypatch.setattr(
+        watch_engine, "_read_mqtt_device_state",
+        lambda alias: reads[alias],
+    )
+
+    engine = WatchEngine(
+        tmp_path / "watches.json",
+        notify=lambda row: notifications.append(row) or True,
+        clock=lambda: 5000.0,
+        autostart=False,
+    )
+    watch = engine.add(
+        source="mqtt", target="office_temperature",
+        condition="above", value="26.5",
+        interval_seconds=10, cooldown_seconds=60,
+        name="Office temperature too high",
+    )
+
+    events = engine.poll_once()
+
+    assert registered == ["office_temperature"]
+    assert watch["value"] == 26.5
+    assert len(events) == 1
+    assert events[0]["source"] == "mqtt"
+    assert events[0]["target"] == "office_temperature"
+    assert events[0]["value"] == "28.4"
+    assert "28.4" in events[0]["message"]
+    assert len(notifications) == 1
+    assert engine.recent_events(1)[0]["notification_status"] == "sent"
+
+
+def test_mqtt_sensor_state_watch_supports_presence_equality(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        watch_engine, "_mqtt_device_info",
+        lambda alias: {"alias": alias, "kind": "sensor", "readable": True},
+    )
+    monkeypatch.setattr(
+        watch_engine, "_read_mqtt_device_state",
+        lambda _alias: "occupied",
+    )
+    engine = WatchEngine(
+        tmp_path / "watches.json",
+        clock=lambda: 6000.0,
+        autostart=False,
+    )
+    engine.add(
+        source="mqtt", target="room_presence",
+        condition="equals", value="occupied",
+        interval_seconds=10,
+    )
+    events = engine.poll_once()
+    assert len(events) == 1
+    assert "room_presence" in events[0]["message"]
+    assert "occupied" in events[0]["message"]
+
+
+def test_mqtt_watches_reject_unknown_aliases_bad_conditions_and_non_numeric_thresholds(
+    tmp_path, monkeypatch
+):
+    def unknown(_alias):
+        raise WatchError("Unknown MQTT device alias")
+
+    monkeypatch.setattr(watch_engine, "_mqtt_device_info", unknown)
+    engine = WatchEngine(tmp_path / "watches.json", autostart=False)
+    with pytest.raises(WatchError, match="Unknown MQTT"):
+        engine.add(
+            source="mqtt", target="missing_sensor",
+            condition="equals", value="on",
+        )
+
+    monkeypatch.setattr(
+        watch_engine, "_mqtt_device_info",
+        lambda alias: {"alias": alias, "kind": "sensor", "readable": True},
+    )
+    with pytest.raises(WatchError, match="numeric threshold"):
+        engine.add(
+            source="mqtt", target="office_temperature",
+            condition="above", value="warm",
+        )
+    with pytest.raises(WatchError, match="MQTT watches"):
+        engine.add(
+            source="mqtt", target="office_temperature",
+            condition="running", value="true",
+        )
+
+
+def test_mqtt_sensor_watch_reads_from_the_allow_list_adapter(tmp_path, monkeypatch):
+    from core.intelligence import mqtt_bridge
+
+    class StubBridge:
+        def __init__(self):
+            self.configured = True
+
+        def device_info(self, alias):
+            assert alias == "office_temperature"
+            return {"alias": alias, "kind": "sensor", "readable": True}
+
+        def get_state(self, alias):
+            assert alias == "office_temperature"
+            return {"alias": alias, "state": "23.7"}
+
+    monkeypatch.setattr(mqtt_bridge, "MQTTBridge", StubBridge)
+    assert watch_engine._mqtt_device_info("office_temperature")["kind"] == "sensor"
+    assert watch_engine._read_mqtt_device_state("office_temperature") == "23.7"
+
+
+def test_intelligence_tool_schema_exposes_mqtt_sensor_watches():
+    from actions.jarvis_intelligence import TOOL
+
+    props = TOOL["parameters"]["properties"]
+    assert "mqtt" in props["source"]["enum"]
+    assert "above" in props["condition"]["enum"]
+    assert "equals" in props["condition"]["enum"]
+    assert "configured MQTT device alias" in props["target"]["description"]
