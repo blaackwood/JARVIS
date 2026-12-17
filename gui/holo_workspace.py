@@ -1077,22 +1077,27 @@ class JARVISWorkspace(QWidget):
                 if child is not None:
                     child.hide()
                     child.deleteLater()
-            rows = all_entries_for_ui()
+            all_rows = all_entries_for_ui()
             q = search.text().casefold().strip()
             cat = category.currentData() or "all"
-            rows = [r for r in rows if (cat == "all" or r.get("category") == cat) and
+            rows = [r for r in all_rows if (cat == "all" or r.get("category") == cat) and
                     (not q or q in str(r.get("key", "")).casefold() or
                      q in str(r.get("label", "")).casefold() or
                      q in str(r.get("value", "")).casefold() or
                      q in str(r.get("category", "")).casefold() or
                      q in str(r.get("updated", "")).casefold() or
                      q in str(r.get("source_label", "")).casefold() or
-                     q in str(r.get("confidence_label", "")).casefold())]
-            total_entries = len(all_entries_for_ui())
+                     q in str(r.get("confidence_label", "")).casefold() or
+                     q in str(r.get("freshness_label", "")).casefold())]
+            total_entries = len(all_rows)
+            review_due_count = sum(
+                1 for item in all_rows
+                if item.get("category") != "sessions" and item.get("is_due")
+            )
             summary_text = (
-                f"{len(rows)} de {total_entries} registros exibidos · mais recentes primeiro · salvos neste computador"
+                f"{len(rows)} de {total_entries} registros exibidos · {review_due_count} precisam de revisão · salvos neste computador"
                 if self._language == "pt-BR"
-                else f"{len(rows)} of {total_entries} entries shown · newest first · stored on this computer"
+                else f"{len(rows)} of {total_entries} entries shown · {review_due_count} need review · stored on this computer"
             )
             summary.setText(summary_text)
             if not rows:
@@ -1114,8 +1119,16 @@ class JARVISWorkspace(QWidget):
                 confidence = r.get("confidence")
                 confidence_text = (f"{float(confidence):.0%} · {r.get('confidence_label', 'unknown')}"
                                    if confidence is not None else "confidence unknown")
+                freshness = str(r.get("freshness_label") or "Freshness unknown")
+                reference_at = str(r.get("reference_at") or r.get("updated") or "")
+                verified_text = (
+                    "verified " + str(r.get("verified_at") or "")[:10]
+                    if r.get("reference_kind") == "verified" else
+                    ("recorded " + reference_at[:10] if reference_at else "date unknown")
+                )
                 meta = QLabel(str(r.get("category") or "notes").upper() + "  ·  " +
-                              str(r.get("updated") or "—") + "  ·  " + origin + "  ·  " + confidence_text)
+                              str(r.get("updated") or "—") + "  ·  " + origin + "  ·  " +
+                              confidence_text + "  ·  " + freshness + "  ·  " + verified_text)
                 meta.setStyleSheet(f"color:{CYAN};font-size:8px;background:transparent;")
                 top.addWidget(meta)
                 row_l.addLayout(top)
@@ -1126,6 +1139,13 @@ class JARVISWorkspace(QWidget):
                 row_l.addWidget(value)
                 buttons = QHBoxLayout()
                 if r.get("category") != "sessions":
+                    verify = self._action_button("VERIFY", CYAN)
+                    verify.setMinimumHeight(28)
+                    verify.setToolTip("Confirm that this fact is still accurate; its content will not change.")
+                    verify.clicked.connect(
+                        lambda _=False, rr=dict(r), fn=refresh: self._verify_memory_entry(rr, fn)
+                    )
+                    buttons.addWidget(verify)
                     edit = self._action_button("EDIT", VIOLET)
                     edit.setMinimumHeight(28)
                     edit.clicked.connect(lambda _=False, rr=dict(r), fn=refresh: self._edit_memory_entry(rr, fn))
@@ -1190,6 +1210,45 @@ class JARVISWorkspace(QWidget):
             "Review the values before editing or forgetting an entry."
         )
         QMessageBox.information(self, "Memory duplicate review", message)
+
+    def _verify_memory_entry(self, row, refresh):
+        category = str(row.get("category") or "")
+        key = str(row.get("key") or "")
+        answer = QMessageBox.question(
+            self,
+            "Confirm memory",
+            f"Is this fact still accurate?\n\n{key}: {row.get('value', '')}\n\n"
+            "This records that you reviewed it today. The saved content and its original source stay unchanged.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        from memory.memory_manager import confirm_memory_item
+        try:
+            result = confirm_memory_item(
+                category, key, expected_value=str(row.get("value") or "")
+            )
+        except Exception as exc:
+            QMessageBox.warning(
+                self, "Memory verification failed",
+                f"JARVIS could not record the confirmation: {exc}"
+            )
+            refresh()
+            return
+        if result.get("status") == "verified":
+            refresh()
+            return
+        if result.get("status") == "conflict":
+            QMessageBox.warning(
+                self, "Memory changed",
+                "This entry changed since the panel was opened. Review the current value before confirming it."
+            )
+        elif result.get("status") == "not_found":
+            QMessageBox.warning(self, "Memory not found", "This entry no longer exists.")
+        else:
+            QMessageBox.warning(self, "Memory unchanged", "JARVIS could not verify this entry.")
+        refresh()
 
     def _edit_memory_entry(self, row, refresh):
         from memory.memory_manager import save_memory_item

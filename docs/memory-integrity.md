@@ -53,3 +53,15 @@ The persistent-memory panel offers a non-destructive duplicate review. It report
 The review excludes session summaries, reports the number of facts scanned, and examines at most the 250 most recently updated facts by default. When the store is larger, the UI clearly states that older facts were outside the scan. Similarity is a review signal, not proof that two entries mean the same thing.
 
 JARVIS never merges, overwrites or deletes entries during this review. The user must inspect each suggested pair and manually edit or forget entries through the existing memory controls.
+
+## Temporal validity and user verification
+
+Memory entries are not automatically expired or deleted. JARVIS derives a review status from the last explicit user verification, otherwise the capture timestamp, or the legacy recorded date when available. Review intervals are category-sensitive: active projects are reviewed more frequently than stable identity details, preferences, relationships, wishes or general notes. Certain changing identity fields such as age, city, job, school and language have shorter review intervals than stable identifiers.
+
+The statuses are reminders, not claims that an old fact is false. Recent entries are shown as recently recorded or recently verified; older entries move to review due and then overdue. Entries with no usable date are marked undated. Imported notes require an explicit review even when the import itself just happened, because the import timestamp does not establish when the note's contents were true.
+
+The memory panel's VERIFY action asks the user to confirm the exact currently stored value. It writes a `verified_at` timestamp and `verification_source=user_confirmed` while preserving the original value and capture source. It checks the value again before writing, so an item changed after the panel was opened cannot be confirmed accidentally. Editing, verifying, or forgetting remain separate actions.
+
+The prompt and `recall_memory` surface outdated or undated facts as needing verification. Session summaries remain historical context and are not subjected to fact review intervals.
+
+Default review intervals are 90 days for projects, 180 days for wishes, 365 days for relationships and general notes, 540 days for preferences, and 730 days for identity. Age, city, job, school and language use shorter identity intervals (365 days for age and 180 days for city, job, school and language); name, birthday and nationality use 1,825 days. A fact becomes overdue at twice its review interval. These are conservative operational reminders and can be revised as the user's workflow requires.
