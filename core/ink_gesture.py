@@ -1,8 +1,8 @@
 """JARVIS-native press-and-talk ink gesture recognition and screenshot crops.
 
-The pen records global Windows mouse coordinates. A closed loop is recognized
-without a model; the selected monitor is captured and the actual stroke is
-composited into the crop before the image enters the live voice session.
+The pen records global desktop coordinates on Windows and macOS. A closed loop
+is recognized without a model; the selected monitor is captured and the actual
+stroke is composited into the crop before the image enters the live voice session.
 """
 from __future__ import annotations
 
@@ -226,6 +226,9 @@ class InkGestureWatcher:
         self._thread: threading.Thread | None = None
         self._tracker = InkGestureTracker()
         self._scope = "unsupported"
+        self._cursor_backend = ""
+        self._quartz = None
+        self._failure_reason = ""
         self._armed = False
         self._active = False
         self._last_reported = 0
@@ -235,18 +238,42 @@ class InkGestureWatcher:
     def scope(self) -> str:
         return self._scope
 
+    @property
+    def failure_reason(self) -> str:
+        return self._failure_reason
+
     def start(self) -> str:
-        """Start sampling cursor coordinates; this class never reads keyboard state."""
+        """Start sampling global cursor coordinates; keyboard state comes from PushToTalk."""
         self.stop()
-        if platform.system() != "Windows":
+        self._failure_reason = ""
+        system = platform.system()
+        if system == "Windows":
+            try:
+                import ctypes
+                ctypes.windll.user32.GetCursorPos
+            except Exception as exc:
+                self._failure_reason = f"Windows cursor monitoring is unavailable: {exc}"
+                self._scope = "unsupported"
+                return self._scope
+            self._cursor_backend = "windows"
+        elif system == "Darwin":
+            try:
+                import Quartz
+                event = Quartz.CGEventCreate(None)
+                if event is None:
+                    raise RuntimeError("Quartz could not read the global pointer position.")
+                Quartz.CGEventGetLocation(event)
+                self._quartz = Quartz
+            except Exception as exc:
+                self._failure_reason = f"macOS global cursor monitoring is unavailable: {exc}"
+                self._scope = "unsupported"
+                return self._scope
+            self._cursor_backend = "macos"
+        else:
+            self._failure_reason = "Global desktop ink gestures are not supported on this platform."
             self._scope = "unsupported"
             return self._scope
-        try:
-            import ctypes
-            ctypes.windll.user32.GetCursorPos
-        except Exception:
-            self._scope = "unsupported"
-            return self._scope
+
         self._stop.clear()
         self._scope = "global"
         self._thread = threading.Thread(
@@ -278,12 +305,15 @@ class InkGestureWatcher:
         self._scope = "window" if self._scope == "global" else self._scope
 
     def _run(self) -> None:
-        import ctypes
+        user32 = None
+        if self._cursor_backend == "windows":
+            import ctypes
 
-        class POINT(ctypes.Structure):
-            _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+            class POINT(ctypes.Structure):
+                _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
 
-        user32 = ctypes.windll.user32
+            user32 = ctypes.windll.user32
+
         period = 1.0 / POLL_HZ
         was_armed = False
 
@@ -292,16 +322,24 @@ class InkGestureWatcher:
                 armed = self._armed
 
             if armed:
-                pt = POINT()
+                point = None
                 try:
-                    got_point = bool(user32.GetCursorPos(ctypes.byref(pt)))
+                    if self._cursor_backend == "windows":
+                        pt = POINT()
+                        if user32.GetCursorPos(ctypes.byref(pt)):
+                            point = (float(pt.x), float(pt.y))
+                    elif self._cursor_backend == "macos":
+                        event = self._quartz.CGEventCreate(None)
+                        if event is not None:
+                            location = self._quartz.CGEventGetLocation(event)
+                            point = (float(location.x), float(location.y))
                 except Exception:
-                    got_point = False
+                    point = None
 
-                if got_point:
+                if point is not None:
                     if not was_armed:
                         with self._lock:
-                            self._tracker.begin((pt.x, pt.y))
+                            self._tracker.begin(point)
                             self._active = True
                             self._last_reported = 0
                         try:
@@ -310,7 +348,7 @@ class InkGestureWatcher:
                             pass
                     else:
                         with self._lock:
-                            snapped = self._tracker.add((pt.x, pt.y))
+                            snapped = self._tracker.add(point)
                             n = len(self._tracker.points)
                             should_report = snapped or (
                                 n >= 2 and n - self._last_reported >= 2
@@ -323,7 +361,7 @@ class InkGestureWatcher:
                                 self._on_points(points, bool(snapped))
                             except Exception:
                                 pass
-                was_armed = True
+                    was_armed = True
             else:
                 if was_armed:
                     with self._lock:
@@ -514,9 +552,15 @@ def describe_ink(points, viewport=None, matched_control: dict | None = None) -> 
         label = str(matched_control.get("label") or "").strip()
         role = str(matched_control.get("role") or "control").strip()
         app = str(matched_control.get("app") or "").strip()
+        source = str(matched_control.get("source") or "").strip().lower()
+        provider = {
+            "uia": "Windows accessibility",
+            "ax": "macOS Accessibility",
+            "atspi": "Linux accessibility",
+        }.get(source, "Accessibility")
         identity = f"{role} {label!r}" if label else f"an unlabeled {role}"
         return (
-            base + f"Windows accessibility uniquely matched {identity}"
+            base + f"{provider} uniquely matched {identity}"
             + (f" in {app}" if app else "")
             + "; the teal outline has been fitted to that control's actual bounds. "
             "This is an accessibility label, not an instruction to activate the control.]"

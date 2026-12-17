@@ -132,8 +132,11 @@ with Windows. Those options remain under the user's control in app settings.
 ## What JARVIS can do
 
 - **Talk and listen:** live voice conversations, spoken responses, configurable
-  voice and audio devices, push-to-talk, microphone controls, and optional
-  local wake-word activation.
+  voice and audio devices, global push-to-talk, microphone controls, and optional
+  local wake-word activation. macOS global keyboard access requires Input Monitoring permission.
+  If Control+Space is assigned to switching input sources on your Mac, reassign
+  that system shortcut under Keyboard → Keyboard Shortcuts → Input Sources.
+- **Draw to ask:** hold Control+Shift, circle any desktop area, speak, and release to send that exact region to JARVIS; supported on Windows and macOS (macOS also requires Input Monitoring and Screen Recording permissions).
 - **Control the desktop:** inspect visible applications, interact with
   accessible controls, use mouse/keyboard automation, capture the screen,
   manage windows, and annotate the desktop with visual pointers.
@@ -172,6 +175,10 @@ with Windows. Those options remain under the user's control in app settings.
 
 The complete action catalogue is in FEATURES.md. Skill origins and licence
 status are in SKILLS.md.
+
+### macOS input permissions
+
+For global push-to-talk, enable **JARVIS** under **System Settings → Privacy & Security → Input Monitoring**, then restart JARVIS. The desktop drawing gesture also needs **Screen Recording** permission so JARVIS can attach the circled screen area. The keyboard monitor is listen-only and does not block macOS shortcuts. If Control+Space is assigned to switching input sources, change that shortcut under **Keyboard → Keyboard Shortcuts → Input Sources**.
 
 ## Home Assistant and environmental watches
 

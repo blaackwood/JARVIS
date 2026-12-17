@@ -136,8 +136,10 @@ configurações do aplicativo.
 ## O que o JARVIS faz
 
 - **Voz e conversa:** conversas ao vivo, respostas faladas, seleção de voz e
-  dispositivos de áudio, push-to-talk, controle do microfone e ativação
-  opcional por palavra-chave local.
+  dispositivos de áudio, push-to-talk global, controle do microfone e ativação
+  opcional por palavra-chave local. No macOS, o acesso global ao teclado exige a permissão Monitoramento de Entrada.
+  Se Control+Space estiver configurado para trocar a fonte de entrada, altere esse atalho em Teclado → Atalhos de Teclado → Fontes de Entrada.
+- **Desenhar para perguntar:** segure Control+Shift, circule qualquer área da área de trabalho, fale e solte para enviar a região exata ao JARVIS; funciona no Windows e no macOS (no Mac também exige Monitoramento de Entrada e Gravação da Tela).
 - **Controle do computador:** inspeção da janela ativa, interação com
   controles acessíveis, mouse e teclado, captura de tela, gerenciamento de
   janelas e marcações visuais na área de trabalho.
@@ -174,6 +176,10 @@ configurações do aplicativo.
 
 A lista completa das ferramentas está em FEATURES.md. A origem e a licença
 de cada Skill estão em SKILLS.md.
+
+### Permissões de entrada no macOS
+
+Para usar o push-to-talk global, habilite **JARVIS** em **Ajustes do Sistema → Privacidade e Segurança → Monitoramento de Entrada** e reinicie o aplicativo. O gesto de desenho também precisa da permissão **Gravação da Tela** para anexar a região circulada. O monitor de teclado é somente de leitura e não bloqueia atalhos do macOS. Se Control+Space estiver atribuído à troca de fonte de entrada, altere-o em **Teclado → Atalhos de Teclado → Fontes de Entrada**.
 
 ## Home Assistant e monitoramento proativo
 

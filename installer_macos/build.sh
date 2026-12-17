@@ -26,6 +26,27 @@ test -f "$PORTAUDIO" || { echo "PortAudio dylib missing: $PORTAUDIO" >&2; exit 1
 python3 -m pip install --upgrade pip
 python3 -m pip install -r "$ROOT/requirements.txt" pyinstaller
 
+# Validate the native Quartz/CoreFoundation bindings and the cross-platform
+# input implementation on the actual macOS build runner (no input permission
+# is requested by these mocked tests).
+python3 - <<'PY'
+import Quartz
+import CoreFoundation
+required = (
+    "CGEventTapCreate", "CGEventTapEnable", "CGEventGetFlags",
+    "CGEventGetLocation", "CGEventGetIntegerValueField",
+    "kCGEventTapOptionListenOnly", "kCGEventKeyDown", "kCGEventKeyUp",
+    "kCGEventFlagsChanged", "kCGEventFlagMaskControl", "kCGEventFlagMaskShift",
+)
+missing = [name for name in required if not hasattr(Quartz, name)]
+if missing:
+    raise SystemExit(f"Quartz input APIs missing: {', '.join(missing)}")
+if not hasattr(CoreFoundation, "CFMachPortCreateRunLoopSource"):
+    raise SystemExit("CoreFoundation run-loop support is missing")
+print("macOS Quartz/CoreFoundation input APIs are available")
+PY
+PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" python3 -m unittest discover -s "$ROOT/tests" -p "test_macos_global_input.py" -v
+
 # Bundle only Playwright's headless Chromium shell; interactive control uses the
 # browser already installed by the user.
 export PLAYWRIGHT_BROWSERS_PATH="$B/ms-playwright"
