@@ -945,7 +945,8 @@ def test_hibernated_mission_worker_is_strictly_read_only(tmp_path):
         "disk_usage", "find", "info", "largest", "list", "read"
     ]
     assert declarations["home_assistant"]["parameters"]["properties"]["action"]["enum"] == [
-        "alexa_targets", "area_entities", "areas", "discover", "get", "list", "status"
+        "alexa_targets", "area_entities", "areas", "discover",
+        "floor_entities", "floors", "get", "list", "status"
     ]
     assert declarations["mqtt_control"]["parameters"]["properties"]["action"]["enum"] == [
         "discover", "get", "list", "status"
@@ -1550,7 +1551,10 @@ def test_home_assistant_area_actions_are_read_only_in_hibernated_mission_worker(
     enum = declaration["parameters"]["properties"]["action"]["enum"]
     assert "areas" in enum
     assert "area_entities" in enum
+    assert "floors" in enum
+    assert "floor_entities" in enum
     assert "area_control" not in enum
+    assert "floor_control" not in enum
 
 
 def test_home_assistant_action_area_control_reports_per_device_verification(monkeypatch):
@@ -1735,3 +1739,289 @@ def test_home_assistant_area_control_rejects_invalid_payload_before_room_lookup(
             "bedroom", "light", "turn_on", {"brightness_pct": 140},
         )
     assert lookups == []
+
+
+def test_home_assistant_websocket_floor_discovery_and_entity_expansion_are_read_only():
+    batches = [
+        [
+            {"type": "auth_required"},
+            {"type": "auth_ok"},
+            {"id": 1, "type": "result", "success": True, "result": [
+                {"floor_id": "ground_floor", "name": "Ground floor", "level": 0},
+            ]},
+        ],
+        [
+            {"type": "auth_required"},
+            {"type": "auth_ok"},
+            {"id": 1, "type": "result", "success": True, "result": [
+                {"floor_id": "ground_floor", "name": "Ground floor", "level": 0},
+            ]},
+        ],
+        [
+            {"type": "auth_required"},
+            {"type": "auth_ok"},
+            {"id": 1, "type": "result", "success": True, "result": {
+                "referenced_entities": [
+                    "light.living_room", "climate.kitchen", "sensor.hall_temperature",
+                    "lock.front_door", "cover.garage",
+                ],
+                "referenced_devices": ["device_123"],
+                "referenced_areas": ["living_room", "kitchen"],
+                "missing_floors": [],
+            }},
+        ],
+    ]
+    sockets = []
+
+    class FakeWebSocket:
+        def __init__(self, messages):
+            self.messages = list(messages)
+            self.sent = []
+            self.closed = False
+
+        def recv(self):
+            return json.dumps(self.messages.pop(0))
+
+        def send(self, payload):
+            self.sent.append(json.loads(payload))
+
+        def close(self):
+            self.closed = True
+
+    def websocket_factory(url, **kwargs):
+        socket = FakeWebSocket(batches.pop(0))
+        sockets.append((url, kwargs, socket))
+        return socket
+
+    states = [
+        {"entity_id": "light.living_room", "state": "on",
+         "attributes": {"friendly_name": "Living room light"}},
+        {"entity_id": "climate.kitchen", "state": "cool",
+         "attributes": {"friendly_name": "Kitchen AC"}},
+        {"entity_id": "sensor.hall_temperature", "state": "23.5",
+         "attributes": {"friendly_name": "Hall temperature"}},
+        {"entity_id": "lock.front_door", "state": "locked", "attributes": {}},
+        {"entity_id": "cover.garage", "state": "closed", "attributes": {}},
+    ]
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self, _limit):
+            return json.dumps(states).encode("utf-8")
+
+    client = HomeAssistantClient(
+        base_url="https://ha.example.test",
+        token="floor-test-token",
+        opener=lambda request, timeout: Response(),
+        websocket_factory=websocket_factory,
+    )
+    floors = client.list_floors()
+    assert floors == [{"floor_id": "ground_floor", "name": "Ground floor", "level": 0}]
+    entities = client.list_floor_entities("ground_floor")
+    assert {row["entity_id"] for row in entities} == {
+        "light.living_room", "climate.kitchen", "sensor.hall_temperature",
+    }
+    assert all(row["floor_name"] == "Ground floor" for row in entities)
+    assert next(row for row in entities if row["entity_id"] == "sensor.hall_temperature")["controllable"] is False
+    assert next(row for row in entities if row["entity_id"] == "climate.kitchen")["controllable"] is True
+    assert sockets[0][0] == "wss://ha.example.test/api/websocket"
+    assert sockets[0][2].sent[1] == {"type": "config/floor_registry/list", "id": 1}
+    assert sockets[2][2].sent[1] == {
+        "type": "extract_from_target",
+        "target": {"floor_id": ["ground_floor"]},
+        "expand_group": True,
+        "id": 1,
+    }
+    assert all(socket[2].closed for socket in sockets)
+
+
+def test_home_assistant_floor_control_verifies_each_device_and_reports_floor_name():
+    client = HomeAssistantClient(
+        base_url="http://homeassistant.local:8123",
+        token="floor-test-token",
+    )
+    client.list_floor_entities = lambda floor_id, limit=100: [
+        {"entity_id": "light.hall", "domain": "light", "name": "Hall light",
+         "floor_name": "Ground floor", "controllable": True},
+        {"entity_id": "light.kitchen", "domain": "light", "name": "Kitchen light",
+         "floor_name": "Ground floor", "controllable": True},
+        {"entity_id": "sensor.hall_temperature", "domain": "sensor",
+         "floor_name": "Ground floor", "controllable": False},
+    ]
+    calls = []
+
+    def verified(domain, service, entity_id, data):
+        calls.append((domain, service, entity_id, data))
+        return {"accepted": True, "verified": True, "state": "off"}
+
+    client.call_service_verified = verified
+    result = client.control_floor(
+        "ground_floor", "light", "turn_off",
+        expected_entities=["light.hall", "light.kitchen"],
+    )
+    assert result["accepted"] is True
+    assert result["verified"] is True
+    assert result["floor_id"] == "ground_floor"
+    assert result["floor_name"] == "Ground floor"
+    assert result["target_count"] == 2
+    assert [row[2] for row in calls] == ["light.hall", "light.kitchen"]
+
+
+def test_home_assistant_floor_control_aborts_if_membership_changes():
+    client = HomeAssistantClient(
+        base_url="http://homeassistant.local:8123",
+        token="floor-test-token",
+    )
+    client.list_floor_entities = lambda floor_id, limit=100: [
+        {"entity_id": "light.hall", "domain": "light",
+         "floor_name": "Ground floor", "controllable": True},
+    ]
+    calls = []
+    client.call_service_verified = lambda *args: calls.append(args) or {
+        "accepted": True, "verified": True,
+    }
+    with pytest.raises(HomeAssistantError, match="floor's device list changed"):
+        client.control_floor(
+            "ground_floor", "light", "turn_off",
+            expected_entities=["light.hall", "light.kitchen"],
+        )
+    assert calls == []
+
+
+def test_home_assistant_floor_control_is_policy_gated_and_read_only_floor_discovery_is_safe():
+    assert classify_action("home_assistant", {"action": "floors"}) == "read_only"
+    assert classify_action("home_assistant", {
+        "action": "floor_entities", "floor_id": "ground_floor",
+    }) == "read_only"
+    assert classify_action("home_assistant", {
+        "action": "floor_control", "floor_id": "ground_floor",
+        "domain": "light", "service": "turn_off",
+    }) == "physical_device_control"
+    assert classify_action("home_assistant", {
+        "action": "floor_control", "floor_id": "ground_floor",
+        "domain": "lock", "service": "unlock",
+    }) == "unknown_high_impact"
+
+
+def test_home_assistant_action_floor_control_reports_verified_results(monkeypatch):
+    import importlib
+    action_module = importlib.import_module("actions.home_assistant")
+
+    class FakeClient:
+        def control_floor(self, floor_id, domain, service, data, expected_entities):
+            assert floor_id == "ground_floor"
+            assert domain == "light"
+            assert service == "turn_off"
+            assert expected_entities == ["light.hall"]
+            return {
+                "accepted": True, "verified": True,
+                "floor_id": floor_id, "floor_name": "Ground floor",
+                "domain": domain, "service": service, "target_count": 1,
+                "results": [{"entity_id": "light.hall", "accepted": True, "verified": True}],
+            }
+
+    monkeypatch.setattr(action_module, "HomeAssistantClient", FakeClient)
+    result = action_module.home_assistant({
+        "action": "floor_control",
+        "floor_id": "ground_floor",
+        "domain": "light",
+        "service": "turn_off",
+        "_jarvis_floor_expected_entities": ["light.hall"],
+    })
+    assert result.startswith("status=done action=home_assistant_floor")
+    assert "Ground floor" in result
+
+
+def test_home_assistant_floor_actions_are_read_only_in_hibernated_worker(tmp_path):
+    tools = MissionTools(
+        tmp_path, ["home_assistant"], registry=FakeRegistry(), worker_mode=True,
+    )
+    declaration = next(row for row in tools.declarations() if row["name"] == "home_assistant")
+    enum = declaration["parameters"]["properties"]["action"]["enum"]
+    assert "floors" in enum
+    assert "floor_entities" in enum
+    assert "floor_control" not in enum
+
+
+def test_home_assistant_floor_control_confirmation_previews_exact_targets_and_aborts_if_membership_changes(monkeypatch):
+    import importlib
+    from core.action_loader import ActionRecord, ActionRegistry
+    from core import authorization, confirm
+
+    action_module = importlib.import_module("actions.home_assistant")
+    ha_module = importlib.import_module("core.intelligence.home_assistant")
+    current = {
+        "rows": [{
+            "entity_id": "light.hall",
+            "domain": "light",
+            "name": "Hall light",
+            "floor_name": "Ground floor",
+            "controllable": True,
+        }],
+        "commands": [],
+    }
+
+    class FakeClient(HomeAssistantClient):
+        def __init__(self):
+            super().__init__(
+                base_url="http://homeassistant.local:8123",
+                token="floor-confirmation-test",
+            )
+
+        def list_floors(self, limit=100):
+            return [{"floor_id": "ground_floor", "name": "Ground floor", "level": 0}]
+
+        def list_floor_entities(self, floor_id, limit=100):
+            return list(current["rows"])
+
+        def call_service_verified(self, domain, service, entity_id, data):
+            current["commands"].append((domain, service, entity_id, data))
+            return {"accepted": True, "verified": True, "state": "off"}
+
+    monkeypatch.setattr(action_module, "HomeAssistantClient", FakeClient)
+    monkeypatch.setattr(ha_module, "HomeAssistantClient", FakeClient)
+    monkeypatch.setattr(authorization, "authorize", lambda *_args: ("physical_device_control", "confirm"))
+    monkeypatch.setattr(authorization, "record", lambda *_args: None)
+    monkeypatch.setattr(confirm, "pending_title", lambda: "")
+    pending = {}
+    monkeypatch.setattr(
+        confirm, "request",
+        lambda **kwargs: pending.update(kwargs) or "CONFIRMATION_PENDING",
+    )
+
+    record = ActionRecord(
+        name="home_assistant",
+        handler=action_module.home_assistant,
+        valid=True,
+    )
+    registry = ActionRegistry({"home_assistant": record}, logger=lambda *_args: None)
+    parameters = {
+        "action": "floor_control",
+        "floor_id": "ground_floor",
+        "domain": "light",
+        "service": "turn_off",
+    }
+    result = registry.run("home_assistant", parameters, {})
+
+    assert result == "CONFIRMATION_PENDING"
+    assert pending["wait_for_result"] is True
+    assert "Ground floor" in pending["detail"]
+    assert "Hall light (light.hall)" in pending["detail"]
+    assert parameters["_jarvis_floor_expected_entities"] == ["light.hall"]
+    assert current["commands"] == []
+
+    current["rows"].append({
+        "entity_id": "light.kitchen",
+        "domain": "light",
+        "name": "Kitchen light",
+        "floor_name": "Ground floor",
+        "controllable": True,
+    })
+    final = pending["run"]()
+    assert "floor's device list changed after confirmation" in final
+    assert current["commands"] == []

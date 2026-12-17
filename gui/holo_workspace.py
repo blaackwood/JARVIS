@@ -41,6 +41,8 @@ class JARVISWorkspace(QWidget):
     home_assistant_discovery_finished = pyqtSignal(object, str)
     home_assistant_areas_finished = pyqtSignal(object, str)
     home_assistant_area_entities_finished = pyqtSignal(str, object, str)
+    home_assistant_floors_finished = pyqtSignal(object, str)
+    home_assistant_floor_entities_finished = pyqtSignal(str, object, str)
 
     NAV = (
         ("overview", "OVERVIEW"),
@@ -76,6 +78,8 @@ class JARVISWorkspace(QWidget):
         self.home_assistant_discovery_finished.connect(self._on_home_assistant_discovery_finished)
         self.home_assistant_areas_finished.connect(self._on_home_assistant_areas_finished)
         self.home_assistant_area_entities_finished.connect(self._on_home_assistant_area_entities_finished)
+        self.home_assistant_floors_finished.connect(self._on_home_assistant_floors_finished)
+        self.home_assistant_floor_entities_finished.connect(self._on_home_assistant_floor_entities_finished)
         self.setObjectName("JarvisSystemWorkspace")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -1617,6 +1621,26 @@ class JARVISWorkspace(QWidget):
         self._iot_ha_area_details.setPlaceholderText("Discover rooms to inspect the devices assigned to each one.")
         room_body.addWidget(self._iot_ha_area_details)
 
+        floor_card, floor_body = self._section_card(
+            room_body, "Floors & whole-floor groups",
+            "Read floors configured in Home Assistant and inspect supported devices across all rooms on each floor. Voice controls still require the exact-target HUD confirmation.",
+        )
+        floor_row = QHBoxLayout()
+        self._iot_ha_floor_discover = self._action_button("DISCOVER FLOORS", CYAN, True)
+        self._iot_ha_floor_discover.clicked.connect(self._iot_discover_home_assistant_floors)
+        floor_row.addWidget(self._iot_ha_floor_discover)
+        self._iot_ha_floors = QComboBox()
+        self._iot_ha_floors.setMinimumWidth(260)
+        self._iot_ha_floors.addItem("No floors discovered yet", "")
+        self._iot_ha_floors.currentIndexChanged.connect(self._iot_show_home_assistant_floor)
+        floor_row.addWidget(self._iot_ha_floors, 1)
+        floor_body.addLayout(floor_row)
+        self._iot_ha_floor_details = QPlainTextEdit()
+        self._iot_ha_floor_details.setReadOnly(True)
+        self._iot_ha_floor_details.setMaximumHeight(110)
+        self._iot_ha_floor_details.setPlaceholderText("Discover floors to inspect the devices assigned across their rooms.")
+        floor_body.addWidget(self._iot_ha_floor_details)
+
         watch_card, watch_body = self._section_card(
             ha_body, "Proactive alerts for Home Assistant",
             "Create persistent alerts from the selected entity. State conditions work for supported entities; numeric thresholds are available for sensor entities. Alerts notify JARVIS and never control the device.",
@@ -2366,6 +2390,106 @@ class JARVISWorkspace(QWidget):
             f"{len(rows)} supported entity(ies) in {self._iot_ha_areas.currentText()}. "
             "Room control is available by voice and requires confirmation of the exact device list.\n"
             + ("\n".join(lines) if lines else "No supported entities were found in this room.")
+        )
+
+    def _iot_discover_home_assistant_floors(self):
+        url = self._iot_ha_url.text().strip()
+        token = self._iot_ha_token.text()
+        self._iot_ha_floor_discover.setEnabled(False)
+        self._iot_ha_floor_details.setPlainText(
+            "Reading the Home Assistant floor registry. This request is read-only."
+        )
+
+        def worker():
+            try:
+                from core.intelligence.home_assistant import HomeAssistantClient
+                client = HomeAssistantClient(base_url=url or None, token=token or None)
+                rows = client.list_floors(limit=100)
+                self.home_assistant_floors_finished.emit(rows, "")
+            except Exception as exc:
+                self.home_assistant_floors_finished.emit([], str(exc)[:220])
+
+        threading.Thread(target=worker, daemon=True, name="jarvis-home-assistant-floors").start()
+
+    def _on_home_assistant_floors_finished(self, rows, error):
+        self._iot_ha_floor_discover.setEnabled(True)
+        selected = self._iot_ha_floors.currentData()
+        self._iot_ha_floors.blockSignals(True)
+        self._iot_ha_floors.clear()
+        if error:
+            self._iot_ha_floors.addItem("Floor discovery failed", "")
+            self._iot_ha_floor_details.setPlainText("Floor discovery error: " + str(error))
+            self._iot_ha_floors.blockSignals(False)
+            return
+
+        rows = rows if isinstance(rows, list) else []
+        self._iot_ha_floors.addItem("Select a floor", "")
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            floor_id = str(row.get("floor_id") or "")
+            name = str(row.get("name") or floor_id)
+            level = row.get("level")
+            label = name + (f"  ·  level {level}" if isinstance(level, int) else "")
+            if floor_id:
+                self._iot_ha_floors.addItem(label + "  ·  " + floor_id, floor_id)
+        if selected:
+            index = self._iot_ha_floors.findData(selected)
+            if index >= 0:
+                self._iot_ha_floors.setCurrentIndex(index)
+        self._iot_ha_floors.blockSignals(False)
+        self._iot_ha_floor_details.setPlainText(
+            f"Discovered {len(rows)} Home Assistant floor(s). Select one to inspect supported entities across its rooms. "
+            "This screen does not send device commands."
+        )
+        if self._iot_ha_floors.currentData():
+            self._iot_show_home_assistant_floor()
+
+    def _iot_show_home_assistant_floor(self, *_args):
+        floor_id = str(self._iot_ha_floors.currentData() or "")
+        if not floor_id:
+            self._iot_ha_floor_details.setPlainText(
+                "Select a discovered floor to inspect its devices."
+            )
+            return
+        url = self._iot_ha_url.text().strip()
+        token = self._iot_ha_token.text()
+        self._iot_ha_floor_details.setPlainText(
+            f"Loading supported entities assigned to {self._iot_ha_floors.currentText()}…"
+        )
+
+        def worker():
+            try:
+                from core.intelligence.home_assistant import HomeAssistantClient
+                client = HomeAssistantClient(base_url=url or None, token=token or None)
+                rows = client.list_floor_entities(floor_id, limit=200)
+                self.home_assistant_floor_entities_finished.emit(floor_id, rows, "")
+            except Exception as exc:
+                self.home_assistant_floor_entities_finished.emit(floor_id, [], str(exc)[:220])
+
+        threading.Thread(
+            target=worker, daemon=True, name="jarvis-home-assistant-floor-entities"
+        ).start()
+
+    def _on_home_assistant_floor_entities_finished(self, floor_id, rows, error):
+        if str(self._iot_ha_floors.currentData() or "") != str(floor_id):
+            return
+        if error:
+            self._iot_ha_floor_details.setPlainText(
+                "Could not inspect this floor: " + str(error)
+            )
+            return
+        rows = rows if isinstance(rows, list) else []
+        lines = [
+            f"{row.get('name') or row.get('entity_id')}  ·  {row.get('domain')}  ·  "
+            f"{row.get('state') or 'unknown'}  ·  "
+            + ("controllable" if row.get("controllable") else "read-only")
+            for row in rows if isinstance(row, dict)
+        ]
+        self._iot_ha_floor_details.setPlainText(
+            f"{len(rows)} supported entity(ies) across {self._iot_ha_floors.currentText()}. "
+            "Floor control is available by voice and requires confirmation of the exact device list.\n"
+            + ("\n".join(lines) if lines else "No supported entities were found on this floor.")
         )
 
     def _on_home_assistant_discovery_finished(self, rows, error):

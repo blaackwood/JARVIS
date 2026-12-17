@@ -34,36 +34,51 @@ def home_assistant(parameters: dict, player=None) -> str:
                 limit=max(1, min(200, int(args.get("limit") or 100))),
             )
             return outcome.untrusted("home-assistant-area-entities", json.dumps(rows, ensure_ascii=False))
-        if action == "area_control":
-            result = client.control_area(
-                area_id=str(args.get("area_id") or ""),
+        if action == "floors":
+            rows = client.list_floors(limit=max(1, min(100, int(args.get("limit") or 50))))
+            return outcome.untrusted("home-assistant-floors", json.dumps(rows, ensure_ascii=False))
+        if action == "floor_entities":
+            rows = client.list_floor_entities(
+                floor_id=str(args.get("floor_id") or ""),
+                limit=max(1, min(200, int(args.get("limit") or 100))),
+            )
+            return outcome.untrusted("home-assistant-floor-entities", json.dumps(rows, ensure_ascii=False))
+        if action in {"area_control", "floor_control"}:
+            is_floor = action == "floor_control"
+            scope_type = "floor" if is_floor else "area"
+            scope_id = str((args.get("floor_id") if is_floor else args.get("area_id")) or "")
+            expected_key = "_jarvis_floor_expected_entities" if is_floor else "_jarvis_area_expected_entities"
+            control = client.control_floor if is_floor else client.control_area
+            result = control(
+                scope_id,
                 domain=str(args.get("domain") or ""),
                 service=str(args.get("service") or ""),
                 data=args.get("data") if isinstance(args.get("data"), dict) else {},
                 expected_entities=(
-                    args.get("_jarvis_area_expected_entities")
-                    if isinstance(args.get("_jarvis_area_expected_entities"), list) else None
+                    args.get(expected_key) if isinstance(args.get(expected_key), list) else None
                 ),
             )
             observation = outcome.untrusted(
-                "home-assistant-area-control-results",
+                f"home-assistant-{scope_type}-control-results",
                 json.dumps(result.get("results") or [], ensure_ascii=False),
             )
             facts = {
                 "accepted": bool(result.get("accepted")),
                 "verified": bool(result.get("verified")),
-                "area_id": result.get("area_id"),
-                "area_name": result.get("area_name"),
+                f"{scope_type}_id": result.get(f"{scope_type}_id"),
+                f"{scope_type}_name": result.get(f"{scope_type}_name"),
                 "domain": result.get("domain"),
                 "service": result.get("service"),
                 "target_count": result.get("target_count"),
                 "device_results": observation,
             }
+            action_name = "home_assistant_floor" if is_floor else "home_assistant_area"
             if result.get("verified"):
-                return outcome.done("home_assistant_area", **facts)
+                return outcome.done(action_name, **facts)
+            label = "floor" if is_floor else "room"
             return outcome.unverified(
-                "home_assistant_area",
-                str(result.get("verification_error") or "The room command was not confirmed for every device."),
+                action_name,
+                str(result.get("verification_error") or f"The {label} command was not confirmed for every device."),
                 **facts,
             )
         if action == "alexa_targets":
@@ -120,7 +135,7 @@ def home_assistant(parameters: dict, player=None) -> str:
                 str(result.get("verification_error") or "Home Assistant accepted the service, but the device state could not be confirmed."),
                 **facts,
             )
-        return "Invalid action. Use status, discover, list, get, call, areas, area_entities, area_control, alexa_targets or announce."
+        return "Invalid action. Use status, discover, list, get, call, areas, area_entities, area_control, floors, floor_entities, floor_control, alexa_targets or announce."
     except (HomeAssistantError, TypeError, ValueError) as exc:
         return f"Home Assistant action failed: {exc}"
 
@@ -130,12 +145,12 @@ TOOL = {
     "description": (
         "Connect to the user's configured Home Assistant instance using the IoT workspace settings or legacy environment overrides. "
         "action=status checks setup; discover lists supported device entities; list shows states; get reads one entity. "
-        "action=areas lists Home Assistant rooms read-only; action=area_entities lists supported live entities assigned to a room; "
-        "action=area_control applies one allow-listed service to one domain in a discovered room, with a 30-device limit and per-device verification. "
-        "Area controls are limited to lights, switches, climate devices, fans and media players; locks, alarms, covers, garage doors and other "
+        "action=areas and action=floors list Home Assistant locations read-only; action=area_entities and action=floor_entities list supported live entities assigned to a room or floor. "
+        "action=area_control and action=floor_control apply one allow-listed service to one domain in a discovered room or floor, with a 30-device limit and per-device verification. "
+        "Group controls are limited to lights, switches, climate devices, fans and media players; locks, alarms, covers, garage doors and other "
         "safety-sensitive domains are excluded. For climate devices, JARVIS supports target temperature, HVAC mode, fan mode, swing mode, presets, "
         "and on/off where the entity reports those capabilities; it validates requested modes against that device's own supported options and "
-        "temperature limits. Physical-device and room actions require per-action HUD confirmation and report done only after state feedback matches. "
+        "temperature limits. Physical-device and room/floor actions require per-action HUD confirmation and report done only after state feedback matches. "
         "action=alexa_targets lists discovered Alexa Speak/Announce notification entities. action=announce sends sanitized plain text to one of those "
         "targets after confirmation; delivery is reported unverified because audio playback cannot be confirmed. "
         "Alexa Devices must first be configured in Home Assistant. Credentials may come from the JARVIS IoT workspace or legacy environment overrides."
@@ -143,10 +158,12 @@ TOOL = {
     "parameters": {
         "type": "OBJECT",
         "properties": {
-            "action": {"type": "STRING", "enum": ["status", "discover", "list", "get", "call", "areas", "area_entities", "area_control", "alexa_targets", "announce"]},
+            "action": {"type": "STRING", "enum": ["status", "discover", "list", "get", "call", "areas", "area_entities", "area_control", "floors", "floor_entities", "floor_control", "alexa_targets", "announce"]},
             "domain": {"type": "STRING"},
             "area_id": {"type": "STRING"},
             "area_name": {"type": "STRING"},
+            "floor_id": {"type": "STRING"},
+            "floor_name": {"type": "STRING"},
             "entity_id": {"type": "STRING"},
             "service": {"type": "STRING"},
             "limit": {"type": "INTEGER"},
@@ -170,5 +187,5 @@ TOOL = {
     },
     "handler": home_assistant,
     "tier": "core",
-    "brief": "Read Home Assistant devices and rooms; control allow-listed devices individually or by room after exact-target confirmation; announce through discovered Alexa speakers.",
+    "brief": "Read Home Assistant devices, rooms and floors; control allow-listed devices individually or by room/floor after exact-target confirmation; announce through discovered Alexa speakers.",
 }

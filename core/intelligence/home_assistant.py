@@ -338,6 +338,34 @@ class HomeAssistantClient:
             })
         return out
 
+    def list_floors(self, limit: int = 100) -> list[dict]:
+        """Read Home Assistant floors without changing its registry."""
+        rows = self._websocket_command({"type": "config/floor_registry/list"})
+        if not isinstance(rows, list):
+            raise HomeAssistantError("Home Assistant returned an unexpected floor registry.")
+        out = []
+        seen = set()
+        max_items = max(1, min(100, int(limit)))
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            floor_id = str(row.get("floor_id") or row.get("id") or "").strip()
+            name = " ".join(str(row.get("name") or "").split())
+            if not _AREA_ID_RE.fullmatch(floor_id) or not name or floor_id in seen:
+                continue
+            if len(out) >= max_items:
+                raise HomeAssistantError(
+                    f"Home Assistant has more than {max_items} floors; narrow the discovery request."
+                )
+            seen.add(floor_id)
+            level = row.get("level")
+            out.append({
+                "floor_id": floor_id,
+                "name": name[:100],
+                "level": level if isinstance(level, int) else None,
+            })
+        return out
+
     def list_area_entities(self, area_id: str, limit: int = 100) -> list[dict]:
         """Resolve an area to live, supported entities; never changes devices."""
         area_id = str(area_id or "").strip()
@@ -387,28 +415,86 @@ class HomeAssistantClient:
             })
         return out
 
-    def control_area(self, area_id: str, domain: str, service: str,
-                     data: dict | None = None, *, max_entities: int = 30,
-                     expected_entities: list[str] | None = None) -> dict:
-        """Apply one allow-listed service to one domain in a discovered room."""
+    def list_floor_entities(self, floor_id: str, limit: int = 100) -> list[dict]:
+        """Resolve a floor to live, supported entities; never changes devices."""
+        floor_id = str(floor_id or "").strip()
+        floors = self.list_floors(limit=100)
+        floor = next((row for row in floors if row["floor_id"] == floor_id), None)
+        if floor is None:
+            raise HomeAssistantError("Choose a floor discovered from the configured Home Assistant instance.")
+        expanded = self._websocket_command({
+            "type": "extract_from_target",
+            "target": {"floor_id": [floor_id]},
+            "expand_group": True,
+        })
+        if not isinstance(expanded, dict):
+            raise HomeAssistantError("Home Assistant returned an unexpected floor expansion.")
+        if floor_id in (expanded.get("missing_floors") or []):
+            raise HomeAssistantError("The selected Home Assistant floor no longer exists.")
+        ids = expanded.get("referenced_entities")
+        if not isinstance(ids, list):
+            raise HomeAssistantError("Home Assistant did not return the floor's entity list.")
+        selected = {str(item) for item in ids if isinstance(item, str) and _ENTITY_RE.fullmatch(item)}
+        if not selected:
+            return []
+        states = self._request("/api/states")
+        if not isinstance(states, list):
+            raise HomeAssistantError("Home Assistant returned an unexpected state list.")
+        out = []
+        max_items = max(1, min(200, int(limit)))
+        for row in states:
+            if not isinstance(row, dict):
+                continue
+            entity_id = str(row.get("entity_id") or "")
+            domain = entity_id.partition(".")[0]
+            if entity_id not in selected or domain not in SUPPORTED_ENTITY_DOMAINS:
+                continue
+            if len(out) >= max_items:
+                raise HomeAssistantError(
+                    f"This floor has more than {max_items} supported entities; narrow the floor before continuing."
+                )
+            attrs = row.get("attributes") if isinstance(row.get("attributes"), dict) else {}
+            out.append({
+                "entity_id": entity_id,
+                "domain": domain,
+                "name": str(attrs.get("friendly_name") or entity_id)[:120],
+                "state": str(row.get("state") or "unknown")[:120],
+                "floor_name": floor["name"],
+                "controllable": domain in _AREA_CONTROL_DOMAINS,
+            })
+        return out
+
+    def _control_scope(self, scope_type: str, scope_id: str, domain: str,
+                       service: str, data: dict | None = None, *,
+                       max_entities: int = 30,
+                       expected_entities: list[str] | None = None) -> dict:
+        """Apply one allow-listed service to a domain in a room or floor."""
+        scope_type = str(scope_type or "").strip().lower()
+        if scope_type not in {"area", "floor"}:
+            raise HomeAssistantError("Unsupported Home Assistant group scope.")
+        scope_id = str(scope_id or "").strip()
         domain = str(domain or "").strip().lower()
         service = str(service or "").strip().lower()
+        scope_label = "room" if scope_type == "area" else "floor"
+        id_key = "area_id" if scope_type == "area" else "floor_id"
+        name_key = "area_name" if scope_type == "area" else "floor_name"
+        list_entities = self.list_area_entities if scope_type == "area" else self.list_floor_entities
         if domain not in _AREA_CONTROL_DOMAINS:
-            raise HomeAssistantError("JARVIS area control is limited to lights, switches, climate, fans and media players.")
+            raise HomeAssistantError("JARVIS group control is limited to lights, switches, climate, fans and media players.")
         if service not in _SERVICES.get(domain, {}):
-            raise HomeAssistantError("That service is not enabled for room control.")
+            raise HomeAssistantError("That service is not enabled for group control.")
         validated = _validate_service(
-            domain, service, f"{domain}.jarvis_area_preflight",
+            domain, service, f"{domain}.jarvis_group_preflight",
             data if isinstance(data, dict) else {},
         )
         clean_data = {key: value for key, value in validated.items() if key != "entity_id"}
-        rows = self.list_area_entities(area_id, limit=200)
+        rows = list_entities(scope_id, limit=200)
         targets = [
             row["entity_id"] for row in rows
             if row.get("controllable") and row.get("domain") == domain
         ]
         if not targets:
-            raise HomeAssistantError(f"No controllable {domain} entities were found in that room.")
+            raise HomeAssistantError(f"No controllable {domain} entities were found on that {scope_label}.")
         if expected_entities is not None:
             expected = sorted({
                 str(item) for item in expected_entities
@@ -416,16 +502,16 @@ class HomeAssistantClient:
             })
             if sorted(targets) != expected:
                 raise HomeAssistantError(
-                    "The room's device list changed after confirmation was requested. Nothing was executed; review the room again."
+                    f"The {scope_label}'s device list changed after confirmation was requested. Nothing was executed; review the {scope_label} again."
                 )
         cap = max(1, min(30, int(max_entities)))
         if len(targets) > cap:
             raise HomeAssistantError(
-                f"This room contains {len(targets)} matching devices, above the {cap}-device safety limit. Narrow the request."
+                f"This {scope_label} contains {len(targets)} matching devices, above the {cap}-device safety limit. Narrow the request."
             )
 
         # Validate climate capabilities for every target before the first
-        # physical command. A room request must not change only the devices
+        # physical command. A group request must not change only the devices
         # that happen to support a mode while silently skipping the rest.
         if domain == "climate":
             option_fields = {
@@ -489,15 +575,33 @@ class HomeAssistantClient:
         return {
             "accepted": accepted,
             "verified": verified,
-            "area_id": area_id,
-            "area_name": rows[0].get("area_name") if rows else area_id,
+            id_key: scope_id,
+            name_key: rows[0].get(name_key) if rows else scope_id,
             "domain": domain,
             "service": service,
             "target_count": len(targets),
             "results": results,
             "verification_error": "" if verified else
-                "The request was not confirmed for every device in the room; inspect the per-device results.",
+                f"The request was not confirmed for every device on the {scope_label}; inspect the per-device results.",
         }
+
+    def control_area(self, area_id: str, domain: str, service: str,
+                     data: dict | None = None, *, max_entities: int = 30,
+                     expected_entities: list[str] | None = None) -> dict:
+        """Apply one allow-listed service to one domain in a discovered room."""
+        return self._control_scope(
+            "area", area_id, domain, service, data,
+            max_entities=max_entities, expected_entities=expected_entities,
+        )
+
+    def control_floor(self, floor_id: str, domain: str, service: str,
+                      data: dict | None = None, *, max_entities: int = 30,
+                      expected_entities: list[str] | None = None) -> dict:
+        """Apply one allow-listed service to one domain on a discovered floor."""
+        return self._control_scope(
+            "floor", floor_id, domain, service, data,
+            max_entities=max_entities, expected_entities=expected_entities,
+        )
 
     def list_alexa_targets(self, limit: int = 50) -> list[dict]:
         """List only Alexa Devices Speak/Announce notify entities."""
