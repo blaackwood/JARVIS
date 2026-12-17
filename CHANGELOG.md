@@ -2,6 +2,21 @@
 
 All notable changes to JARVIS are documented here.
 
+## [0.3.3] - 2026-12-17
+
+### Added
+- File-level incremental update packages for Windows x64, macOS Apple Silicon and macOS Intel. When upgrading from the immediately previous stable release, JARVIS downloads only files that changed instead of replacing the complete application package.
+
+### Reliability and safety
+- Delta packages and individual payload files are verified with SHA-256 before installation. Updates stage changes, back up replaced or removed files, and roll back if application fails.
+- User data, credentials, existing custom agents, plugins, tools and configuration are preserved. The bundled Windows Chromium Headless Shell is updated when its managed version changes; unrelated browser-cache content is left untouched.
+- Full installers and app archives remain available as a fallback for skipped versions and recovery.
+
+### Platform notes
+- Existing v0.3.2 installations must perform one full-package update to receive the delta-capable updater. Subsequent consecutive stable releases can use file-level deltas.
+- macOS incremental packages are architecture-specific and retain the existing user-data location outside the application bundle.
+
+
 ## [0.3.2] - 2026-12-17
 
 ### Added
