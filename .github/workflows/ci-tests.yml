@@ -24,11 +24,11 @@ jobs:
       - name: Install test dependencies
         run: python -m pip install --upgrade pip pytest psutil requests paho-mqtt keyring playwright
       - name: Compile Python application modules
-        run: python -m compileall -q core actions gui visual_novo tests tools config dashboard _jarvis_agent_ui main.py
+        run: python -m compileall -q core actions gui visual_novo tests tools config dashboard _jarvis_agent_ui main.py scripts
       - name: Validate macOS installer shell syntax
         run: bash -n installer_macos/build.sh
       - name: Test mission, IoT, memory reliability and device safety
-        run: python -m pytest -q tests/test_intelligence_core.py tests/test_screen_perception.py tests/test_mission_delegation.py tests/test_mission_foreground_handoff.py tests/test_mission_commitments.py tests/test_caldav_calendar.py tests/test_perception_stream.py tests/test_contextual_watches.py tests/test_mqtt_bridge.py tests/test_mqtt_settings.py tests/test_iot_health.py tests/test_iot_simulation_lab.py tests/test_session_resumption_wiring.py tests/test_task_hibernate.py tests/test_task_lifecycle.py tests/test_computer_autonomy.py tests/test_memory_atomic_storage.py tests/test_memory_continuity.py tests/test_memory_import.py tests/test_memory_provenance.py tests/test_memory_duplicate_audit.py tests/test_memory_conflicts.py tests/test_memory_conflict_ui.py tests/test_memory_health.py tests/test_memory_temporal_validity.py tests/test_gemini_credential_store.py tests/test_cloud_credential_isolation.py tests/test_healthcheck.py tests/test_adaptive_communication.py tests/test_project_memory.py tests/test_semantic_index.py tests/test_task_continuity_prompt.py tests/test_single_visual_skin.py tests/test_updater.py tests/test_native_keyboard_shortcuts.py tests/test_macos_global_input.py
+        run: python -m pytest -q tests/test_intelligence_core.py tests/test_screen_perception.py tests/test_mission_delegation.py tests/test_mission_foreground_handoff.py tests/test_mission_commitments.py tests/test_caldav_calendar.py tests/test_perception_stream.py tests/test_contextual_watches.py tests/test_mqtt_bridge.py tests/test_mqtt_settings.py tests/test_iot_health.py tests/test_iot_simulation_lab.py tests/test_session_resumption_wiring.py tests/test_task_hibernate.py tests/test_task_lifecycle.py tests/test_computer_autonomy.py tests/test_memory_atomic_storage.py tests/test_memory_continuity.py tests/test_memory_import.py tests/test_memory_provenance.py tests/test_memory_duplicate_audit.py tests/test_memory_conflicts.py tests/test_memory_conflict_ui.py tests/test_memory_health.py tests/test_memory_temporal_validity.py tests/test_gemini_credential_store.py tests/test_cloud_credential_isolation.py tests/test_healthcheck.py tests/test_adaptive_communication.py tests/test_project_memory.py tests/test_semantic_index.py tests/test_task_continuity_prompt.py tests/test_single_visual_skin.py tests/test_updater.py tests/test_delta_updates.py tests/test_native_keyboard_shortcuts.py tests/test_macos_global_input.py
 
   macos-global-input:
     name: Native macOS input tests (${{ matrix.arch }})
@@ -52,7 +52,7 @@ jobs:
           cache: pip
           cache-dependency-path: requirements.txt
       - name: Install native macOS input bindings
-        run: python -m pip install --upgrade pip pyobjc-framework-ApplicationServices pyobjc-framework-Cocoa pyobjc-framework-Quartz
+        run: python -m pip install --upgrade pip pytest pyobjc-framework-ApplicationServices pyobjc-framework-Cocoa pyobjc-framework-Quartz
       - name: Verify native Quartz and CoreFoundation APIs
         run: |
           python - <<'PY'
@@ -71,5 +71,24 @@ jobs:
               raise SystemExit("CoreFoundation run-loop support is missing")
           print("macOS Quartz/CoreFoundation input APIs are available")
           PY
+      - name: Test macOS file-level delta builder and shell patcher
+        run: PYTHONPATH=. python -m pytest -q tests/test_delta_updates.py
       - name: Test global push-to-talk and desktop ink logic
         run: PYTHONPATH=. python -m unittest discover -s tests -p "test_macos_global_input.py" -v
+
+  windows-delta-updater:
+    name: Windows incremental updater tests
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install test dependency
+        run: python -m pip install --upgrade pip pytest
+      - name: Test delta archive generation, validation and PowerShell helper
+        run: python -m pytest -q tests/test_updater.py tests/test_delta_updates.py

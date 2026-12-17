@@ -154,7 +154,7 @@ def test_check_for_update_requires_macos_asset_for_current_arch(tmp_path: Path):
     payload = release_payload(b"arm app", "JARVIS-0.3.1-macOS-arm64.zip")
     response = FakeResponse(json.dumps(payload).encode("utf-8"))
     with patch.object(updater, "_state_path", return_value=tmp_path / "state.json"):
-        with pytest.raises(updater.UpdateError, match="does not include the installer"):
+        with pytest.raises(updater.UpdateError, match="does not include an update package"):
             updater.check_for_update(
                 "0.3.0", force=True, now=1000,
                 opener=lambda *_args, **_kwargs: response,
@@ -337,8 +337,10 @@ def test_macos_updater_scripts_wait_then_install_and_restart(tmp_path: Path):
 
     assert command[0] == "/bin/bash"
     assert runner_path.exists()
-    assert runner_path.stat().st_mode & 0o777 == 0o700
-    assert install_path.stat().st_mode & 0o777 == 0o700
+    if sys.platform != "win32":
+        assert runner_path.stat().st_mode & 0o777 == 0o700
+    if sys.platform != "win32":
+        assert install_path.stat().st_mode & 0o777 == 0o700
     assert 'while /bin/kill -0 "$APP_PID"' in runner
     assert "with administrator privileges" in runner
     assert '/usr/bin/open -a "$TARGET"' in runner
@@ -389,3 +391,74 @@ def test_macos_update_rejects_unexpected_bundle_version(tmp_path: Path):
 
     with pytest.raises(updater.UpdateError, match="version does not match"):
         updater._validate_macos_archive(archive, "0.3.1")
+
+
+def _release_asset(name: str, version: str, content: bytes) -> dict:
+    return {
+        "name": name,
+        "browser_download_url": (
+            f"https://github.com/blaackwood/JARVIS/releases/download/v{version}/{name}"
+        ),
+        "size": len(content),
+        "digest": "sha256:" + hashlib.sha256(content).hexdigest(),
+    }
+
+
+def test_check_for_update_prefers_delta_for_exact_installed_version(tmp_path: Path):
+    full = b"full windows installer"
+    delta = b"only changed files"
+    payload = release_payload(full)
+    payload["tag_name"] = "v0.3.3"
+    payload["html_url"] = "https://github.com/blaackwood/JARVIS/releases/tag/v0.3.3"
+    delta_name = "JARVIS-0.3.3-from-0.3.2-windows-x64.delta.zip"
+    payload["assets"] = [
+        _release_asset(delta_name, "0.3.3", delta),
+        _release_asset("JARVIS-Setup.exe", "0.3.3", full),
+    ]
+    with patch.object(updater, "_state_path", return_value=tmp_path / "state.json"):
+        result = updater.check_for_update(
+            "0.3.2", force=True, now=1000,
+            opener=lambda *_args, **_kwargs: FakeResponse(json.dumps(payload).encode()),
+            system="Windows",
+        )
+    assert result is not None
+    assert result.package_kind == "delta"
+    assert result.from_version == "0.3.2"
+    assert result.asset_name == delta_name
+    assert result.sha256 == hashlib.sha256(delta).hexdigest()
+
+
+def test_check_for_update_uses_full_fallback_when_base_version_was_skipped(tmp_path: Path):
+    full = b"full windows installer"
+    older_delta = b"delta only from 0.3.2"
+    payload = release_payload(full)
+    payload["tag_name"] = "v0.3.4"
+    payload["assets"] = [
+        _release_asset(
+            "JARVIS-0.3.4-from-0.3.2-windows-x64.delta.zip",
+            "0.3.4", older_delta,
+        ),
+        _release_asset("JARVIS-Setup.exe", "0.3.4", full),
+    ]
+    with patch.object(updater, "_state_path", return_value=tmp_path / "state.json"):
+        result = updater.check_for_update(
+            "0.3.1", force=True, now=1000,
+            opener=lambda *_args, **_kwargs: FakeResponse(json.dumps(payload).encode()),
+            system="Windows",
+        )
+    assert result is not None
+    assert result.package_kind == "full"
+    assert result.from_version is None
+    assert result.asset_name == "JARVIS-Setup.exe"
+
+
+def test_delta_asset_names_include_source_version_and_mac_architecture():
+    assert updater._delta_asset_name_for_platform(
+        "Windows", "0.3.3", "0.3.2"
+    ) == "JARVIS-0.3.3-from-0.3.2-windows-x64.delta.zip"
+    assert updater._delta_asset_name_for_platform(
+        "Darwin", "0.3.3", "0.3.2", "arm64"
+    ) == "JARVIS-0.3.3-from-0.3.2-macOS-arm64.delta.zip"
+    assert updater._delta_asset_name_for_platform(
+        "Darwin", "0.3.3", "0.3.2", "x86_64"
+    ) == "JARVIS-0.3.3-from-0.3.2-macOS-x86_64.delta.zip"

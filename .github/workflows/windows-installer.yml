@@ -69,6 +69,54 @@ jobs:
         shell: pwsh
         run: .\installer_build.ps1
 
+      - name: Build file-level delta from the latest stable Windows release
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          $headers = @{
+            Accept = "application/vnd.github+json"
+            Authorization = "Bearer $env:GITHUB_TOKEN"
+            "User-Agent" = "JARVIS-Release-Builder"
+          }
+          $release = Invoke-RestMethod -Uri "https://api.github.com/repos/blaackwood/JARVIS/releases/latest" -Headers $headers
+          $baseTag = [string]$release.tag_name
+          $baseVersion = $baseTag -replace '^v', ''
+          $targetVersion = $env:GITHUB_REF_NAME -replace '^v', ''
+          if (-not $baseVersion -or [version]$baseVersion -ge [version]$targetVersion) {
+            throw "Latest stable release ($baseTag) is not older than target $targetVersion."
+          }
+
+          $setupAsset = $release.assets | Where-Object { $_.name -eq "JARVIS-Setup.exe" } | Select-Object -First 1
+          if (-not $setupAsset) { throw "Latest stable release has no Windows installer." }
+
+          $work = Join-Path $env:RUNNER_TEMP "jarvis-delta-$baseVersion"
+          $baseDir = Join-Path $work "installed"
+          New-Item -ItemType Directory -Force -Path $work,$baseDir | Out-Null
+          $setupPath = Join-Path $work "JARVIS-Setup.exe"
+          $checksumPath = Join-Path $work "JARVIS-Setup.exe.sha256"
+          Invoke-WebRequest -Uri $setupAsset.browser_download_url -OutFile $setupPath
+          $checksumUrl = "https://github.com/blaackwood/JARVIS/releases/download/$baseTag/JARVIS-Setup.exe.sha256"
+          Invoke-WebRequest -Uri $checksumUrl -OutFile $checksumPath
+          $expected = ((Get-Content $checksumPath -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
+          $actual = (Get-FileHash $setupPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($expected -ne $actual) { throw "Previous Windows installer failed SHA-256 verification." }
+
+          $install = Start-Process -FilePath $setupPath -ArgumentList @(
+            "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/DIR=$baseDir"
+          ) -Wait -PassThru
+          if ($install.ExitCode -ne 0 -or -not (Test-Path (Join-Path $baseDir "JARVIS.exe"))) {
+            throw "Could not prepare the previous Windows release for delta generation (exit $($install.ExitCode))."
+          }
+
+          $deltaName = "JARVIS-$targetVersion-from-$baseVersion-windows-x64.delta.zip"
+          $deltaPath = Join-Path "installer_build\release" $deltaName
+          & .venv\Scripts\python.exe scripts\build_delta_update.py --base-dir $baseDir --current-dir installer_build\package --output $deltaPath --from-version $baseVersion --to-version $targetVersion --platform windows --architecture x86_64
+          if ($LASTEXITCODE -ne 0) { throw "Windows delta archive generation failed ($LASTEXITCODE)." }
+          $expectedDelta = ((Get-Content "$deltaPath.sha256" -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
+          $actualDelta = (Get-FileHash $deltaPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($expectedDelta -ne $actualDelta) { throw "Windows delta archive failed SHA-256 verification." }
+          Write-Host "Created $deltaName ($((Get-Item $deltaPath).Length) bytes)."
       - name: Verify installer and checksum
         shell: pwsh
         run: |
@@ -88,6 +136,8 @@ jobs:
           path: |
             installer_build/release/JARVIS-Setup.exe
             installer_build/release/JARVIS-Setup.exe.sha256
+            installer_build/release/*.delta.zip
+            installer_build/release/*.delta.zip.sha256
           if-no-files-found: error
           retention-days: 30
 
@@ -160,6 +210,68 @@ jobs:
           chmod +x installer_macos/build.sh
           ./installer_macos/build.sh
 
+      - name: Build file-level delta from the latest stable macOS release
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ARCH="$JARVIS_MAC_ARCH"
+          WORK="$(mktemp -d)"
+          trap 'rm -rf "$WORK"' EXIT
+          curl -fsSL \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer $GITHUB_TOKEN" \
+            -H "User-Agent: JARVIS-Release-Builder" \
+            "https://api.github.com/repos/blaackwood/JARVIS/releases/latest" \
+            -o "$WORK/latest-release.json"
+          BASE_TAG="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["tag_name"])' "$WORK/latest-release.json")"
+          BASE_VERSION="$(printf '%s' "$BASE_TAG" | sed 's/^v//')"
+          python3 - "$BASE_VERSION" "$JARVIS_VERSION" <<'PY'
+          import re
+          import sys
+          pattern = re.compile(r"^\d+\.\d+\.\d+$")
+          base, target = sys.argv[1:]
+          if not pattern.fullmatch(base) or not pattern.fullmatch(target):
+              raise SystemExit("Previous/target release version is invalid.")
+          if tuple(map(int, base.split("."))) >= tuple(map(int, target.split("."))):
+              raise SystemExit("Latest stable release is not older than the target release.")
+          PY
+
+          BASE_NAME="JARVIS-$BASE_VERSION-macOS-$ARCH.zip"
+          BASE_URL="https://github.com/blaackwood/JARVIS/releases/download/$BASE_TAG/$BASE_NAME"
+          BASE_ZIP="$WORK/$BASE_NAME"
+          curl -fL --retry 3 "$BASE_URL" -o "$BASE_ZIP"
+          curl -fL --retry 3 "$BASE_URL.sha256" -o "$BASE_ZIP.sha256"
+          EXPECTED_BASE="$(awk 'NR==1 {print $1}' "$BASE_ZIP.sha256")"
+          ACTUAL_BASE="$(shasum -a 256 "$BASE_ZIP" | awk '{print $1}')"
+          test -n "$EXPECTED_BASE" && test "$EXPECTED_BASE" = "$ACTUAL_BASE"
+          ditto -x -k "$BASE_ZIP" "$WORK"
+          test -d "$WORK/JARVIS.app"
+
+          DELTA_NAME="JARVIS-$JARVIS_VERSION-from-$BASE_VERSION-macOS-$ARCH.delta.zip"
+          DELTA_PATH="installer_macos/release/$DELTA_NAME"
+          python3 scripts/build_delta_update.py \
+            --base-dir "$WORK/JARVIS.app" \
+            --current-dir installer_macos/build/dist/JARVIS.app \
+            --output "$DELTA_PATH" \
+            --from-version "$BASE_VERSION" \
+            --to-version "$JARVIS_VERSION" \
+            --platform macos \
+            --architecture "$ARCH"
+          EXPECTED_DELTA="$(awk 'NR==1 {print $1}' "$DELTA_PATH.sha256")"
+          ACTUAL_DELTA="$(shasum -a 256 "$DELTA_PATH" | awk '{print $1}')"
+          test -n "$EXPECTED_DELTA" && test "$EXPECTED_DELTA" = "$ACTUAL_DELTA"
+          PYTHONPATH=. python3 - "$DELTA_PATH" "$JARVIS_VERSION" "$BASE_VERSION" "$ARCH" <<'PY'
+          import sys
+          from core.incremental_updater import validate_delta_archive
+          manifest = validate_delta_archive(
+              sys.argv[1], version=sys.argv[2], from_version=sys.argv[3],
+              system="Darwin", machine=sys.argv[4],
+          )
+          print(f"Validated macOS delta: {len(manifest['files'])} changed, {len(manifest['removed'])} removed.")
+          PY
+          echo "Created $DELTA_NAME ($(du -h "$DELTA_PATH" | awk '{print $1}'))."
       - name: Verify DMG, update ZIP and app bundles
         shell: bash
         run: |
@@ -203,6 +315,8 @@ jobs:
             installer_macos/release/*.dmg.sha256
             installer_macos/release/*.zip
             installer_macos/release/*.zip.sha256
+            installer_macos/release/*.delta.zip
+            installer_macos/release/*.delta.zip.sha256
           if-no-files-found: error
           retention-days: 30
 
@@ -247,6 +361,13 @@ jobs:
             test -s "release-assets/JARVIS-$VERSION-macOS-$arch.zip.sha256"
           done
           ls -lh release-assets
+          DELTA_COUNT="$(find release-assets -maxdepth 1 -type f -name '*.delta.zip' | wc -l | tr -d ' ')"
+          test "$DELTA_COUNT" -eq 3
+          for delta in release-assets/*.delta.zip; do
+            expected="$(awk 'NR==1 {print $1}' "$delta.sha256")"
+            actual="$(sha256sum "$delta" | awk '{print $1}')"
+            test "$expected" = "$actual"
+          done
 
       - name: Publish all desktop installers and update archives
         uses: softprops/action-gh-release@v2
@@ -255,9 +376,9 @@ jobs:
           body: |
             JARVIS desktop release for Windows 10/11 x64, macOS Apple Silicon and macOS Intel.
 
-            Windows users on v0.3.0 or v0.3.1 can update from the app. Users on v0.2.1 or older must install v0.3.2 once manually.
+            The first update to the delta-aware updater uses the complete package once. Starting with the following release, users on the immediately previous stable version download only changed files. Full installers and app archives remain available for older installations, skipped versions and recovery.
 
-            macOS users receive separate Apple Silicon and Intel DMG installers. The matching ZIP app bundles are used by the in-app updater. Users on v0.3.1 can update from JARVIS; users on v0.2.1 must install v0.3.2 once manually. Global hotkeys require Input Monitoring permission, and the desktop ink gesture also requires Screen Recording permission. An administrator approval may be requested when the app is in /Applications.
+            macOS users receive separate Apple Silicon and Intel DMG installers and architecture-specific incremental update packages. Updates verify SHA-256 and replace only changed files, with rollback on failure. Global hotkeys require Input Monitoring permission, and the desktop ink gesture also requires Screen Recording permission. An administrator approval may be requested when the app is in /Applications.
 
             macOS app bundles remain ad-hoc signed and are not notarized; first-open Gatekeeper warnings may appear.
           generate_release_notes: true
