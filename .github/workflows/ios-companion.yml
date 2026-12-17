@@ -128,7 +128,7 @@ jobs:
         run: python -m pytest -q tests/test_cloud_mobile_api.py tests/test_cloud_credential_isolation.py tests/test_altstore_source.py
 
   publish-ios-release:
-    name: Publish iPhone IPA and update AltStore source
+    name: Publish iPhone IPA and update LiveContainer/AltStore source
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [ios, mobile-backend]
     runs-on: ubuntu-latest
@@ -166,7 +166,7 @@ jobs:
             gh release create "$TAG" "$IPA_PATH" \
               --repo "$GITHUB_REPOSITORY" \
               --title "JARVIS iOS $APP_VERSION (build $BUILD_VERSION)" \
-              --notes "Unsigned iPhone IPA for AltStore Classic. The AltStore source catalog is updated automatically by this workflow."
+              --notes "Unsigned iPhone IPA distributed through the LiveContainer/AltStore-compatible source catalog, which this workflow updates automatically."
           fi
           DOWNLOAD_URL="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/JARVIS.ipa"
           python scripts/update_altstore_source.py \

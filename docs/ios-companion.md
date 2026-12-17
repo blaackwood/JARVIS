@@ -47,27 +47,17 @@ The GitHub Actions workflow at .github/workflows/ios-companion.yml builds the Si
 
 A simulator build is not an installable iPhone package. Publishing through the App Store or TestFlight requires a paid Apple Developer Program membership; personal installation can use the free AltStore route below.
 
-## Free installation on a personal iPhone (Windows + AltStore)
+## Free installation in LiveContainer (AltStore-compatible source)
 
-A paid Apple Developer Program membership is not required for personal sideloading.
+A paid Apple Developer Program membership is not required for personal use. The JARVIS iOS app can run as a guest app inside LiveContainer, so it does not consume one of the free account's three ordinary installed-app slots. LiveContainer itself remains the sideloaded host app and must still be refreshed through AltStore/SideStore with the free signing identity.
 
-1. Install the latest iTunes from the Microsoft Store, then install AltServer for Windows from the official AltStore download page.
-2. Run AltServer as administrator, connect the iPhone by USB, unlock it, and choose Trust on both devices. In iTunes, enable Wi-Fi sync for the iPhone.
-3. In the AltServer tray menu, choose Install AltStore and sign in with the Apple Account used on the iPhone. AltStore says the credentials are sent to Apple for authentication.
-4. On iOS 16 or newer, enable Developer Mode under Settings > Privacy & Security > Developer Mode, then restart and confirm.
-5. Download the JARVIS-iOS-unsigned-IPA artifact from the successful iOS companion GitHub Actions run. In AltStore, open My Apps and use the + action to select the JARVIS IPA. AltServer signs it with the free personal Apple development identity and installs it.
+1. Install the official LiveContainer build through a supported sideloader (AltStore 2.2.1+ or SideStore 0.6.2+) and complete its JIT-Less setup by importing the certificate from AltStore/SideStore. Follow the official guide: https://livecontainer.github.io/docs/installation/standalone
+2. After PR #51 is merged and the first successful release is published from `main`, open the **Sources** tab in LiveContainer, tap `+`, and add this source URL once:
 
-Apple's free personal provisioning expires after seven days. AltStore can refresh sideloaded apps while AltServer is running on the same Wi-Fi network (or while the iPhone is connected by USB). Keep AltServer running on the Windows PC and allow it through the private-network firewall. The free account also has Apple's limit of three installed apps per device and ten App IDs per seven-day period.
+   `https://raw.githubusercontent.com/blaackwood/JARVIS/main/altstore-source.json`
 
-Official instructions: https://faq.altstore.io/altstore-classic/how-to-install-altstore-windows
-## Atualizações automáticas pelo AltStore Classic
+3. Expand the JARVIS source and install JARVIS from its latest listed version. LiveContainer supports AltStore-style source feeds directly; no separate AltStore installation of JARVIS is required.
 
-Depois que a alteração estiver na branch main e a primeira publicação tiver sido concluída, adicione esta fonte uma única vez no AltStore Classic:
+For every later JARVIS release merged to `main`, GitHub Actions builds the iPhone IPA, publishes it in a GitHub Release, and updates `altstore-source.json` with the version, build number, download URL, file size, and SHA-256. In LiveContainer, refresh the source to fetch the new metadata, then initiate the install/update from the JARVIS entry. You do not need to download the IPA manually to the PC or re-add the source. The action remains user-confirmed; it is not a silent background update.
 
-https://raw.githubusercontent.com/blaackwood/JARVIS/main/altstore-source.json
-
-No iPhone, abra o AltStore, entre em **Sources**, toque em **+** e adicione a URL acima. O feed é público e contém somente metadados e o link do IPA; ele não contém credenciais do JARVIS.
-
-Quando uma alteração do app for integrada à main, o workflow compila e testa o app, publica JARVIS.ipa em uma GitHub Release e atualiza altstore-source.json com a versão, build, tamanho e SHA-256 correspondentes. As dez versões mais recentes ficam listadas. O AltStore reconhece a nova versão ao atualizar a fonte e permite instalar a atualização pela tela do app. A instalação continua sendo confirmada pelo usuário; isso não é uma atualização silenciosa.
-
-A assinatura gratuita continua sujeita à renovação periódica de sete dias pelo AltServer/AltStore. O feed evita baixar manualmente novos arquivos IPA a cada versão, mas não remove essa limitação da assinatura gratuita.
+LiveContainer allows an unlimited number of guest apps; the free Apple account's three-app limit applies to the sideloaded host app(s), not each guest app. The host's free provisioning still needs periodic refresh (typically every seven days) through AltStore/SideStore. Official LiveContainer documentation: https://livecontainer.github.io/docs/guides/sources

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Update the JARVIS AltStore Classic source for a published IPA."""
+"""Update the JARVIS LiveContainer/AltStore-compatible source for a published IPA."""
 
 from __future__ import annotations
 
