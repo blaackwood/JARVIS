@@ -1,4 +1,4 @@
-name: Windows installer
+name: JARVIS desktop installers
 
 on:
   push:
@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  build-windows:
     name: Build Windows x64 installer
     runs-on: windows-latest
     timeout-minutes: 90
@@ -34,7 +34,6 @@ jobs:
           if ($match.Groups[1].Value -ne $tagVersion) {
             throw "Release tag $tagVersion does not match APP_VERSION $($match.Groups[1].Value)."
           }
-          "JARVIS_VERSION=$tagVersion" >> $env:GITHUB_ENV
 
       - name: Install Inno Setup 6
         shell: pwsh
@@ -66,9 +65,108 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  build-macos:
+    name: Build macOS (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            arch: arm64
+          - os: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env:
+      JARVIS_MAC_ARCH: ${{ matrix.arch }}
+    steps:
+      - name: Check out JARVIS
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Verify release tag matches application version
+        shell: bash
+        run: |
+          TAG_VERSION="$(printf '%s' "$GITHUB_REF_NAME" | sed 's/^v//')"
+          CODE_VERSION="$(sed -nE 's/^APP_VERSION = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' core/version.py)"
+          if [[ -z "$CODE_VERSION" || "$TAG_VERSION" != "$CODE_VERSION" ]]; then
+            echo "Release tag $TAG_VERSION does not match core/version.py ($CODE_VERSION)." >&2
+            exit 1
+          fi
+          echo "JARVIS_VERSION=$TAG_VERSION" >> "$GITHUB_ENV"
+
+      - name: Install native audio dependency
+        run: brew install portaudio
+
+      - name: Check Python syntax
+        run: |
+          python -m compileall -q main.py ui.py task_worker.py actions core gui memory plugins providers dashboard config visual_novo
+
+      - name: Test macOS data-path handling
+        run: python -m unittest discover -s tests -p "test_macos_app_paths.py" -v
+
+      - name: Build JARVIS app, disk image and update archive
+        run: |
+          chmod +x installer_macos/build.sh
+          ./installer_macos/build.sh
+
+      - name: Verify DMG, update ZIP and app bundles
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$JARVIS_VERSION"
+          ARCH="$JARVIS_MAC_ARCH"
+          DMG="installer_macos/release/JARVIS-$VERSION-macOS-$ARCH.dmg"
+          ZIP="installer_macos/release/JARVIS-$VERSION-macOS-$ARCH.zip"
+          test -f "$DMG"
+          test -f "$ZIP"
+          shasum -a 256 -c "$DMG.sha256"
+          shasum -a 256 -c "$ZIP.sha256"
+          hdiutil verify "$DMG"
+
+          DMG_MOUNT="$(mktemp -d)"
+          hdiutil attach "$DMG" -readonly -nobrowse -mountpoint "$DMG_MOUNT"
+          test -d "$DMG_MOUNT/JARVIS.app"
+          test -d "$DMG_MOUNT/Applications"
+          plutil -lint "$DMG_MOUNT/JARVIS.app/Contents/Info.plist"
+          codesign --verify --deep --strict "$DMG_MOUNT/JARVIS.app"
+          hdiutil detach "$DMG_MOUNT"
+          rmdir "$DMG_MOUNT"
+
+          ZIP_MOUNT="$(mktemp -d)"
+          ditto -x -k "$ZIP" "$ZIP_MOUNT"
+          test -d "$ZIP_MOUNT/JARVIS.app"
+          plutil -lint "$ZIP_MOUNT/JARVIS.app/Contents/Info.plist"
+          BUNDLE_ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$ZIP_MOUNT/JARVIS.app/Contents/Info.plist")
+          BUNDLE_VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$ZIP_MOUNT/JARVIS.app/Contents/Info.plist")
+          test "$BUNDLE_ID" = "com.blaackwood.jarvis"
+          test "$BUNDLE_VERSION" = "$VERSION"
+          codesign --verify --deep --strict "$ZIP_MOUNT/JARVIS.app"
+          rm -rf "$ZIP_MOUNT"
+
+      - name: Upload macOS installers and update archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: JARVIS-macOS-${{ matrix.arch }}
+          path: |
+            installer_macos/release/*.dmg
+            installer_macos/release/*.dmg.sha256
+            installer_macos/release/*.zip
+            installer_macos/release/*.zip.sha256
+          if-no-files-found: error
+          retention-days: 30
+
   publish:
-    name: Publish Windows release
-    needs: build
+    name: Publish Windows and macOS installers
+    needs:
+      - build-windows
+      - build-macos
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -79,18 +177,46 @@ jobs:
           name: JARVIS-Windows-x64
           path: release-assets
 
-      - name: Publish installer to GitHub Releases
+      - name: Download Apple Silicon installer and update archive
+        uses: actions/download-artifact@v4
+        with:
+          name: JARVIS-macOS-arm64
+          path: release-assets
+
+      - name: Download Intel installer and update archive
+        uses: actions/download-artifact@v4
+        with:
+          name: JARVIS-macOS-x86_64
+          path: release-assets
+
+      - name: Verify complete release payload
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(printf '%s' "$GITHUB_REF_NAME" | sed 's/^v//')"
+          test -s release-assets/JARVIS-Setup.exe
+          test -s release-assets/JARVIS-Setup.exe.sha256
+          for arch in arm64 x86_64; do
+            test -s "release-assets/JARVIS-$VERSION-macOS-$arch.dmg"
+            test -s "release-assets/JARVIS-$VERSION-macOS-$arch.dmg.sha256"
+            test -s "release-assets/JARVIS-$VERSION-macOS-$arch.zip"
+            test -s "release-assets/JARVIS-$VERSION-macOS-$arch.zip.sha256"
+          done
+          ls -lh release-assets
+
+      - name: Publish all desktop installers and update archives
         uses: softprops/action-gh-release@v2
         with:
-          name: JARVIS ${{ github.ref_name }}
+          name: JARVIS desktop release
           body: |
-            Windows 10/11 x64 installer for JARVIS.
+            JARVIS desktop release for Windows 10/11 x64, macOS Apple Silicon and macOS Intel.
 
-            The installed Windows app checks for stable releases in the background and offers verified in-app updates. Users upgrading from versions before 0.3.0 must install this release once; future Windows updates can be applied from the app.
+            Windows users can update from the app after the first installation of v0.3.1. Users on v0.2.1 or older must install v0.3.1 once manually.
 
-            The macOS package remains at v0.2.1 in this release cycle. No new macOS build is produced by this workflow.
+            macOS users receive separate Apple Silicon and Intel DMG installers. The matching ZIP app bundles are used by the in-app updater. Users on v0.2.1 must install v0.3.1 once manually; future stable macOS updates can be applied from JARVIS. An administrator approval may be requested when the app is in /Applications.
+
+            macOS app bundles remain ad-hoc signed and are not notarized; first-open Gatekeeper warnings may appear.
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
-            release-assets/JARVIS-Setup.exe
-            release-assets/JARVIS-Setup.exe.sha256
+            release-assets/*

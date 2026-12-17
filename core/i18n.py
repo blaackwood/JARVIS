@@ -1340,15 +1340,17 @@ EN_TO_PT.update({
 EN_TO_PT.update({
     "Check for updates": "Verificar atualizacoes",
     "JARVIS updates": "Atualizacoes do JARVIS",
-    "Automatic updates are available in the installed Windows version.":
-        "As atualizacoes automaticas estao disponiveis na versao instalada do Windows.",
+    "Automatic updates are available in the installed desktop version.":
+        "As atualizacoes automaticas estao disponiveis na versao instalada para desktop.",
+    "On macOS, an administrator approval may be requested for /Applications.":
+        "No macOS, pode ser solicitada autorizacao de administrador para atualizar em /Applications.",
     "You are already using the latest version.":
         "Voce ja esta usando a versao mais recente.",
     "Update available": "Atualizacao disponivel",
     "is available.": "esta disponivel.",
     "Installed version": "Versao instalada",
-    "The official installer will be downloaded from GitHub and verified with SHA-256. JARVIS will then close, update and restart. Your memory, credentials and settings will be preserved.":
-        "O instalador oficial sera baixado do GitHub e verificado por SHA-256. O JARVIS sera fechado, atualizado e reiniciado. Sua memoria, credenciais e configuracoes serao preservadas.",
+    "The official installer will be downloaded from GitHub and verified with SHA-256. JARVIS will then close, update and restart. Your memory, credentials and settings will be preserved. On macOS, an administrator approval may be requested for /Applications.":
+        "O instalador oficial sera baixado do GitHub e verificado por SHA-256. O JARVIS sera fechado, atualizado e reiniciado. Sua memoria, credenciais e configuracoes serao preservadas. No macOS, pode ser solicitada autorizacao de administrador para atualizar em /Applications.",
     "Download and update": "Baixar e atualizar",
     "Later": "Mais tarde",
     "Could not check for updates": "Nao foi possivel verificar atualizacoes",

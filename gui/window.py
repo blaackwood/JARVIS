@@ -502,6 +502,7 @@ class MainWindow(QMainWindow):
         self._update_prompted_version = ""
         self._update_progress_dialog = None
         self._update_cancel_event = None
+        self._pending_update_version = ""
         self._cam_stop = threading.Event()
         self._cam_frame_callback = None
         self._cam_frame_callback_interval = 2.0
@@ -557,7 +558,7 @@ class MainWindow(QMainWindow):
         self._tray_hibernate_action = QAction(_tr("Hibernar (Hey Jarvis)"), self)
         self._tray_hibernate_action.triggered.connect(self._hibernate_from_tray)
         self._tray_menu.addAction(self._tray_hibernate_action)
-        if _OS == "Windows":
+        if _OS in ("Windows", "Darwin"):
             self._tray_update_action = QAction(_tr("Check for updates"), self)
             self._tray_update_action.triggered.connect(
                 lambda: self._check_for_updates(manual=True)
@@ -571,9 +572,9 @@ class MainWindow(QMainWindow):
         self._tray.activated.connect(self._tray_activated)
         self._tray.show()
 
-        # Stable Windows releases are checked quietly in the background.
+        # Stable desktop releases are checked quietly in the background.
         # First-run users can finish configuring their API key before a prompt.
-        if _OS == "Windows" and getattr(sys, "frozen", False):
+        if _OS in ("Windows", "Darwin") and getattr(sys, "frozen", False):
             self._update_auto_timer = QTimer(self)
             self._update_auto_timer.setSingleShot(True)
             self._update_auto_timer.timeout.connect(self._check_for_updates)
@@ -587,12 +588,12 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(5 * 60 * 1000, self._check_for_updates)
             return
 
-        if _OS != "Windows" or not getattr(sys, "frozen", False):
+        if _OS not in ("Windows", "Darwin") or not getattr(sys, "frozen", False):
             if manual:
                 QMessageBox.information(
                     self,
                     _tr("JARVIS updates"),
-                    _tr("Automatic updates are available in the installed Windows version."),
+                    _tr("Automatic updates are available in the installed desktop version."),
                 )
             return
 
@@ -639,7 +640,8 @@ class MainWindow(QMainWindow):
             + _tr(
                 "The official installer will be downloaded from GitHub and verified "
                 "with SHA-256. JARVIS will then close, update and restart. "
-                "Your memory, credentials and settings will be preserved."
+                "Your memory, credentials and settings will be preserved. "
+                "On macOS, an administrator approval may be requested for /Applications."
             )
         )
         update_button = box.addButton(
@@ -661,6 +663,7 @@ class MainWindow(QMainWindow):
             )
 
     def _start_update_download(self, info):
+        self._pending_update_version = info.version
         self._update_cancel_event = threading.Event()
         dialog = QProgressDialog(
             _tr("Downloading and verifying the official JARVIS installer..."),
@@ -714,7 +717,7 @@ class MainWindow(QMainWindow):
         try:
             from core.updater import launch_installer
 
-            launch_installer(path)
+            launch_installer(path, self._pending_update_version)
         except Exception as exc:
             QMessageBox.warning(
                 self, _tr("Could not start the update"), str(exc)[:1200]
