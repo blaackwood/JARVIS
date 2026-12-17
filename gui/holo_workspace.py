@@ -1047,6 +1047,42 @@ class JARVISWorkspace(QWidget):
         row.addWidget(search, 1)
         row.addWidget(category)
         tools.addLayout(row)
+
+        # Conflicting proposals are kept outside the active facts. The user can
+        # review and resolve each one explicitly from the same memory workspace.
+        conflict_card, conflict_layout = self._section_card(
+            root, "Conflict review",
+            "Rejected memory updates stay here until you choose which value to keep. Nothing is resolved automatically."
+        )
+        conflict_summary = self._status_label()
+        conflict_layout.addWidget(conflict_summary)
+        conflict_actions = QHBoxLayout()
+        conflict_review_btn = self._action_button("REVIEW CONFLICTS", DANGER)
+        conflict_review_btn.setToolTip("Review and explicitly resolve rejected memory proposals.")
+        conflict_review_btn.clicked.connect(
+            lambda: self._review_memory_conflicts(update_conflict_status)
+        )
+        conflict_actions.addWidget(conflict_review_btn)
+        conflict_scan_btn = self._action_button("SCAN DISAGREEMENTS", CYAN)
+        conflict_scan_btn.setToolTip("Find differing values saved under the same identity field; no data is changed.")
+        conflict_scan_btn.clicked.connect(self._scan_memory_disagreements)
+        conflict_actions.addWidget(conflict_scan_btn)
+        conflict_actions.addStretch(1)
+        conflict_layout.addLayout(conflict_actions)
+
+        def update_conflict_status():
+            from memory.memory_manager import list_memory_conflicts
+            report = list_memory_conflicts(limit=100)
+            pending = int(report.get("pending", 0))
+            total = int(report.get("total", 0))
+            if pending:
+                conflict_summary.setText(
+                    f"{pending} unresolved proposal(s) · {total} pending review record(s). "
+                    "The saved facts remain unchanged until you decide."
+                )
+            else:
+                conflict_summary.setText("No unresolved memory proposals.")
+
         list_card, list_layout = self._section_card(root, "Stored entries")
         summary = self._status_label()
         list_layout.addWidget(summary)
@@ -1071,6 +1107,7 @@ class JARVISWorkspace(QWidget):
         actions.addStretch(1)
         list_layout.addLayout(actions)
         def refresh():
+            update_conflict_status()
             while rows_layout.count():
                 item = rows_layout.takeAt(0)
                 child = item.widget()
@@ -1210,6 +1247,126 @@ class JARVISWorkspace(QWidget):
             "Review the values before editing or forgetting an entry."
         )
         QMessageBox.information(self, "Memory duplicate review", message)
+
+    def _review_memory_conflicts(self, refresh=None):
+        from memory.memory_manager import list_memory_conflicts, resolve_memory_conflict
+
+        report = list_memory_conflicts(limit=50)
+        conflicts = report.get("conflicts", [])
+        if not conflicts:
+            QMessageBox.information(
+                self, self._tr("Memory conflicts"),
+                self._tr("There are no unresolved memory proposals.")
+            )
+            if refresh:
+                refresh()
+            return
+
+        for conflict in conflicts:
+            category = str(conflict.get("category") or "unknown")
+            key = str(conflict.get("key") or "unknown")
+            existing = str(conflict.get("existing_value") or "")
+            proposed = str(conflict.get("proposed_value") or "")
+            dialog = QMessageBox(self)
+            dialog.setIcon(QMessageBox.Icon.Warning)
+            dialog.setWindowTitle(self._tr("Review memory conflict"))
+            dialog.setText(
+                f"{category}/{key}\n\n"
+                f"{self._tr('CURRENTLY SAVED:')}\n{existing}\n\n"
+                f"{self._tr('PROPOSED UPDATE:')}\n{proposed}"
+            )
+            dialog.setInformativeText(
+                self._tr(
+                    "Choose explicitly. The current value stays active unless you select USE PROPOSED. "
+                    "Cancel leaves this and all remaining proposals pending."
+                )
+            )
+            use_new = dialog.addButton(
+                self._tr("USE PROPOSED"), QMessageBox.ButtonRole.AcceptRole
+            )
+            keep = dialog.addButton(
+                self._tr("KEEP SAVED"), QMessageBox.ButtonRole.RejectRole
+            )
+            dismiss = dialog.addButton(
+                self._tr("DISMISS"), QMessageBox.ButtonRole.DestructiveRole
+            )
+            cancel = dialog.addButton(
+                self._tr("CANCEL"), QMessageBox.ButtonRole.NoRole
+            )
+            dialog.setDefaultButton(cancel)
+            dialog.exec()
+            clicked = dialog.clickedButton()
+            if clicked is cancel or clicked is None:
+                break
+            decision = (
+                "accept_new" if clicked is use_new else
+                "keep_existing" if clicked is keep else
+                "dismiss" if clicked is dismiss else ""
+            )
+            if not decision:
+                break
+            result = resolve_memory_conflict(
+                str(conflict.get("id") or ""),
+                decision,
+                expected_existing_value=existing,
+            )
+            if result.get("status") in {"stale", "stale_review_context"}:
+                QMessageBox.warning(
+                    self, self._tr("Memory changed"),
+                    self._tr(
+                        "The saved value changed after this proposal was created. "
+                        "Nothing was overwritten; review the current memory again."
+                    )
+                )
+                break
+            if result.get("status") not in {
+                "accepted_new", "kept_existing", "dismissed"
+            }:
+                QMessageBox.warning(
+                    self, self._tr("Memory unchanged"),
+                    self._tr("JARVIS could not resolve this proposal: ")
+                    + str(result.get("status", "unknown"))
+                )
+                break
+
+        if refresh:
+            refresh()
+
+    def _scan_memory_disagreements(self):
+        from memory.memory_manager import find_memory_conflict_candidates
+
+        report = find_memory_conflict_candidates(scan_limit=250)
+        candidates = report.get("candidates", [])
+        if not candidates:
+            message = self._tr(
+                "No differing values were found for the same identity field across categories."
+            )
+        else:
+            lines = []
+            for item in candidates[:20]:
+                left, right = item["left"], item["right"]
+                lines.append(
+                    f"{item['attribute'].replace('_', ' ').title()}\n"
+                    f"{left['category']}/{left['key']}: {left['value'][:140]} "
+                    f"({left['source']})\n"
+                    f"{right['category']}/{right['key']}: {right['value'][:140]} "
+                    f"({right['source']})"
+                )
+            message = "\n\n".join(lines)
+            if report["total_candidates"] > len(lines):
+                message += (
+                    f"\n\n{report['total_candidates'] - len(lines)} "
+                    + self._tr("additional suggestion(s) not shown.")
+                )
+        if report.get("truncated"):
+            message += (
+                f"\n\nScanned {report['scanned_entries']} of "
+                f"{report['total_entries']} identity entries; older entries were not scanned."
+            )
+        message += "\n\n" + self._tr(
+            "These are review suggestions only. No fact was changed, merged or deleted."
+        )
+        QMessageBox.information(self, self._tr("Memory disagreement scan"), message)
 
     def _verify_memory_entry(self, row, refresh):
         category = str(row.get("category") or "")
