@@ -84,6 +84,27 @@ def safe_relative(path: str) -> str:
     return parsed.as_posix()
 
 
+def is_safe_symlink_target(relative_path: str, target: str) -> bool:
+    """Allow internal relative links, including '..', without escaping the package root."""
+    if (
+        not target or target.startswith(("/", "\\"))
+        or "\\" in target or ":" in target
+        or any(ord(char) < 32 for char in target)
+    ):
+        return False
+    resolved = list(PurePosixPath(relative_path).parent.parts)
+    for part in PurePosixPath(target).parts:
+        if part in {"", "."}:
+            continue
+        if part == "..":
+            if not resolved:
+                return False
+            resolved.pop()
+        else:
+            resolved.append(part)
+    return True
+
+
 def scan_tree(root: Path, platform_name: str) -> dict[str, dict]:
     if not root.is_dir():
         raise ValueError(f"Package directory does not exist: {root}")
@@ -102,7 +123,7 @@ def scan_tree(root: Path, platform_name: str) -> dict[str, dict]:
                 if platform_name == "windows":
                     raise ValueError(f"Windows delta packages cannot contain symbolic links: {rel}")
                 target = os.readlink(path)
-                if target.startswith(("/", "\\")) or ".." in PurePosixPath(target).parts or "\\" in target:
+                if not is_safe_symlink_target(rel, target):
                     raise ValueError(f"Unsafe symbolic link: {rel} -> {target}")
                 result[rel] = {"type": "symlink", "target": target}
             else:
@@ -122,7 +143,7 @@ def scan_tree(root: Path, platform_name: str) -> dict[str, dict]:
                 if platform_name == "windows":
                     raise ValueError(f"Windows delta packages cannot contain symbolic links: {rel}")
                 target = os.readlink(path)
-                if target.startswith(("/", "\\")) or ".." in PurePosixPath(target).parts or "\\" in target:
+                if not is_safe_symlink_target(rel, target):
                     raise ValueError(f"Unsafe symbolic link: {rel} -> {target}")
                 result[rel] = {"type": "symlink", "target": target}
                 continue

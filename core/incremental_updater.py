@@ -51,6 +51,28 @@ def _safe_relative(value: object, *, windows: bool) -> str:
     return path.as_posix()
 
 
+def _safe_symlink_target(relative_path: str, target: object) -> bool:
+    """Allow internal relative links, including '..', without escaping JARVIS.app."""
+    if (
+        not isinstance(target, str) or not target
+        or target.startswith(("/", "\\"))
+        or "\\" in target or ":" in target
+        or any(ord(char) < 32 for char in target)
+    ):
+        return False
+    resolved = list(PurePosixPath(relative_path).parent.parts)
+    for part in PurePosixPath(target).parts:
+        if part in {"", "."}:
+            continue
+        if part == "..":
+            if not resolved:
+                return False
+            resolved.pop()
+        else:
+            resolved.append(part)
+    return True
+
+
 def _is_macos_merge_only_path(path: str) -> bool:
     parts = PurePosixPath(path).parts
     resource_roots = (
@@ -154,11 +176,7 @@ def validate_delta_archive(
                         _error(f"The delta update file failed SHA-256 verification: {rel}")
                 elif item.get("type") == "symlink" and platform_name == "macos":
                     target = item.get("target")
-                    if (
-                        not isinstance(target, str) or not target
-                        or target.startswith(("/", "\\")) or "\\" in target
-                        or ".." in PurePosixPath(target).parts or any(ord(ch) < 32 for ch in target)
-                    ):
+                    if not _safe_symlink_target(rel, target):
                         _error("The delta update contains an unsafe symbolic link.")
                 else:
                     _error("The delta update contains an unsupported file type.")
@@ -378,6 +396,7 @@ def write_macos_delta_helpers(
         ': > "$JOURNAL_FILE"',
         'cleanup() { /bin/rm -rf "$TMP_DIR" "$BACKUP" >/dev/null 2>&1 || true; }',
         'safe_relative() { case "$1" in ""|/*|*\\\\*|*:*|../*|*/../*|*/..) return 1 ;; esac; return 0; }',
+        'safe_symlink_target() { local rel="$1" target="$2" depth part; case "$target" in ""|/*|*\\\\*|*:* ) return 1 ;; esac; depth="$(printf "%s" "${rel%/*}" | /usr/bin/awk -F/ "{print NF}")"; local -a segments=(); IFS="/" read -r -a segments <<< "$target"; for part in "${segments[@]}"; do case "$part" in ""|.) ;; ..) depth=$((depth-1)); [ "$depth" -ge 0 ] || return 1 ;; *) depth=$((depth+1)) ;; esac; done; return 0; }',
         'is_macos_merge_only_path() { case "$1" in Contents/Resources/_internal/agents/*|Contents/Resources/_internal/plugins/*|Contents/Resources/_internal/.agents/*|Contents/Resources/_internal/tools/*|Contents/Resources/_internal/config/*|Contents/Resources/agents/*|Contents/Resources/plugins/*|Contents/Resources/.agents/*|Contents/Resources/tools/*|Contents/Resources/config/*|Contents/Frameworks/_internal/agents/*|Contents/Frameworks/_internal/plugins/*|Contents/Frameworks/_internal/.agents/*|Contents/Frameworks/_internal/tools/*|Contents/Frameworks/_internal/config/*) return 0 ;; esac; return 1; }',
         'ensure_safe_parent() { local rel="$1" cursor="$TARGET" segment; while [[ "$rel" == */* ]]; do segment="$(printf "%s" "$rel" | /usr/bin/cut -d "/" -f 1)"; rel="$(printf "%s" "$rel" | /usr/bin/cut -d "/" -f 2-)"; cursor="$cursor/$segment"; if [ -L "$cursor" ]; then return 1; fi; done; return 0; }',
         'backup_path() {',
@@ -443,7 +462,7 @@ def write_macos_delta_helpers(
         '    SRC="$TMP_DIR/payload/$REL"; EXPECTED_SIZE="$(/usr/libexec/PlistBuddy -c "Print :files:$INDEX:size" "$MANIFEST")"; EXPECTED_HASH="$(/usr/libexec/PlistBuddy -c "Print :files:$INDEX:sha256" "$MANIFEST")"',
         '    ACTUAL_SIZE="$(/usr/bin/stat -f%z "$SRC")"; ACTUAL_HASH="$(/usr/bin/shasum -a 256 "$SRC")"; ACTUAL_HASH="${ACTUAL_HASH%% *}"',
         '    test "$EXPECTED_SIZE" = "$ACTUAL_SIZE" && test "$EXPECTED_HASH" = "$ACTUAL_HASH"',
-        '  elif [ "$TYPE" = "symlink" ]; then LINK_TARGET="$(/usr/libexec/PlistBuddy -c "Print :files:$INDEX:target" "$MANIFEST")"; case "$LINK_TARGET" in /*|..|../*|*/..|*/../*|*\\\\\\\\*) exit 1 ;; esac;',
+        '  elif [ "$TYPE" = "symlink" ]; then LINK_TARGET="$(/usr/libexec/PlistBuddy -c "Print :files:$INDEX:target" "$MANIFEST")"; safe_symlink_target "$REL" "$LINK_TARGET" || exit 1;',
         '  else exit 1; fi',
         '  INDEX=$((INDEX+1))',
         'done',
