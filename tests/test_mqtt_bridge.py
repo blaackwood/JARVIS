@@ -483,10 +483,12 @@ def test_discovered_device_suggestions_are_validated_before_local_import():
         "payload_on": "ON", "payload_off": "OFF",
         "state_on": "ON", "state_off": "OFF",
     }
-    bridge = MQTTBridge(env=_env({}))
+    bridge = MQTTBridge(env=_env())
+    registered_before = dict(bridge.devices)
     candidate = json.dumps({"discovered_lamp": suggestion})
-    assert bridge.devices == {}
+    assert bridge.devices == registered_before
     assert _parse_devices(candidate)["discovered_lamp"].controllable is True
+    assert bridge.devices == registered_before
     unsafe = dict(suggestion, command_topic="devices/+/set")
     with pytest.raises(MQTTBridgeError):
         _parse_devices(json.dumps({"unsafe": unsafe}))
