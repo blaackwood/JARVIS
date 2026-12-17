@@ -10,6 +10,7 @@ import ipaddress
 import json
 import os
 import re
+import ssl
 import time
 import urllib.error
 import urllib.parse
@@ -17,6 +18,8 @@ import urllib.request
 
 
 _ENTITY_RE = re.compile(r"^[a-z_]+\.[a-zA-Z0-9_]+$")
+_AREA_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+_AREA_CONTROL_DOMAINS = frozenset({"light", "switch", "climate", "fan", "media_player"})
 SUPPORTED_ENTITY_DOMAINS = frozenset({
     "binary_sensor", "climate", "fan", "light", "media_player", "sensor", "switch",
 })
@@ -131,7 +134,7 @@ def _validate_service(domain: str, service: str, entity_id: str, data: dict | No
 
 class HomeAssistantClient:
     def __init__(self, base_url: str | None = None, token: str | None = None,
-                 timeout: float = 6.0, opener=None):
+                 timeout: float = 6.0, opener=None, websocket_factory=None):
         if base_url is not None:
             raw_url = base_url
         elif "JARVIS_HOME_ASSISTANT_URL" in os.environ:
@@ -158,6 +161,7 @@ class HomeAssistantClient:
             self.token = ""
         self.timeout = max(1.0, min(20.0, float(timeout)))
         self._opener = opener or urllib.request.urlopen
+        self._websocket_factory = websocket_factory
 
     @property
     def configured(self) -> bool:
@@ -248,6 +252,252 @@ class HomeAssistantClient:
             if len(out) >= max_items:
                 break
         return out
+
+    def _websocket_command(self, command: dict):
+        """Run one authenticated Home Assistant WebSocket command and close cleanly."""
+        if not self.configured:
+            raise HomeAssistantError("Home Assistant is not configured.")
+        parsed = urllib.parse.urlsplit(self.base_url)
+        scheme = "wss" if parsed.scheme == "https" else "ws"
+        path = parsed.path.rstrip("/") + "/api/websocket"
+        ws_url = urllib.parse.urlunsplit((scheme, parsed.netloc, path, "", ""))
+        connection = None
+        try:
+            factory = self._websocket_factory
+            if factory is None:
+                try:
+                    import websocket
+                except ImportError:
+                    raise HomeAssistantError(
+                        "Home Assistant room discovery needs the websocket-client dependency. Reinstall JARVIS dependencies."
+                    ) from None
+                factory = websocket.create_connection
+            kwargs = {"timeout": self.timeout}
+            if scheme == "wss":
+                kwargs["sslopt"] = {"context": ssl.create_default_context()}
+            connection = factory(ws_url, **kwargs)
+
+            required = json.loads(connection.recv())
+            if required.get("type") != "auth_required":
+                raise HomeAssistantError("Home Assistant WebSocket did not request authentication.")
+            connection.send(json.dumps({
+                "type": "auth", "access_token": self.token,
+            }))
+            auth = json.loads(connection.recv())
+            if auth.get("type") != "auth_ok":
+                raise HomeAssistantError("Home Assistant rejected WebSocket authentication.")
+
+            message = dict(command)
+            message["id"] = 1
+            connection.send(json.dumps(message))
+            response = json.loads(connection.recv())
+            if response.get("id") != 1 or response.get("type") != "result":
+                raise HomeAssistantError("Home Assistant returned an unexpected WebSocket response.")
+            if response.get("success") is not True:
+                error = response.get("error") if isinstance(response.get("error"), dict) else {}
+                detail = str(error.get("message") or error.get("code") or "request rejected")
+                raise HomeAssistantError("Home Assistant WebSocket request failed: " + detail[:180])
+            return response.get("result")
+        except HomeAssistantError:
+            raise
+        except Exception as exc:
+            raise HomeAssistantError(
+                f"Home Assistant WebSocket request failed: {type(exc).__name__}: {str(exc)[:150]}"
+            ) from None
+        finally:
+            if connection is not None:
+                try:
+                    connection.close()
+                except Exception:
+                    pass
+
+    def list_areas(self, limit: int = 100) -> list[dict]:
+        """Read Home Assistant areas without changing its registry."""
+        rows = self._websocket_command({"type": "config/area_registry/list"})
+        if not isinstance(rows, list):
+            raise HomeAssistantError("Home Assistant returned an unexpected area registry.")
+        out = []
+        seen = set()
+        max_items = max(1, min(200, int(limit)))
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            area_id = str(row.get("area_id") or row.get("id") or "").strip()
+            name = " ".join(str(row.get("name") or "").split())
+            if not _AREA_ID_RE.fullmatch(area_id) or not name or area_id in seen:
+                continue
+            if len(out) >= max_items:
+                raise HomeAssistantError(
+                    f"Home Assistant has more than {max_items} rooms; narrow the discovery request."
+                )
+            seen.add(area_id)
+            out.append({
+                "area_id": area_id,
+                "name": name[:100],
+                "floor_id": str(row.get("floor_id") or "")[:64],
+            })
+        return out
+
+    def list_area_entities(self, area_id: str, limit: int = 100) -> list[dict]:
+        """Resolve an area to live, supported entities; never changes devices."""
+        area_id = str(area_id or "").strip()
+        areas = self.list_areas(limit=200)
+        area = next((row for row in areas if row["area_id"] == area_id), None)
+        if area is None:
+            raise HomeAssistantError("Choose a room discovered from the configured Home Assistant instance.")
+        expanded = self._websocket_command({
+            "type": "extract_from_target",
+            "target": {"area_id": [area_id]},
+            "expand_group": True,
+        })
+        if not isinstance(expanded, dict):
+            raise HomeAssistantError("Home Assistant returned an unexpected room expansion.")
+        if area_id in (expanded.get("missing_areas") or []):
+            raise HomeAssistantError("The selected Home Assistant room no longer exists.")
+        ids = expanded.get("referenced_entities")
+        if not isinstance(ids, list):
+            raise HomeAssistantError("Home Assistant did not return the room's entity list.")
+        selected = {str(item) for item in ids if isinstance(item, str) and _ENTITY_RE.fullmatch(item)}
+        if not selected:
+            return []
+        states = self._request("/api/states")
+        if not isinstance(states, list):
+            raise HomeAssistantError("Home Assistant returned an unexpected state list.")
+        out = []
+        max_items = max(1, min(200, int(limit)))
+        for row in states:
+            if not isinstance(row, dict):
+                continue
+            entity_id = str(row.get("entity_id") or "")
+            domain = entity_id.partition(".")[0]
+            if entity_id not in selected or domain not in SUPPORTED_ENTITY_DOMAINS:
+                continue
+            if len(out) >= max_items:
+                raise HomeAssistantError(
+                    f"This room has more than {max_items} supported entities; narrow the room before continuing."
+                )
+            attrs = row.get("attributes") if isinstance(row.get("attributes"), dict) else {}
+            out.append({
+                "entity_id": entity_id,
+                "domain": domain,
+                "name": str(attrs.get("friendly_name") or entity_id)[:120],
+                "state": str(row.get("state") or "unknown")[:120],
+                "area_name": area["name"],
+                "controllable": domain in _AREA_CONTROL_DOMAINS,
+            })
+        return out
+
+    def control_area(self, area_id: str, domain: str, service: str,
+                     data: dict | None = None, *, max_entities: int = 30,
+                     expected_entities: list[str] | None = None) -> dict:
+        """Apply one allow-listed service to one domain in a discovered room."""
+        domain = str(domain or "").strip().lower()
+        service = str(service or "").strip().lower()
+        if domain not in _AREA_CONTROL_DOMAINS:
+            raise HomeAssistantError("JARVIS area control is limited to lights, switches, climate, fans and media players.")
+        if service not in _SERVICES.get(domain, {}):
+            raise HomeAssistantError("That service is not enabled for room control.")
+        validated = _validate_service(
+            domain, service, f"{domain}.jarvis_area_preflight",
+            data if isinstance(data, dict) else {},
+        )
+        clean_data = {key: value for key, value in validated.items() if key != "entity_id"}
+        rows = self.list_area_entities(area_id, limit=200)
+        targets = [
+            row["entity_id"] for row in rows
+            if row.get("controllable") and row.get("domain") == domain
+        ]
+        if not targets:
+            raise HomeAssistantError(f"No controllable {domain} entities were found in that room.")
+        if expected_entities is not None:
+            expected = sorted({
+                str(item) for item in expected_entities
+                if isinstance(item, str) and _ENTITY_RE.fullmatch(item)
+            })
+            if sorted(targets) != expected:
+                raise HomeAssistantError(
+                    "The room's device list changed after confirmation was requested. Nothing was executed; review the room again."
+                )
+        cap = max(1, min(30, int(max_entities)))
+        if len(targets) > cap:
+            raise HomeAssistantError(
+                f"This room contains {len(targets)} matching devices, above the {cap}-device safety limit. Narrow the request."
+            )
+
+        # Validate climate capabilities for every target before the first
+        # physical command. A room request must not change only the devices
+        # that happen to support a mode while silently skipping the rest.
+        if domain == "climate":
+            option_fields = {
+                "hvac_mode": "hvac_modes",
+                "fan_mode": "fan_modes",
+                "swing_mode": "swing_modes",
+                "preset_mode": "preset_modes",
+            }
+            for entity_id in targets:
+                state = self.get_state(entity_id)
+                attrs = state.get("attributes") or {}
+                for requested_field, supported_field in option_fields.items():
+                    requested = clean_data.get(requested_field)
+                    if requested is None:
+                        continue
+                    supported = attrs.get(supported_field)
+                    if not isinstance(supported, (list, tuple)) or not any(
+                        str(value).casefold() == str(requested).casefold()
+                        for value in supported
+                    ):
+                        choices = ", ".join(str(value) for value in supported[:12]) if isinstance(supported, (list, tuple)) else "not reported"
+                        raise HomeAssistantError(
+                            f"{entity_id} does not support {requested_field} '{requested}'. Supported values: {choices}."
+                        )
+                for key in ("temperature", "target_temp_high", "target_temp_low"):
+                    if key not in clean_data:
+                        continue
+                    value = float(clean_data[key])
+                    minimum = attrs.get("min_temp")
+                    maximum = attrs.get("max_temp")
+                    if minimum is not None and value < float(minimum):
+                        raise HomeAssistantError(f"{entity_id} has a minimum of {minimum}; {key} is too low.")
+                    if maximum is not None and value > float(maximum):
+                        raise HomeAssistantError(f"{entity_id} has a maximum of {maximum}; {key} is too high.")
+
+        results = []
+        for entity_id in targets:
+            try:
+                result = self.call_service_verified(
+                    domain, service, entity_id, clean_data,
+                )
+                results.append({
+                    "entity_id": entity_id,
+                    "accepted": bool(result.get("accepted")),
+                    "verified": bool(result.get("verified")),
+                    "state": result.get("state"),
+                    "expected": result.get("expected") or {},
+                    "error": str(result.get("verification_error") or "")[:180],
+                })
+            except (HomeAssistantError, TypeError, ValueError) as exc:
+                results.append({
+                    "entity_id": entity_id,
+                    "accepted": False,
+                    "verified": False,
+                    "state": None,
+                    "expected": {},
+                    "error": str(exc)[:180],
+                })
+        accepted = any(row["accepted"] for row in results)
+        verified = bool(results) and all(row["verified"] for row in results)
+        return {
+            "accepted": accepted,
+            "verified": verified,
+            "area_id": area_id,
+            "area_name": rows[0].get("area_name") if rows else area_id,
+            "domain": domain,
+            "service": service,
+            "target_count": len(targets),
+            "results": results,
+            "verification_error": "" if verified else
+                "The request was not confirmed for every device in the room; inspect the per-device results.",
+        }
 
     def list_alexa_targets(self, limit: int = 50) -> list[dict]:
         """List only Alexa Devices Speak/Announce notify entities."""

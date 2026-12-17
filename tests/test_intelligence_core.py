@@ -945,7 +945,7 @@ def test_hibernated_mission_worker_is_strictly_read_only(tmp_path):
         "disk_usage", "find", "info", "largest", "list", "read"
     ]
     assert declarations["home_assistant"]["parameters"]["properties"]["action"]["enum"] == [
-        "alexa_targets", "discover", "get", "list", "status"
+        "alexa_targets", "area_entities", "areas", "discover", "get", "list", "status"
     ]
     assert declarations["mqtt_control"]["parameters"]["properties"]["action"]["enum"] == [
         "discover", "get", "list", "status"
@@ -1338,3 +1338,398 @@ def test_home_assistant_alexa_actions_return_untrusted_targets_and_unverified_de
     })
     assert result.startswith("status=unverified action=alexa_announcement")
     assert "NOT confirmed" in result
+
+
+def test_home_assistant_websocket_area_discovery_and_entity_expansion_are_read_only():
+    batches = [
+        [
+            {"type": "auth_required"},
+            {"type": "auth_ok"},
+            {"id": 1, "type": "result", "success": True, "result": [
+                {"area_id": "living_room", "name": "Living Room", "floor_id": "ground_floor"}
+            ]},
+        ],
+        [
+            {"type": "auth_required"},
+            {"type": "auth_ok"},
+            {"id": 1, "type": "result", "success": True, "result": [
+                {"area_id": "living_room", "name": "Living Room", "floor_id": "ground_floor"}
+            ]},
+        ],
+        [
+            {"type": "auth_required"},
+            {"type": "auth_ok"},
+            {"id": 1, "type": "result", "success": True, "result": {
+                "referenced_entities": [
+                    "light.living_room", "climate.living_room", "sensor.room_temperature",
+                    "media_player.living_room", "lock.front_door", "alarm_control_panel.home",
+                ],
+                "referenced_devices": ["device_123"],
+                "referenced_areas": ["living_room"],
+                "missing_areas": [],
+            }},
+        ],
+    ]
+    websocket_calls = []
+
+    class FakeWebSocket:
+        def __init__(self, messages):
+            self.messages = list(messages)
+            self.sent = []
+            self.closed = False
+
+        def recv(self):
+            return json.dumps(self.messages.pop(0))
+
+        def send(self, payload):
+            self.sent.append(json.loads(payload))
+
+        def close(self):
+            self.closed = True
+
+    sockets = []
+
+    def websocket_factory(url, **kwargs):
+        socket = FakeWebSocket(batches.pop(0))
+        sockets.append(socket)
+        websocket_calls.append((url, kwargs))
+        return socket
+
+    states = [
+        {"entity_id": "light.living_room", "state": "on",
+         "attributes": {"friendly_name": "Ceiling light"}},
+        {"entity_id": "climate.living_room", "state": "cool",
+         "attributes": {"friendly_name": "Living room AC"}},
+        {"entity_id": "sensor.room_temperature", "state": "24.5",
+         "attributes": {"friendly_name": "Room temperature"}},
+        {"entity_id": "media_player.living_room", "state": "paused",
+         "attributes": {"friendly_name": "Living room TV"}},
+        {"entity_id": "lock.front_door", "state": "locked",
+         "attributes": {"friendly_name": "Front door lock"}},
+        {"entity_id": "alarm_control_panel.home", "state": "armed_away",
+         "attributes": {"friendly_name": "Home alarm"}},
+    ]
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self, _limit):
+            return json.dumps(states).encode("utf-8")
+
+    client = HomeAssistantClient(
+        base_url="https://ha.example.test/house",
+        token="area-test-token",
+        opener=lambda request, timeout: Response(),
+        websocket_factory=websocket_factory,
+    )
+
+    areas = client.list_areas()
+    assert areas == [{
+        "area_id": "living_room", "name": "Living Room", "floor_id": "ground_floor"
+    }]
+    entities = client.list_area_entities("living_room")
+    assert {row["entity_id"] for row in entities} == {
+        "light.living_room", "climate.living_room", "sensor.room_temperature",
+        "media_player.living_room",
+    }
+    assert next(row for row in entities if row["entity_id"] == "sensor.room_temperature")["controllable"] is False
+    assert next(row for row in entities if row["entity_id"] == "light.living_room")["controllable"] is True
+    assert websocket_calls[0][0] == "wss://ha.example.test/house/api/websocket"
+    assert "sslopt" in websocket_calls[0][1]
+    assert sockets[0].sent[0] == {"type": "auth", "access_token": "area-test-token"}
+    assert sockets[1].sent[1] == {"type": "config/area_registry/list", "id": 1}
+    assert sockets[2].sent[1] == {
+        "type": "extract_from_target",
+        "target": {"area_id": ["living_room"]},
+        "expand_group": True,
+        "id": 1,
+    }
+    assert all(socket.closed for socket in sockets)
+
+
+def test_home_assistant_area_control_limits_domain_devices_and_verifies_each_target():
+    client = HomeAssistantClient(base_url="http://homeassistant.local:8123", token="area-token")
+    client.list_area_entities = lambda area_id, limit=100: [
+        {"entity_id": "light.ceiling", "domain": "light", "name": "Ceiling",
+         "area_name": "Bedroom", "controllable": True},
+        {"entity_id": "light.bedside", "domain": "light", "name": "Bedside",
+         "area_name": "Bedroom", "controllable": True},
+        {"entity_id": "climate.bedroom", "domain": "climate", "name": "Bedroom AC",
+         "area_name": "Bedroom", "controllable": True},
+        {"entity_id": "lock.front_door", "domain": "lock", "name": "Front door",
+         "area_name": "Bedroom", "controllable": False},
+    ]
+    calls = []
+
+    def verified(domain, service, entity_id, data):
+        calls.append((domain, service, entity_id, data))
+        return {
+            "accepted": True, "verified": True, "state": "off",
+            "expected": {"state": "off"},
+        }
+
+    client.call_service_verified = verified
+    result = client.control_area(
+        "bedroom", "light", "turn_off",
+        expected_entities=["light.ceiling", "light.bedside"],
+    )
+    assert result["accepted"] is True
+    assert result["verified"] is True
+    assert result["area_name"] == "Bedroom"
+    assert result["target_count"] == 2
+    assert [row[2] for row in calls] == ["light.ceiling", "light.bedside"]
+    assert all(row[0] == "light" and row[1] == "turn_off" for row in calls)
+
+
+def test_home_assistant_area_control_refuses_changed_targets_and_unsafe_domains():
+    client = HomeAssistantClient(base_url="http://homeassistant.local:8123", token="area-token")
+    client.list_area_entities = lambda area_id, limit=100: [
+        {"entity_id": "light.ceiling", "domain": "light", "name": "Ceiling",
+         "area_name": "Bedroom", "controllable": True},
+    ]
+    calls = []
+    client.call_service_verified = lambda *args: calls.append(args) or {
+        "accepted": True, "verified": True
+    }
+    with pytest.raises(HomeAssistantError, match="device list changed"):
+        client.control_area(
+            "bedroom", "light", "turn_off",
+            expected_entities=["light.ceiling", "light.bedside"],
+        )
+    with pytest.raises(HomeAssistantError, match="limited"):
+        client.control_area("bedroom", "lock", "lock")
+    assert calls == []
+
+
+def test_home_assistant_area_control_enforces_device_cap_before_acting():
+    client = HomeAssistantClient(base_url="http://homeassistant.local:8123", token="area-token")
+    client.list_area_entities = lambda area_id, limit=100: [
+        {"entity_id": f"light.room_{index}", "domain": "light",
+         "area_name": "Room", "controllable": True}
+        for index in range(3)
+    ]
+    calls = []
+    client.call_service_verified = lambda *args: calls.append(args) or {
+        "accepted": True, "verified": True
+    }
+    with pytest.raises(HomeAssistantError, match="above the 2-device safety limit"):
+        client.control_area("room", "light", "turn_off", max_entities=2)
+    assert calls == []
+
+
+def test_home_assistant_room_controls_require_physical_device_confirmation():
+    assert classify_action("home_assistant", {
+        "action": "areas",
+    }) == "read_only"
+    assert classify_action("home_assistant", {
+        "action": "area_entities", "area_id": "bedroom",
+    }) == "read_only"
+    assert classify_action("home_assistant", {
+        "action": "area_control", "area_id": "bedroom",
+        "domain": "light", "service": "turn_off",
+    }) == "physical_device_control"
+    assert classify_action("home_assistant", {
+        "action": "area_control", "area_id": "bedroom",
+        "domain": "lock", "service": "unlock",
+    }) == "unknown_high_impact"
+
+
+def test_home_assistant_area_actions_are_read_only_in_hibernated_mission_worker(tmp_path):
+    registry = FakeRegistry()
+    tools = MissionTools(
+        tmp_path,
+        ["home_assistant"],
+        registry=registry,
+        worker_mode=True,
+    )
+    declaration = next(row for row in tools.declarations() if row["name"] == "home_assistant")
+    enum = declaration["parameters"]["properties"]["action"]["enum"]
+    assert "areas" in enum
+    assert "area_entities" in enum
+    assert "area_control" not in enum
+
+
+def test_home_assistant_action_area_control_reports_per_device_verification(monkeypatch):
+    import importlib
+    action_module = importlib.import_module("actions.home_assistant")
+
+    class FakeClient:
+        def control_area(self, area_id, domain, service, data, expected_entities):
+            assert area_id == "bedroom"
+            assert domain == "light"
+            assert service == "turn_off"
+            assert expected_entities == ["light.ceiling"]
+            return {
+                "accepted": True, "verified": True,
+                "area_id": area_id, "area_name": "Bedroom",
+                "domain": domain, "service": service, "target_count": 1,
+                "results": [{"entity_id": "light.ceiling", "accepted": True, "verified": True}],
+            }
+
+    monkeypatch.setattr(action_module, "HomeAssistantClient", FakeClient)
+    result = action_module.home_assistant({
+        "action": "area_control",
+        "area_id": "bedroom",
+        "domain": "light",
+        "service": "turn_off",
+        "_jarvis_area_expected_entities": ["light.ceiling"],
+    })
+    assert result.startswith("status=done action=home_assistant_area")
+    assert "Bedroom" in result
+
+
+def test_home_assistant_area_climate_preflights_all_devices_before_any_command():
+    client = HomeAssistantClient(base_url="http://homeassistant.local:8123", token="area-token")
+    client.list_area_entities = lambda area_id, limit=100: [
+        {"entity_id": "climate.bedroom", "domain": "climate", "name": "Bedroom AC",
+         "area_name": "Bedroom", "controllable": True},
+        {"entity_id": "climate.office", "domain": "climate", "name": "Office AC",
+         "area_name": "Bedroom", "controllable": True},
+    ]
+    states = {
+        "climate.bedroom": {
+            "state": "cool",
+            "attributes": {
+                "hvac_modes": ["off", "cool", "heat"],
+                "min_temp": 16, "max_temp": 30,
+            },
+        },
+        "climate.office": {
+            "state": "cool",
+            "attributes": {
+                "hvac_modes": ["off", "cool"],
+                "min_temp": 18, "max_temp": 28,
+            },
+        },
+    }
+    client.get_state = lambda entity_id: states[entity_id]
+    commands = []
+    client.call_service_verified = lambda *args: commands.append(args) or {
+        "accepted": True, "verified": True,
+    }
+    with pytest.raises(HomeAssistantError, match="climate.office does not support hvac_mode"):
+        client.control_area(
+            "bedroom", "climate", "set_hvac_mode", {"hvac_mode": "heat"},
+        )
+    assert commands == []
+
+
+def test_home_assistant_area_climate_preflights_temperature_range_for_all_devices():
+    client = HomeAssistantClient(base_url="http://homeassistant.local:8123", token="area-token")
+    client.list_area_entities = lambda area_id, limit=100: [
+        {"entity_id": "climate.bedroom", "domain": "climate",
+         "area_name": "Bedroom", "controllable": True},
+        {"entity_id": "climate.office", "domain": "climate",
+         "area_name": "Bedroom", "controllable": True},
+    ]
+    states = {
+        "climate.bedroom": {"state": "cool", "attributes": {"min_temp": 16, "max_temp": 30}},
+        "climate.office": {"state": "cool", "attributes": {"min_temp": 18, "max_temp": 28}},
+    }
+    client.get_state = lambda entity_id: states[entity_id]
+    commands = []
+    client.call_service_verified = lambda *args: commands.append(args) or {
+        "accepted": True, "verified": True,
+    }
+    with pytest.raises(HomeAssistantError, match="climate.office has a minimum of 18"):
+        client.control_area(
+            "bedroom", "climate", "set_temperature", {"temperature": 17},
+        )
+    assert commands == []
+
+
+def test_home_assistant_room_control_confirmation_previews_exact_targets_and_aborts_if_room_changes(monkeypatch):
+    import importlib
+    from core.action_loader import ActionRecord, ActionRegistry
+    from core import authorization, confirm
+
+    action_module = importlib.import_module("actions.home_assistant")
+    current = {
+        "rows": [{
+            "entity_id": "light.ceiling",
+            "domain": "light",
+            "name": "Ceiling light",
+            "area_name": "Bedroom",
+            "controllable": True,
+        }],
+        "commands": [],
+    }
+
+    class FakeClient(HomeAssistantClient):
+        def __init__(self):
+            super().__init__(
+                base_url="http://homeassistant.local:8123",
+                token="room-confirmation-test",
+            )
+
+        def list_areas(self, limit=100):
+            return [{"area_id": "bedroom", "name": "Bedroom", "floor_id": "upstairs"}]
+
+        def list_area_entities(self, area_id, limit=100):
+            return list(current["rows"])
+
+        def call_service_verified(self, domain, service, entity_id, data):
+            current["commands"].append((domain, service, entity_id, data))
+            return {"accepted": True, "verified": True, "state": "off"}
+
+    monkeypatch.setattr(action_module, "HomeAssistantClient", FakeClient)
+    monkeypatch.setattr(authorization, "authorize", lambda *_args: ("physical_device_control", "confirm"))
+    monkeypatch.setattr(authorization, "record", lambda *_args: None)
+    monkeypatch.setattr(confirm, "pending_title", lambda: "")
+    pending = {}
+    monkeypatch.setattr(
+        confirm, "request",
+        lambda **kwargs: pending.update(kwargs) or "CONFIRMATION_PENDING",
+    )
+
+    record = ActionRecord(
+        name="home_assistant",
+        handler=action_module.home_assistant,
+        valid=True,
+    )
+    registry = ActionRegistry({"home_assistant": record}, logger=lambda *_args: None)
+    parameters = {
+        "action": "area_control",
+        "area_id": "bedroom",
+        "domain": "light",
+        "service": "turn_off",
+    }
+    result = registry.run("home_assistant", parameters, {})
+
+    assert result == "CONFIRMATION_PENDING"
+    assert pending["wait_for_result"] is True
+    assert "Bedroom" in pending["detail"]
+    assert "Ceiling light (light.ceiling)" in pending["detail"]
+    assert parameters["_jarvis_area_expected_entities"] == ["light.ceiling"]
+    assert current["commands"] == []
+
+    # The second device appears after the human has seen and approved the
+    # preview. The handler must compare membership and abort before publishing.
+    current["rows"].append({
+        "entity_id": "light.bedside",
+        "domain": "light",
+        "name": "Bedside lamp",
+        "area_name": "Bedroom",
+        "controllable": True,
+    })
+    final = pending["run"]()
+    assert "device list changed after confirmation" in final
+    assert current["commands"] == []
+
+
+def test_home_assistant_area_control_rejects_invalid_payload_before_room_lookup():
+    client = HomeAssistantClient(
+        base_url="http://homeassistant.local:8123",
+        token="area-token",
+    )
+    lookups = []
+    client.list_area_entities = lambda *args, **kwargs: lookups.append(args) or []
+    with pytest.raises(HomeAssistantError, match="brightness_pct must be between"):
+        client.control_area(
+            "bedroom", "light", "turn_on", {"brightness_pct": 140},
+        )
+    assert lookups == []

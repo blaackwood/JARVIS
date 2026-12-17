@@ -25,6 +25,47 @@ def home_assistant(parameters: dict, player=None) -> str:
                 limit=max(1, min(100, int(args.get("limit") or 50))),
             )
             return outcome.untrusted("home-assistant-entities", json.dumps(rows, ensure_ascii=False))
+        if action == "areas":
+            rows = client.list_areas(limit=max(1, min(200, int(args.get("limit") or 100))))
+            return outcome.untrusted("home-assistant-areas", json.dumps(rows, ensure_ascii=False))
+        if action == "area_entities":
+            rows = client.list_area_entities(
+                area_id=str(args.get("area_id") or ""),
+                limit=max(1, min(200, int(args.get("limit") or 100))),
+            )
+            return outcome.untrusted("home-assistant-area-entities", json.dumps(rows, ensure_ascii=False))
+        if action == "area_control":
+            result = client.control_area(
+                area_id=str(args.get("area_id") or ""),
+                domain=str(args.get("domain") or ""),
+                service=str(args.get("service") or ""),
+                data=args.get("data") if isinstance(args.get("data"), dict) else {},
+                expected_entities=(
+                    args.get("_jarvis_area_expected_entities")
+                    if isinstance(args.get("_jarvis_area_expected_entities"), list) else None
+                ),
+            )
+            observation = outcome.untrusted(
+                "home-assistant-area-control-results",
+                json.dumps(result.get("results") or [], ensure_ascii=False),
+            )
+            facts = {
+                "accepted": bool(result.get("accepted")),
+                "verified": bool(result.get("verified")),
+                "area_id": result.get("area_id"),
+                "area_name": result.get("area_name"),
+                "domain": result.get("domain"),
+                "service": result.get("service"),
+                "target_count": result.get("target_count"),
+                "device_results": observation,
+            }
+            if result.get("verified"):
+                return outcome.done("home_assistant_area", **facts)
+            return outcome.unverified(
+                "home_assistant_area",
+                str(result.get("verification_error") or "The room command was not confirmed for every device."),
+                **facts,
+            )
         if action == "alexa_targets":
             rows = client.list_alexa_targets(
                 limit=max(1, min(100, int(args.get("limit") or 50))),
@@ -79,7 +120,7 @@ def home_assistant(parameters: dict, player=None) -> str:
                 str(result.get("verification_error") or "Home Assistant accepted the service, but the device state could not be confirmed."),
                 **facts,
             )
-        return "Invalid action. Use status, discover, list, get, call, alexa_targets or announce."
+        return "Invalid action. Use status, discover, list, get, call, areas, area_entities, area_control, alexa_targets or announce."
     except (HomeAssistantError, TypeError, ValueError) as exc:
         return f"Home Assistant action failed: {exc}"
 
@@ -88,21 +129,24 @@ TOOL = {
     "name": "home_assistant",
     "description": (
         "Connect to the user's configured Home Assistant instance using the IoT workspace settings or legacy environment overrides. "
-        "action=status checks setup; discover lists supported device entities read-only; list shows states, optionally filtered by domain; "
-        "get reads one entity. action=call controls only allow-listed services on lights, switches, climate devices, "
-        "media players and fans. For climate devices, JARVIS supports target temperature, HVAC mode, fan mode, swing mode, presets, "
-        "and on/off where the entity reports those capabilities; it validates requested modes against that device's own supported options "
-        "and temperature limits. Physical-device actions require per-action HUD confirmation and report done only after state feedback matches. "
-        "action=alexa_targets lists only discovered Alexa Speak/Announce notification entities. action=announce sends plain text to one of those "
-        "targets after confirmation; accepted delivery is reported unverified because audio playback cannot be confirmed. "
-        "Alexa Devices must first be configured in Home Assistant. Locks, alarms, covers, garage doors and arbitrary services are not exposed. "
-        "Credentials may come from the JARVIS IoT workspace or legacy environment overrides."
+        "action=status checks setup; discover lists supported device entities; list shows states; get reads one entity. "
+        "action=areas lists Home Assistant rooms read-only; action=area_entities lists supported live entities assigned to a room; "
+        "action=area_control applies one allow-listed service to one domain in a discovered room, with a 30-device limit and per-device verification. "
+        "Area controls are limited to lights, switches, climate devices, fans and media players; locks, alarms, covers, garage doors and other "
+        "safety-sensitive domains are excluded. For climate devices, JARVIS supports target temperature, HVAC mode, fan mode, swing mode, presets, "
+        "and on/off where the entity reports those capabilities; it validates requested modes against that device's own supported options and "
+        "temperature limits. Physical-device and room actions require per-action HUD confirmation and report done only after state feedback matches. "
+        "action=alexa_targets lists discovered Alexa Speak/Announce notification entities. action=announce sends sanitized plain text to one of those "
+        "targets after confirmation; delivery is reported unverified because audio playback cannot be confirmed. "
+        "Alexa Devices must first be configured in Home Assistant. Credentials may come from the JARVIS IoT workspace or legacy environment overrides."
     ),
     "parameters": {
         "type": "OBJECT",
         "properties": {
-            "action": {"type": "STRING", "enum": ["status", "discover", "list", "get", "call", "alexa_targets", "announce"]},
+            "action": {"type": "STRING", "enum": ["status", "discover", "list", "get", "call", "areas", "area_entities", "area_control", "alexa_targets", "announce"]},
             "domain": {"type": "STRING"},
+            "area_id": {"type": "STRING"},
+            "area_name": {"type": "STRING"},
             "entity_id": {"type": "STRING"},
             "service": {"type": "STRING"},
             "limit": {"type": "INTEGER"},
@@ -126,5 +170,5 @@ TOOL = {
     },
     "handler": home_assistant,
     "tier": "core",
-    "brief": "Read Home Assistant devices; control allow-listed lights, climate, media and fans; list Alexa speakers and send confirmed announcements.",
+    "brief": "Read Home Assistant devices and rooms; control allow-listed devices individually or by room after exact-target confirmation; announce through discovered Alexa speakers.",
 }

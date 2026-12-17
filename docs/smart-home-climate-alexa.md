@@ -58,3 +58,25 @@ JARVIS resolves the device name to the discovered entity ID, checks the device's
 ## Current boundary
 
 This integration adds JARVIS-side support; it does not install Home Assistant, pair an Echo, discover a user's Wi-Fi devices, or guarantee compatibility with an unknown AC model. Real device verification still requires a configured Home Assistant instance and an actual connected device. For IR, the adapter must be in range and have line of sight. Alexa target discovery and speech require the Home Assistant Alexa Devices integration and a supported Echo entity.
+
+
+## Room-aware grouped control
+
+JARVIS can read the rooms (areas) already configured in Home Assistant. It uses the authenticated Home Assistant WebSocket API to list the area registry and expand a selected area into its referenced entities. It then reads current states through the REST API. This is read-only discovery: JARVIS does not create rooms, move devices between rooms, change labels, or edit the Home Assistant registry.
+
+In **JARVIS > System Workspace > IoT**, select **DISCOVER ROOMS** and choose a room to inspect the supported entities assigned to it. The assistant can also list rooms and inspect a room by voice.
+
+For grouped commands, JARVIS allows one service on one device domain in one room per action. Supported domains are lights, switches, climate devices, fans, and media players. Sensors and binary sensors can be inspected but are never controlled by area commands. Locks, alarms, covers, garage doors, gates, and arbitrary domains remain excluded.
+
+Every grouped command is a physical-device action. Before the HUD asks for approval, JARVIS resolves the room and displays the exact devices that would be affected. After approval, it resolves the room again and refuses to execute if the target list has changed. A single group operation is limited to 30 matching devices. It then verifies each device separately and reports the overall action as complete only if every target reports the expected state. Partial completion is returned as unverified with per-device results; it is never described as full success.
+
+Examples:
+
+- "Desligue as luzes do quarto."
+- "Apague os interruptores da sala."
+- "Coloque os aparelhos de climatização do quarto em 22 graus."
+- "Pause os reprodutores de mídia da sala."
+
+One operation controls one domain only. A request such as "desligue tudo no quarto" must be resolved into specific device classes (for example, lights, switches, climate and fans) instead of being sent as a broad Home Assistant service that might affect unsupported or safety-sensitive equipment.
+
+Room discovery uses the Home Assistant WebSocket API. JARVIS includes the `websocket-client` dependency, authenticates with the same long-lived token held in the OS credential vault, verifies TLS for remote HTTPS connections, and closes the socket after each request.

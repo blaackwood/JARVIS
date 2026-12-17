@@ -39,6 +39,8 @@ class JARVISWorkspace(QWidget):
     mqtt_discovery_finished = pyqtSignal(object, str)
     home_assistant_test_finished = pyqtSignal(bool, str)
     home_assistant_discovery_finished = pyqtSignal(object, str)
+    home_assistant_areas_finished = pyqtSignal(object, str)
+    home_assistant_area_entities_finished = pyqtSignal(str, object, str)
 
     NAV = (
         ("overview", "OVERVIEW"),
@@ -72,6 +74,8 @@ class JARVISWorkspace(QWidget):
         self.mqtt_discovery_finished.connect(self._on_iot_mqtt_discovery_finished)
         self.home_assistant_test_finished.connect(self._on_home_assistant_test_finished)
         self.home_assistant_discovery_finished.connect(self._on_home_assistant_discovery_finished)
+        self.home_assistant_areas_finished.connect(self._on_home_assistant_areas_finished)
+        self.home_assistant_area_entities_finished.connect(self._on_home_assistant_area_entities_finished)
         self.setObjectName("JarvisSystemWorkspace")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -1593,6 +1597,26 @@ class JARVISWorkspace(QWidget):
         )
         ha_body.addWidget(self._iot_ha_entity_details)
 
+        room_card, room_body = self._section_card(
+            ha_body, "Rooms & grouped devices",
+            "Read the room assignments from Home Assistant. JARVIS can control one device type in a room by voice after showing the exact target list for confirmation.",
+        )
+        room_row = QHBoxLayout()
+        self._iot_ha_area_discover = self._action_button("DISCOVER ROOMS", CYAN, True)
+        self._iot_ha_area_discover.clicked.connect(self._iot_discover_home_assistant_areas)
+        room_row.addWidget(self._iot_ha_area_discover)
+        self._iot_ha_areas = QComboBox()
+        self._iot_ha_areas.setMinimumWidth(260)
+        self._iot_ha_areas.addItem("No rooms discovered yet", "")
+        self._iot_ha_areas.currentIndexChanged.connect(self._iot_show_home_assistant_area)
+        room_row.addWidget(self._iot_ha_areas, 1)
+        room_body.addLayout(room_row)
+        self._iot_ha_area_details = QPlainTextEdit()
+        self._iot_ha_area_details.setReadOnly(True)
+        self._iot_ha_area_details.setMaximumHeight(110)
+        self._iot_ha_area_details.setPlaceholderText("Discover rooms to inspect the devices assigned to each one.")
+        room_body.addWidget(self._iot_ha_area_details)
+
         watch_card, watch_body = self._section_card(
             ha_body, "Proactive alerts for Home Assistant",
             "Create persistent alerts from the selected entity. State conditions work for supported entities; numeric thresholds are available for sensor entities. Alerts notify JARVIS and never control the device.",
@@ -2245,6 +2269,104 @@ class JARVISWorkspace(QWidget):
                 self.home_assistant_discovery_finished.emit([], str(exc)[:220])
 
         threading.Thread(target=worker, daemon=True, name="jarvis-home-assistant-discovery").start()
+
+    def _iot_discover_home_assistant_areas(self):
+        url = self._iot_ha_url.text().strip()
+        token = self._iot_ha_token.text()
+        self._iot_ha_area_discover.setEnabled(False)
+        self._iot_ha_area_details.setPlainText(
+            "Reading the Home Assistant area registry. This request is read-only."
+        )
+
+        def worker():
+            try:
+                from core.intelligence.home_assistant import HomeAssistantClient
+                client = HomeAssistantClient(base_url=url or None, token=token or None)
+                rows = client.list_areas(limit=200)
+                self.home_assistant_areas_finished.emit(rows, "")
+            except Exception as exc:
+                self.home_assistant_areas_finished.emit([], str(exc)[:220])
+
+        threading.Thread(target=worker, daemon=True, name="jarvis-home-assistant-areas").start()
+
+    def _on_home_assistant_areas_finished(self, rows, error):
+        self._iot_ha_area_discover.setEnabled(True)
+        selected = self._iot_ha_areas.currentData()
+        self._iot_ha_areas.blockSignals(True)
+        self._iot_ha_areas.clear()
+        if error:
+            self._iot_ha_areas.addItem("Room discovery failed", "")
+            self._iot_ha_area_details.setPlainText("Room discovery error: " + str(error))
+            self._iot_ha_areas.blockSignals(False)
+            return
+
+        rows = rows if isinstance(rows, list) else []
+        self._iot_ha_areas.addItem("Select a room", "")
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            area_id = str(row.get("area_id") or "")
+            name = str(row.get("name") or area_id)
+            if area_id:
+                self._iot_ha_areas.addItem(name + "  ·  " + area_id, area_id)
+        if selected:
+            index = self._iot_ha_areas.findData(selected)
+            if index >= 0:
+                self._iot_ha_areas.setCurrentIndex(index)
+        self._iot_ha_areas.blockSignals(False)
+        self._iot_ha_area_details.setPlainText(
+            f"Discovered {len(rows)} Home Assistant room(s). Select one to inspect its supported entities. "
+            "This screen does not send device commands."
+        )
+        if self._iot_ha_areas.currentData():
+            self._iot_show_home_assistant_area()
+
+    def _iot_show_home_assistant_area(self, *_args):
+        area_id = str(self._iot_ha_areas.currentData() or "")
+        if not area_id:
+            self._iot_ha_area_details.setPlainText(
+                "Select a discovered room to inspect its devices."
+            )
+            return
+        url = self._iot_ha_url.text().strip()
+        token = self._iot_ha_token.text()
+        self._iot_ha_area_details.setPlainText(
+            f"Loading supported entities assigned to {self._iot_ha_areas.currentText()}…"
+        )
+
+        def worker():
+            try:
+                from core.intelligence.home_assistant import HomeAssistantClient
+                client = HomeAssistantClient(base_url=url or None, token=token or None)
+                rows = client.list_area_entities(area_id, limit=200)
+                self.home_assistant_area_entities_finished.emit(area_id, rows, "")
+            except Exception as exc:
+                self.home_assistant_area_entities_finished.emit(area_id, [], str(exc)[:220])
+
+        threading.Thread(
+            target=worker, daemon=True, name="jarvis-home-assistant-area-entities"
+        ).start()
+
+    def _on_home_assistant_area_entities_finished(self, area_id, rows, error):
+        if str(self._iot_ha_areas.currentData() or "") != str(area_id):
+            return
+        if error:
+            self._iot_ha_area_details.setPlainText(
+                "Could not inspect this room: " + str(error)
+            )
+            return
+        rows = rows if isinstance(rows, list) else []
+        lines = [
+            f"{row.get('name') or row.get('entity_id')}  ·  {row.get('domain')}  ·  "
+            f"{row.get('state') or 'unknown'}  ·  "
+            + ("controllable" if row.get("controllable") else "read-only")
+            for row in rows if isinstance(row, dict)
+        ]
+        self._iot_ha_area_details.setPlainText(
+            f"{len(rows)} supported entity(ies) in {self._iot_ha_areas.currentText()}. "
+            "Room control is available by voice and requires confirmation of the exact device list.\n"
+            + ("\n".join(lines) if lines else "No supported entities were found in this room.")
+        )
 
     def _on_home_assistant_discovery_finished(self, rows, error):
         self._iot_ha_discover_button.setEnabled(True)

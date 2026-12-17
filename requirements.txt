@@ -70,6 +70,7 @@ google-api-python-client     # gmail_control, calendar_control — OAuth
 google-auth-oauthlib         # gmail_control, calendar_control — OAuth
 tinytuya                     # home_assistant — Tuya / Smart Life bulbs
 paho-mqtt                    # MQTT device bridge
+websocket-client>=1.8,<2      # Home Assistant room/area registry and group expansion
 keyring>=25,<27               # MQTT/HA credentials — operating-system credential vault
 secretstorage>=3.3; sys_platform == "linux"  # Linux Secret Service backend for keyring
 openpyxl                     # excel_writer — spreadsheet output
