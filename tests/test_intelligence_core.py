@@ -279,8 +279,12 @@ def test_visual_snapshot_captures_once_and_sends_only_to_configured_model(monkey
 
 
 def test_perception_visual_request_is_explicit_and_does_not_persist(monkeypatch):
+    from core import desktop_access
     from core.intelligence import perception
 
+    # This test exercises the opt-in observation payload itself. The separate
+    # desktop-access suite verifies that the same request is rejected by default.
+    monkeypatch.setattr(desktop_access, "is_granted", lambda scope=None: True)
     monkeypatch.setattr(perception, "_system_metrics", lambda include_network=False: {
         "available": True, "network_requested": include_network,
     })
