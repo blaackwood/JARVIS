@@ -5,6 +5,13 @@ prefills the command field so the user can review and explicitly start it.
 """
 
 
+def visible_task_cards(tasks: list[dict]) -> list[dict]:
+    """Show live work when present; otherwise restore the three starter satellites."""
+    active = [task for task in tasks if int(task.get("st", 2)) < 2]
+    done = [task for task in tasks if int(task.get("st", 2)) == 2][:8]
+    return active + done if active else default_starter_tasks()
+
+
 def default_starter_tasks() -> list[dict]:
     return [
         {

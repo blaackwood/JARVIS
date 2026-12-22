@@ -2,6 +2,15 @@
 
 All notable changes to JARVIS are documented here.
 
+## [0.3.9] - 2026-12-22
+
+### Fixed
+- Keep the three original starter satellites visible whenever there is no queued or running background task, even if the history contains completed tasks.
+- Preserve the original galaxy, stars, colored accents and orbital task visual; no redesign of the Home hologram.
+
+### Added
+- Regression tests for the empty-state satellite cards and live-task replacement.
+
 ## [0.3.8] - 2026-12-22
 
 ### Added

@@ -50,7 +50,7 @@ def _mac_ui_trace(message):
     except Exception:
         pass
 
-from starter_tasks import default_starter_tasks
+from starter_tasks import default_starter_tasks, visible_task_cards
 
 PALETTE = [(130, 98, 255), (60, 255, 200), (255, 176, 64), (255, 100, 140), (120, 190, 255)]
 DAYN = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
@@ -983,9 +983,9 @@ class LiveSkin(NovoVisual):
                           "tag": ("Failed" if self._language == "en-US" else "Falhou") if stt == "failed" else ("Task" if self._language == "en-US" else "Tarefa"),
                           "due": stt.replace("_", " ") + (" · %.1f/%s min" % (used / 60.0, mins) if mins else ""),
                           "pr": 2 if stt == "failed" else (1 if col == 1 else 0), "st": col, "pg": pg})
-        done = [t for t in tasks if t["st"] == 2][:8]
-        self.tasks = ([t for t in tasks if t["st"] < 2] + done
-                      if tasks else default_starter_tasks())
+        # Starter satellites are the empty-state default. Completed historical
+        # tasks must not hide them when there is no queued/running work.
+        self.tasks = visible_task_cards(tasks)
         # rotinas
         routines = []
         try:
