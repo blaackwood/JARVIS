@@ -167,8 +167,9 @@ def _effective_state() -> dict:
         mode = str(get_policy().get("mode") or "observer")
     except Exception:
         mode = "observer"
-    allowed = set(scopes_for_mode(mode))
-    scopes = [scope for scope in state.get("scopes", ()) if scope in allowed]
+    # Keep status output in the same deliberate order as the selected mode.
+    granted = set(state.get("scopes", ()))
+    scopes = [scope for scope in scopes_for_mode(mode) if scope in granted]
     expiries = {
         key: value for key, value in (state.get("scope_expiries") or {}).items()
         if key in scopes
