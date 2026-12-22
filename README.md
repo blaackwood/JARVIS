@@ -70,8 +70,15 @@ JARVIS is designed to keep its background footprint low when the full desktop in
 ## See it in action
 
 <p align="center">
-  <img src="docs/media/screenshot-main.png" alt="JARVIS holographic desktop interface" width="80%">
+  <img src="docs/media/screenshot-main.png" alt="Updated JARVIS desktop interface with its live holographic galaxy core" width="80%">
 </p>
+
+<p align="center">
+  <img src="docs/media/screenshot-controls.png" alt="JARVIS quick controls" width="49%">
+  <img src="docs/media/screenshot-settings.png" alt="JARVIS system settings" width="49%">
+</p>
+
+<p align="center"><em>The updated desktop interface, quick controls and system configuration.</em></p>
 
 <p align="center">
   <img src="docs/media/demo-solar-system.gif" alt="JARVIS 3D solar system lesson" width="49%">

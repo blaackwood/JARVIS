@@ -71,8 +71,15 @@ O JARVIS foi projetado para manter baixo impacto quando a interface principal es
 ## Veja em ação
 
 <p align="center">
-  <img src="docs/media/screenshot-main.png" alt="Interface holográfica do JARVIS" width="80%">
+  <img src="docs/media/screenshot-main.png" alt="Interface atualizada do JARVIS com o núcleo holográfico da galáxia" width="80%">
 </p>
+
+<p align="center">
+  <img src="docs/media/screenshot-controls.png" alt="Controles rápidos do JARVIS" width="49%">
+  <img src="docs/media/screenshot-settings.png" alt="Configurações do sistema JARVIS" width="49%">
+</p>
+
+<p align="center"><em>A interface atualizada, os controles rápidos e a central de configurações.</em></p>
 
 <p align="center">
   <img src="docs/media/demo-solar-system.gif" alt="Aula 3D do sistema solar no JARVIS" width="49%">
