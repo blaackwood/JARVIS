@@ -13,6 +13,18 @@ from core.intelligence.watch_engine import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _autonomy_test_grant(tmp_path, monkeypatch):
+    from core import authorization, desktop_access, desktop_control
+    monkeypatch.setattr(authorization, "_POLICY_PATH", tmp_path / "authorization.json")
+    monkeypatch.setattr(authorization, "_AUDIT_PATH", tmp_path / "authorization-audit.jsonl")
+    monkeypatch.setattr(desktop_access, "_POLICY_PATH", tmp_path / "desktop-access.json")
+    monkeypatch.setattr(desktop_control, "_STOP_PATH", tmp_path / "desktop-control.json")
+    desktop_control.clear_emergency_stop("test_setup")
+    desktop_access.grant()
+    yield
+    desktop_control.clear_emergency_stop("test_teardown")
+
 def test_calendar_watch_triggers_with_event_details_and_persists(tmp_path):
     now = 10_000.0
     notifications = []

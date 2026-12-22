@@ -28,8 +28,15 @@ class ScreenConfirmationFocusTests(unittest.TestCase):
         record = ActionRecord(name="screen_perception", handler=self.handler,
                               valid=True)
         self.registry = ActionRegistry({"screen_perception": record}, logger=Mock())
+        # This suite isolates the screen confirmation/focus workflow; the
+        # separate desktop-autonomy tests cover permission and mode enforcement.
+        self._desktop_gate_patch = patch(
+            "core.desktop_access.requires_access", return_value=False
+        )
+        self._desktop_gate_patch.start()
 
     def tearDown(self):
+        self._desktop_gate_patch.stop()
         if confirm.pending_title():
             confirm.resolve(False)
         self.assertTrue(confirm.wait_for_workers(timeout=2.0))

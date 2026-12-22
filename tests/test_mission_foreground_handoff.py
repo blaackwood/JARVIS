@@ -2,9 +2,23 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from core.intelligence.mission_tools import MissionTools
 from core.tasks.engine import TaskEngine
 
+
+@pytest.fixture(autouse=True)
+def _autonomy_test_grant(tmp_path, monkeypatch):
+    from core import authorization, desktop_access, desktop_control
+    monkeypatch.setattr(authorization, "_POLICY_PATH", tmp_path / "authorization.json")
+    monkeypatch.setattr(authorization, "_AUDIT_PATH", tmp_path / "authorization-audit.jsonl")
+    monkeypatch.setattr(desktop_access, "_POLICY_PATH", tmp_path / "desktop-access.json")
+    monkeypatch.setattr(desktop_control, "_STOP_PATH", tmp_path / "desktop-control.json")
+    desktop_control.clear_emergency_stop("test_setup")
+    desktop_access.grant()
+    yield
+    desktop_control.clear_emergency_stop("test_teardown")
 
 class LiveRegistry:
     def __init__(self):

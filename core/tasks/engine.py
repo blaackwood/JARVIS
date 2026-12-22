@@ -115,6 +115,24 @@ _MISSION_WORKER_RULES = """
 """
 
 
+def _mission_block_reason() -> str:
+    """Return why an unattended desktop mission cannot run right now."""
+    try:
+        from core.desktop_control import is_stopped, current_mode
+        from core import desktop_access
+        if is_stopped():
+            return "The computer emergency stop is active."
+        mode = current_mode()
+        if mode not in {"autonomous", "full_access"}:
+            return "An unattended mission requires Aut\u00f4nomo or Acesso completo mode."
+        missing = desktop_access.missing_scopes(desktop_access.scopes_for_mode(mode))
+        if missing:
+            return "The selected autonomy permission expired or is incomplete: " + ", ".join(missing)
+    except Exception:
+        return "The desktop-autonomy permission could not be verified."
+    return ""
+
+
 def _title(text: str) -> str:
     text = " ".join(str(text or "").split())
     return text if len(text) <= 70 else text[:67].rstrip() + "…"
@@ -245,6 +263,16 @@ class TaskEngine:
         for t in self.store.all():
             if t.get("status") not in ("running", "pausing"):
                 continue
+            if t.get("agent") == "mission_commander":
+                blocked = _mission_block_reason()
+                if blocked:
+                    self.store.mutate(t["id"], lambda x, reason=blocked: x.update(
+                        status="paused", paused_at=self._clock(),
+                        pause_requested_at=0.0, resume_pending=False,
+                        resume_on_foreground=False, pause_reason=reason,
+                    ))
+                    self._event(t["id"], "state", "paused by desktop-autonomy policy: " + blocked)
+                    continue
             attempts = int(t.get("attempts") or 0) + 1
             if attempts > MAX_ATTEMPTS:
                 self._finish(t["id"], "failed",
@@ -269,6 +297,10 @@ class TaskEngine:
         profiles = self.agents()
         prof = profiles.get(str(agent or "").lower()) or profiles.get("general") \
             or next(iter(profiles.values()))
+        if getattr(prof, "name", "") == "mission_commander":
+            blocked = _mission_block_reason()
+            if blocked:
+                raise RuntimeError("MISSION_AUTONOMY_BLOCKED: " + blocked)
         now = self._clock()
         minutes = max(1, min(720, int(minutes or prof.minutes)))
         rounds = max(1, min(400, int(rounds or prof.rounds)))
@@ -369,6 +401,11 @@ class TaskEngine:
                 return True
             if task.get("status") != "paused":
                 return False
+            if task.get("agent") == "mission_commander":
+                blocked = _mission_block_reason()
+                if blocked:
+                    self.store.update(tid, pause_reason=blocked)
+                    return False
             foreground_handoff = bool(task.get("resume_on_foreground"))
             self.store.update(tid, status="queued", paused_at=0.0,
                               pause_requested_at=0.0, resume_pending=False,
@@ -389,6 +426,8 @@ class TaskEngine:
         user-paused tasks are left untouched.
         """
         resumed = []
+        if _mission_block_reason():
+            return resumed
         for task in self.store.all():
             if task.get("status") != "paused" or not task.get("resume_on_foreground"):
                 continue
@@ -537,6 +576,16 @@ class TaskEngine:
                     return
                 if t["status"] not in ("queued", "scheduled", "waiting_quota") or t["id"] in self._workers:
                     continue
+                if t.get("agent") == "mission_commander":
+                    blocked = _mission_block_reason()
+                    if blocked:
+                        self.store.update(
+                            t["id"], status="paused", paused_at=self._clock(),
+                            pause_reason=blocked, resume_pending=False,
+                            resume_on_foreground=False,
+                        )
+                        self._event(t["id"], "state", "paused by desktop-autonomy policy: " + blocked)
+                        continue
                 if now < float(t.get("not_before") or 0) or now < float(t.get("quota_until") or 0):
                     continue
                 self._flags[t["id"]] = {"cancel": False, "finish": bool(t.get("wrap_up")),
@@ -648,6 +697,11 @@ class TaskEngine:
                     self._finish(tid, "cancelled",
                                  cancel_reason="Jarvis was closed; unfinished work was cancelled.")
                 return
+            if task.get("agent") == "mission_commander":
+                blocked = _mission_block_reason()
+                if blocked:
+                    flags["pause"] = True
+                    self.store.update(tid, pause_reason=blocked)
             if flags.get("pause"):
                 self._pause_checkpoint(tid, flags)
                 return

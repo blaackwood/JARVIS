@@ -46,6 +46,8 @@ def _max_parallel() -> int:
 
 def ensure(player=None, action_registry=None):
     global _engine, _player, _action_registry
+    from core import desktop_control
+    stopped = desktop_control.is_stopped()
     with _lock:
         if player is not None:
             _player = player
@@ -73,7 +75,7 @@ def ensure(player=None, action_registry=None):
         # A hibernated Mission Commander may have parked at a foreground
         # handoff. Only the live desktop attaches an ActionRegistry, so this
         # resumes those missions after their full interactive toolset exists.
-        if _action_registry is not None:
+        if _action_registry is not None and not stopped:
             resumed = _engine.resume_foreground_waiters()
             if resumed:
                 print(f"[Tasks] resumed {len(resumed)} mission(s) after foreground handoff")

@@ -1,6 +1,6 @@
-"""Global, listen-only macOS F4 microphone-mute shortcut.
+"""Global, listen-only macOS F4 mute and Escape emergency-stop shortcuts.
 
-The event tap observes only the F4 keycode and never suppresses, stores, or
+The event tap observes only the F4 and Escape keycodes and never suppresses, stores, or
 forwards keyboard input. macOS requires the user to grant Input Monitoring.
 """
 from __future__ import annotations
@@ -10,12 +10,18 @@ from typing import Callable
 
 
 class MacGlobalMuteHotkey:
-    """Watch only F4 system-wide and invoke on_press once per key press."""
+    """Watch F4 and optional Escape system-wide, once per physical key press."""
 
     _F4_KEYCODE = 118  # macOS virtual key code for the F4 function key.
+    _ESCAPE_KEYCODE = 53  # macOS virtual key code for Escape.
 
-    def __init__(self, on_press: Callable[[], None]):
+    def __init__(
+        self,
+        on_press: Callable[[], None],
+        on_escape: Callable[[], None] | None = None,
+    ):
         self._on_press = on_press
+        self._on_escape = on_escape
         self._stop = threading.Event()
         self._ready = threading.Event()
         self._thread: threading.Thread | None = None
@@ -25,6 +31,7 @@ class MacGlobalMuteHotkey:
         self._cf_run_loop = None
         self._callback = None
         self._key_down = False
+        self._escape_down = False
         self._scope = "window"
         self._failure_reason = ""
 
@@ -131,6 +138,7 @@ class MacGlobalMuteHotkey:
                 pass
         self._clear_native_refs()
         self._key_down = False
+        self._escape_down = False
         if self._scope == "global":
             self._scope = "window"
 
@@ -170,6 +178,7 @@ class MacGlobalMuteHotkey:
             self._ready.set()
         finally:
             self._key_down = False
+            self._escape_down = False
             if not self._stop.is_set():
                 self._scope = "window"
 
@@ -187,23 +196,31 @@ class MacGlobalMuteHotkey:
             if event_type not in (quartz.kCGEventKeyDown, quartz.kCGEventKeyUp):
                 return event
 
-            # Only F4's hardware keycode is read. No typed characters or
-            # any other key are inspected, stored, or transmitted.
+            # Read only these two hardware keycodes. No typed text or other
+            # keyboard input is inspected, stored, suppressed or transmitted.
             keycode = int(quartz.CGEventGetIntegerValueField(
                 event, quartz.kCGKeyboardEventKeycode
             ))
-            if keycode != self._F4_KEYCODE:
-                return event
-
-            if event_type == quartz.kCGEventKeyDown:
-                if not self._key_down:
-                    self._key_down = True
-                    try:
-                        self._on_press()
-                    except Exception:
-                        pass
-            else:
-                self._key_down = False
+            if keycode == self._F4_KEYCODE:
+                if event_type == quartz.kCGEventKeyDown:
+                    if not self._key_down:
+                        self._key_down = True
+                        try:
+                            self._on_press()
+                        except Exception:
+                            pass
+                else:
+                    self._key_down = False
+            elif keycode == self._ESCAPE_KEYCODE and self._on_escape is not None:
+                if event_type == quartz.kCGEventKeyDown:
+                    if not self._escape_down:
+                        self._escape_down = True
+                        try:
+                            self._on_escape()
+                        except Exception:
+                            pass
+                else:
+                    self._escape_down = False
         except Exception:
             # A listener fault must never suppress or interrupt physical input.
             pass

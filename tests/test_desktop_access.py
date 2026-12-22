@@ -75,7 +75,7 @@ def test_registry_blocks_desktop_actions_until_grant_and_allows_after(tmp_path):
     registry = ActionRegistry({"computer_control": record}, logger=lambda *_: None)
     with patches[0], patches[1], patches[2]:
         blocked = registry.run("computer_control", {"action": "click"})
-        assert "DESKTOP_ACCESS_REQUIRED" in blocked
+        assert "OBSERVER_MODE" in blocked
         assert calls == []
         desktop_access.grant()
         allowed = registry.run("computer_control", {"action": "click"})
@@ -83,7 +83,7 @@ def test_registry_blocks_desktop_actions_until_grant_and_allows_after(tmp_path):
         assert len(calls) == 1
 
 
-def test_full_grant_removes_repeated_code_execution_confirmation_only():
+def test_full_grant_does_not_silently_approve_code_execution():
     assert desktop_access.may_run_code_without_repeat_confirmation(
         "code_helper", "code_execution"
     ) is False
@@ -92,7 +92,7 @@ def test_full_grant_removes_repeated_code_execution_confirmation_only():
         patches = _patch_paths(root)
         with patches[0], patches[1], patches[2]:
             desktop_access.grant()
-            assert desktop_access.may_run_code_without_repeat_confirmation(
+            assert not desktop_access.may_run_code_without_repeat_confirmation(
                 "code_helper", "code_execution"
             )
             assert not desktop_access.may_run_code_without_repeat_confirmation(
@@ -167,7 +167,7 @@ def test_revoke_stops_active_focus_window_monitor(tmp_path):
 
 
 def test_screen_process_and_network_observation_are_blocked_without_grant():
-    with patch.object(desktop_access, "is_granted", return_value=False):
+    with patch.object(desktop_access, "has_scopes", return_value=False):
         for requested in (
             {"include_screen": True},
             {"include_screen_text": True},
@@ -178,14 +178,14 @@ def test_screen_process_and_network_observation_are_blocked_without_grant():
             try:
                 collect_snapshot(**requested)
             except PermissionError as exc:
-                assert "DESKTOP_ACCESS_REQUIRED" in str(exc)
+                assert "DESKTOP_SCOPE_REQUIRED" in str(exc)
             else:
                 raise AssertionError(f"observation bypassed the desktop grant: {requested}")
 
 
 def test_screen_process_and_network_observation_work_after_grant():
     with (
-        patch.object(desktop_access, "is_granted", return_value=True),
+        patch.object(desktop_access, "has_scopes", return_value=True),
         patch.object(perception, "_system_metrics", return_value={"cpu_percent": 3}),
         patch.object(perception, "_process_summary", return_value=[{"name": "app.exe"}]),
         patch.object(perception, "_screen_snapshot", return_value={"app": "Editor"}),

@@ -135,6 +135,31 @@ class MacGlobalMuteHotkeyTests(unittest.TestCase):
         )
         cf.CFMachPortInvalidate.assert_called_once()
 
+    def test_global_escape_triggers_emergency_callback_once_per_physical_press(self):
+        from core.global_mute import MacGlobalMuteHotkey
+
+        quartz, cf, captured = quartz_fakes()
+        escapes = []
+        with patch.dict(sys.modules, {"Quartz": quartz, "CoreFoundation": cf}):
+            listener = MacGlobalMuteHotkey(
+                lambda: None, on_escape=lambda: escapes.append("stop")
+            )
+            self.assertEqual(listener.start(), "global")
+            callback = captured["callback"]
+
+            callback(None, quartz.kCGEventKeyDown, {"keycode": 53}, None)
+            callback(None, quartz.kCGEventKeyDown, {"keycode": 53}, None)
+            callback(None, quartz.kCGEventKeyUp, {"keycode": 53}, None)
+            callback(None, quartz.kCGEventKeyDown, {"keycode": 53}, None)
+            callback(None, quartz.kCGEventKeyDown, {"keycode": 0}, None)
+            listener.stop()
+
+        self.assertEqual(escapes, ["stop", "stop"])
+        self.assertEqual(
+            captured["event_mask"],
+            (1 << quartz.kCGEventKeyDown) | (1 << quartz.kCGEventKeyUp),
+        )
+        cf.CFMachPortInvalidate.assert_called_once()
     def test_permission_denial_reports_input_monitoring_and_keeps_window_fallback(self):
         from core.global_mute import MacGlobalMuteHotkey
 

@@ -685,6 +685,14 @@ def computer_control(
     if not action:
         return "No action specified for computer_control."
 
+    try:
+        from core.desktop_control import is_stopped
+        read_only_actions = {"copy", "screenshot", "screen_find", "random_data", "user_data"}
+        if is_stopped() and action not in read_only_actions:
+            return "DESKTOP_EMERGENCY_STOP: computer input is paused. Resume explicitly before another action."
+    except Exception:
+        pass
+
     if player:
         # Terminal, not the HUD: the activity log is for the conversation and
         # for problems, not a receipt for every keystroke. See
@@ -781,9 +789,16 @@ def computer_control(
             return f"NOT_FOUND: visual target was not located: '{desc}'. No click was sent."
 
         if action == "wait":
-            secs = float(params.get("seconds", 1.0))
-            secs = min(secs, 30.0)
-            time.sleep(secs)
+            secs = max(0.0, min(float(params.get("seconds", 1.0)), 30.0))
+            deadline = time.monotonic() + secs
+            while time.monotonic() < deadline:
+                try:
+                    from core.desktop_control import is_stopped
+                    if is_stopped():
+                        return "DESKTOP_EMERGENCY_STOP: wait interrupted; no further input was sent."
+                except Exception:
+                    pass
+                time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
             return f"Waited {secs}s"
 
         if action == "clear_field":

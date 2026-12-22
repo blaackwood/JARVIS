@@ -217,14 +217,22 @@ def collect_snapshot(
     network details require the user's persistent full-desktop grant.
     """
     include_screen = bool(include_screen or include_screen_text or include_visual)
-    if include_screen or include_processes or include_network:
-        from core.desktop_access import is_granted
-        if not is_granted():
+    required_scopes = []
+    if include_screen:
+        required_scopes.append("screen_observation")
+    if include_processes or include_network:
+        required_scopes.append("processes")
+    if include_devices:
+        required_scopes.append("devices")
+    if required_scopes:
+        from core.desktop_access import has_scopes
+        if not has_scopes(required_scopes):
+            missing = [scope for scope in required_scopes if not has_scopes((scope,))]
             raise PermissionError(
-                "DESKTOP_ACCESS_REQUIRED: screen, process and network observations "
-                "require the user's persistent full-computer permission. Ask the user "
-                "to grant it with desktop_access(action='grant') and wait for the HUD "
-                "confirmation before retrying."
+                "DESKTOP_SCOPE_REQUIRED: this observation requires "
+                + ", ".join(missing)
+                + ". Ask the user to select the appropriate autonomy mode through "
+                "desktop_access(action='set_mode')."
             )
     snapshot = {
         "captured_at": datetime.now().astimezone().isoformat(timespec="seconds"),

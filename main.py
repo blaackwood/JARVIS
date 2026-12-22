@@ -1023,7 +1023,11 @@ class JarvisLive:
         self._action_registry = discover_actions(
             actions_dir=_base_dir / "actions",
             reserved_names=_inline_names,
-            logger=lambda msg: print(f"[Actions] {msg}"),
+            logger=lambda msg: (
+                print(f"[Actions] {msg}"),
+                self.ui._log_sig.emit(msg)
+                if str(msg).startswith("SYS: JARVIS computer control") else None,
+            ),
         )
 
         # Plugins must not collide with either an inline tool or a discovered action.
@@ -2906,9 +2910,14 @@ class JarvisLive:
             return f"PERCEPTION_STREAM_FAILED: {exc}"
 
         if config.mode == "screen":
-            from core import desktop_access
-            if not desktop_access.is_granted():
-                return desktop_access.access_required_message()
+            from core import desktop_access, desktop_control
+            if desktop_control.is_stopped():
+                return "DESKTOP_EMERGENCY_STOP: resume computer control before starting screen perception."
+            if not desktop_access.has_scopes(("screen_observation",)):
+                return (
+                    "DESKTOP_SCOPE_REQUIRED: screen perception requires the screen_observation scope. "
+                    "Select Observer or a higher autonomy mode through desktop_access(action='set_mode')."
+                )
 
         loop = asyncio.get_running_loop()
         session = self.session
@@ -2925,14 +2934,18 @@ class JarvisLive:
             )
 
         if config.mode == "screen":
-            from core.desktop_access import is_granted
-            if not is_granted():
+            from core import desktop_access, desktop_control
+            if desktop_control.is_stopped() or not desktop_access.has_scopes(("screen_observation",)):
                 return (
-                    "DESKTOP_ACCESS_REVOKED: screen access was removed while the "
-                    "initial frame was being captured. No stream was started."
+                    "DESKTOP_ACCESS_REVOKED_OR_STOPPED: screen permission was removed "
+                    "or emergency stop was activated during initial capture. No stream was started."
                 )
 
         stop_event = asyncio.Event()
+        if config.mode == "screen":
+            from core.desktop_control import begin_operation
+            if not begin_operation("screen_perception_stream"):
+                return "DESKTOP_EMERGENCY_STOP: the screen stream was not started."
         self._perception_stream_stop = stop_event
         self._perception_stream_mode = config.mode
         self._perception_stream_session = session
@@ -3006,20 +3019,26 @@ class JarvisLive:
                 and time.monotonic() - started < config.max_duration_seconds
             ):
                 if config.mode == "screen":
-                    from core.desktop_access import is_granted
-                    if not is_granted():
+                    from core import desktop_access, desktop_control
+                    if desktop_control.is_stopped():
+                        self.ui.write_log("SYS: Live screen observation stopped by the emergency stop.")
+                        break
+                    if not desktop_access.has_scopes(("screen_observation",)):
                         self.ui.write_log(
-                            "SYS: Live screen observation stopped because desktop access was revoked."
+                            "SYS: Live screen observation stopped because its permission expired or was revoked."
                         )
                         break
                 cycle_started = time.monotonic()
                 if config.mode == "screen":
                     try:
                         image_bytes, mime_type = await asyncio.to_thread(_capture_screen)
-                        from core.desktop_access import is_granted
-                        if not is_granted():
+                        from core import desktop_access, desktop_control
+                        if desktop_control.is_stopped():
+                            self.ui.write_log("SYS: Live screen observation stopped by the emergency stop.")
+                            break
+                        if not desktop_access.has_scopes(("screen_observation",)):
                             self.ui.write_log(
-                                "SYS: Live screen observation stopped because desktop access was revoked."
+                                "SYS: Live screen observation stopped because its permission expired or was revoked."
                             )
                             break
                         consecutive_screen_errors = 0
@@ -3090,6 +3109,12 @@ class JarvisLive:
             self._perception_stream_session = None
             self._perception_stream_stop = None
             self._perception_stream_task = None
+            if mode == "screen":
+                try:
+                    from core.desktop_control import end_operation
+                    end_operation("screen_perception_stream")
+                except Exception:
+                    pass
             if mode == "camera":
                 try:
                     self.ui.set_camera_frame_callback(None)

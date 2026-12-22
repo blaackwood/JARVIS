@@ -94,11 +94,11 @@ class ScreenAuthorizationTests(unittest.TestCase):
         from core.authorization import classify_action
         self.assertEqual(classify_action("screen_perception", {"action": "inspect"}), "read_only")
 
-    def test_ordinary_desktop_controls_are_autonomous(self):
-        from core.authorization import classify_action
+    def test_ordinary_desktop_controls_are_autonomous_but_critical_targets_confirm(self):
+        from core.authorization import classify_action, decision_for
         for params in (
-            {"action": "click", "target": "Delete"},
-            {"action": "click", "target": "Send"},
+            {"action": "click", "target": "Open"},
+            {"action": "click", "target": "Save"},
             {"action": "press", "key": "enter"},
             {"action": "type", "target": "Text Editor", "clear_first": True},
             {"action": "press", "key": "alt+f4"},
@@ -107,6 +107,28 @@ class ScreenAuthorizationTests(unittest.TestCase):
         ):
             with self.subTest(params=params):
                 self.assertEqual(classify_action("screen_perception", params), "reversible_change")
+                self.assertEqual(decision_for("reversible_change"), "allow")
+
+        for params in (
+            {"action": "click", "target": "Delete"},
+            {"action": "click", "target": "Remove"},
+            {"action": "click", "target": "Excluir permanentemente"},
+            {"action": "delete"},
+        ):
+            with self.subTest(params=params):
+                self.assertEqual(classify_action("screen_perception", params), "destructive_change")
+                self.assertEqual(decision_for("destructive_change"), "confirm")
+
+        for params in (
+            {"action": "click", "target": "Send"},
+            {"action": "click", "target": "Publish"},
+            {"action": "click", "target": "Submit form"},
+            {"action": "submit_form"},
+            {"action": "send_message"},
+        ):
+            with self.subTest(params=params):
+                self.assertEqual(classify_action("screen_perception", params), "external_commitment")
+                self.assertEqual(decision_for("external_commitment"), "confirm")
 
     def test_purchase_and_checkout_controls_are_hard_blocked(self):
         from core.authorization import classify_action, decision_for

@@ -166,14 +166,92 @@ class ActionRegistry:
         if rec is None or not rec.valid:
             return f"Action '{name}' is not available."
         try:
-            from core import desktop_access
+            from core import desktop_access, desktop_control
             from core.authorization import authorize, record, CLASS_LABELS
-            if desktop_access.requires_access(name) and not desktop_access.is_granted():
-                record("desktop_access_required", "desktop_access", "deny",
-                       "permission_gate", name)
-                return desktop_access.access_required_message()
-
             action_class, decision = authorize(name, parameters)
+
+            mode_controlled = (
+                desktop_access.requires_access(name)
+                or (name == "jarvis_intelligence"
+                    and str(parameters.get("action") or "").lower()
+                    in {"mission_start", "mission_resume", "watch_add"})
+            )
+            if mode_controlled:
+                allowed, mode_reason = desktop_control.mode_allows_action(
+                    name, parameters, action_class
+                )
+                if not allowed:
+                    record("action_blocked", action_class, "deny", "autonomy_mode", name)
+                    return mode_reason
+
+            if desktop_access.requires_access(name):
+                required = desktop_access.required_scopes(name, parameters)
+                missing = desktop_access.missing_scopes(required)
+                if missing:
+                    record("desktop_scopes_required", "desktop_access", "deny",
+                           "permission_gate", name)
+                    return (
+                        "DESKTOP_SCOPE_REQUIRED: this action needs the following "
+                        "permission scopes: " + ", ".join(missing) +
+                        ". Ask the user to select the appropriate autonomy mode "
+                        "through desktop_access action=set_mode. Nothing was executed."
+                    )
+
+            def _invoke_handler():
+                if not desktop_access.requires_access(name):
+                    return _call_handler(rec.handler, parameters, ctx or {}) or "Done."
+                # Permissions may expire or the user may change modes while a
+                # confirmation banner is visible; validate again at commit time.
+                allowed_now, reason_now = desktop_control.mode_allows_action(
+                    name, parameters, action_class
+                )
+                if not allowed_now:
+                    record("action_blocked_before_execution", action_class, "deny",
+                           "execution_recheck", name)
+                    return reason_now
+                missing_now = desktop_access.missing_scopes(
+                    desktop_access.required_scopes(name, parameters)
+                )
+                if missing_now:
+                    record("desktop_scopes_expired_before_execution", "desktop_access",
+                           "deny", "execution_recheck", name)
+                    return (
+                        "DESKTOP_SCOPE_REQUIRED: permission changed or expired before "
+                        "execution: " + ", ".join(missing_now) + ". Nothing was executed."
+                    )
+                # Read-only observations and safety-management controls remain
+                # available during a latched stop; neither starts desktop input.
+                if action_class == "read_only":
+                    return _call_handler(rec.handler, parameters, ctx or {}) or "Done."
+                if (name == "jarvis_intelligence"
+                        and str(parameters.get("action") or "").lower()
+                        in {"mission_pause", "mission_finish", "mission_cancel", "watch_remove"}):
+                    return _call_handler(rec.handler, parameters, ctx or {}) or "Done."
+                if not desktop_control.begin_operation(name):
+                    return "DESKTOP_EMERGENCY_STOP: no computer action was executed."
+                operation = str(parameters.get("action") or "execute").strip()[:40]
+                operation_ref = f"{name}:{operation}"
+                record("desktop_action_started", action_class, "active",
+                       "desktop_control", operation_ref)
+                try:
+                    try:
+                        self._logger(
+                            f"SYS: JARVIS computer control active — "
+                            f"{desktop_control.MODE_LABELS.get(desktop_control.current_mode(), desktop_control.current_mode())}: {operation}."
+                        )
+                    except Exception:
+                        pass
+                    if desktop_control.is_stopped():
+                        return "DESKTOP_EMERGENCY_STOP: no computer action was executed."
+                    return _call_handler(rec.handler, parameters, ctx or {}) or "Done."
+                finally:
+                    desktop_control.end_operation(name)
+                    record("desktop_action_finished", action_class, "idle",
+                           "desktop_control", operation_ref)
+                    try:
+                        self._logger("SYS: JARVIS computer control action finished.")
+                    except Exception:
+                        pass
             if (decision == "confirm"
                     and desktop_access.may_run_code_without_repeat_confirmation(name, action_class)):
                 decision = "allow"
@@ -349,7 +427,7 @@ class ActionRegistry:
                                     "after approval; inspect it and request confirmation again.")
                     record("action_confirmed", action_class, "allow_once",
                            "human_confirmed", name)
-                    return _call_handler(rec.handler, parameters, ctx or {}) or "Done."
+                    return _invoke_handler()
 
                 # This registry runs in an executor thread. Keep the
                 # original Live function call open until the human decides and
@@ -358,7 +436,7 @@ class ActionRegistry:
                                        run=_run_after_human, wait_for_result=True)
             if decision == "allow":
                 record("action_allowed", action_class, decision, "policy", name)
-            return _call_handler(rec.handler, parameters, ctx or {}) or "Done."
+            return _invoke_handler()
         except Exception as e:
             self._logger(f"Action '{name}' crashed during run(): {e}")
             traceback.print_exc()

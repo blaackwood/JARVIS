@@ -107,7 +107,8 @@ class AuthorizationPolicyTests(unittest.TestCase):
         record = ActionRecord(name="file_controller", valid=True,
                               handler=lambda parameters: calls.append(parameters) or "deleted")
         registry = ActionRegistry({"file_controller": record}, logger=lambda *_: None)
-        result = registry.run("file_controller", {"action": "delete"})
+        with patch("core.desktop_access.requires_access", return_value=False):
+            result = registry.run("file_controller", {"action": "delete"})
         self.assertIn("cannot confirm", result.lower())
         self.assertEqual(calls, [])
 
@@ -125,7 +126,8 @@ class AuthorizationPolicyTests(unittest.TestCase):
         registry = ActionRegistry({"file_controller": record}, logger=lambda *_: None)
         result_box = []
         with patch.object(authorization, "_POLICY_PATH", self.policy_path), \
-             patch.object(authorization, "_AUDIT_PATH", self.audit_path):
+             patch.object(authorization, "_AUDIT_PATH", self.audit_path), \
+             patch("core.desktop_access.requires_access", return_value=False):
             worker = threading.Thread(
                 target=lambda: result_box.append(
                     registry.run("file_controller", {"action": "delete"})))

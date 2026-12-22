@@ -697,6 +697,7 @@ class MainWindow(QMainWindow):
         # The native tap observes only F4 and emits a Qt signal so the UI state
         # is changed on the GUI thread. It never captures typed text.
         self._f4_was_down = False
+        self._esc_was_down = False
         self._global_f4_tmr = QTimer(self)
         self._global_f4_tmr.timeout.connect(self._poll_global_f4)
         self._global_mute_hook = None
@@ -707,7 +708,8 @@ class MainWindow(QMainWindow):
             try:
                 from core.global_mute import MacGlobalMuteHotkey
                 self._global_mute_hook = MacGlobalMuteHotkey(
-                    self._global_mute_sig.emit
+                    self._global_mute_sig.emit,
+                    on_escape=self._emergency_stop_if_active,
                 )
                 scope = self._global_mute_hook.start()
                 try:
@@ -740,6 +742,7 @@ class MainWindow(QMainWindow):
         sc_full = QShortcut(QKeySequence("F11"), self)
         sc_full.activated.connect(self._toggle_fullscreen)
         sc_intr = QShortcut(QKeySequence("Escape"), self)
+        sc_intr.setContext(Qt.ShortcutContext.ApplicationShortcut)
         sc_intr.activated.connect(self._do_interrupt)
 
         # Closing the HUD hides it in the Windows notification area. The
@@ -762,6 +765,13 @@ class MainWindow(QMainWindow):
         self._tray_show_action = QAction(_tr("Abrir JARVIS"), self)
         self._tray_show_action.triggered.connect(self._restore_from_tray)
         self._tray_menu.addAction(self._tray_show_action)
+        self._tray_emergency_stop_action = QAction(
+            _tr("Parar controle do computador (emergência)"), self
+        )
+        self._tray_emergency_stop_action.triggered.connect(
+            lambda: self._emergency_stop_desktop(source="tray")
+        )
+        self._tray_menu.addAction(self._tray_emergency_stop_action)
         self._tray_hibernate_action = QAction(_tr("Hibernar (Hey Jarvis)"), self)
         self._tray_hibernate_action.triggered.connect(self._hibernate_from_tray)
         self._tray_menu.addAction(self._tray_hibernate_action)
@@ -4533,8 +4543,47 @@ class MainWindow(QMainWindow):
     # ────────────────────────────────────────────────────────────────────────────
 
     def _do_interrupt(self):
+        # Escape is an emergency stop only while JARVIS is actually operating
+        # or observing the desktop; otherwise it remains the normal speech interrupt.
+        try:
+            from core.desktop_control import has_active_mission, has_active_operation
+            if has_active_operation() or has_active_mission():
+                self._emergency_stop_desktop(source="escape")
+        except Exception:
+            pass
         if self.on_interrupt:
             self.on_interrupt()
+
+    def _emergency_stop_if_active(self):
+        try:
+            from core.desktop_control import has_active_mission, has_active_operation
+            if has_active_operation() or has_active_mission():
+                return self._emergency_stop_desktop(source="global_escape")
+        except Exception:
+            pass
+        return None
+
+    def _emergency_stop_desktop(self, source="tray"):
+        try:
+            from core.desktop_control import emergency_stop
+            state = emergency_stop(reason=str(source or "user_interrupt"))
+            if state.get("new_stop") or state.get("active_total"):
+                try:
+                    self._log_sig.emit(
+                        "SYS: EMERGENCY STOP — JARVIS computer control paused. "
+                        "Use desktop_access action=resume after checking the computer."
+                    )
+                except Exception:
+                    pass
+            return state
+        except Exception as exc:
+            try:
+                self._log_sig.emit(
+                    f"ERR: Could not latch the desktop emergency stop: {exc}"
+                )
+            except Exception:
+                pass
+            return {"stopped": False, "error": str(exc)}
 
     def _stop_global_mute_hook(self):
         hook, self._global_mute_hook = self._global_mute_hook, None
@@ -4545,15 +4594,26 @@ class MainWindow(QMainWindow):
                 pass
 
     def _poll_global_f4(self):
-        """Detect F4 globally on Windows and toggle once per physical key press."""
+        """Poll global F4 mute and emergency Escape while a desktop action is active."""
         try:
             import ctypes
             down = bool(ctypes.windll.user32.GetAsyncKeyState(0x73) & 0x8000)
+            esc_down = bool(ctypes.windll.user32.GetAsyncKeyState(0x1B) & 0x8000)
         except Exception:
             down = False
+            esc_down = False
         if down and not self._f4_was_down:
             self._toggle_mute()
         self._f4_was_down = down
+
+        if esc_down and not self._esc_was_down:
+            try:
+                from core.desktop_control import has_active_mission, has_active_operation
+                if has_active_operation() or has_active_mission():
+                    self._emergency_stop_desktop(source="global_escape")
+            except Exception:
+                pass
+        self._esc_was_down = esc_down
 
     def _toggle_mute(self):
         # A deliberate press settles the question: whatever the video did, or is

@@ -22,7 +22,7 @@ _LOCK = threading.RLock()
 
 DEFAULT_POLICY = {
     "version": 1,
-    "mode": "autonomous_balanced",
+    "mode": "observer",
     "classes": {
         "read_only": "allow",
         "reversible_change": "allow",
@@ -64,9 +64,12 @@ def _read_policy() -> dict:
             for key, value in classes.items():
                 if key in clean and value in ("allow", "confirm", "deny"):
                     clean[key] = value
-            mode = data.get("mode", "autonomous_balanced")
-            if mode != "autonomous_balanced":
-                mode = "autonomous_balanced"
+            mode = data.get("mode", "observer")
+            # Migrate the former single-mode policy without increasing privilege.
+            if mode == "autonomous_balanced":
+                mode = "autonomous"
+            if mode not in {"observer", "assisted", "autonomous", "full_access"}:
+                mode = "observer"
             return {"version": 1, "mode": mode, "classes": clean}
         except (OSError, ValueError, TypeError):
             return json.loads(json.dumps(DEFAULT_POLICY))
@@ -74,6 +77,25 @@ def _read_policy() -> dict:
 
 def get_policy() -> dict:
     return _read_policy()
+
+
+def set_mode(mode: str, source: str = "human_confirmed") -> dict:
+    """Persist one of the four explicit desktop-autonomy levels."""
+    mode = str(mode or "").strip().lower()
+    if mode not in {"observer", "assisted", "autonomous", "full_access"}:
+        raise ValueError("mode must be observer, assisted, autonomous or full_access")
+    with _LOCK:
+        policy = _read_policy()
+        previous = policy.get("mode", "observer")
+        policy["mode"] = mode
+        _POLICY_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = _POLICY_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(policy, ensure_ascii=False, indent=2) + "\n",
+                       encoding="utf-8")
+        os.replace(tmp, _POLICY_PATH)
+    if previous != mode:
+        record("desktop_autonomy_mode_changed", "desktop_control", mode, source, previous)
+    return policy
 
 
 def set_rule(action_class: str, decision: str) -> dict:
@@ -125,6 +147,46 @@ def _browser_purchase_intent(params: dict) -> bool:
     return action in {"purchase", "checkout", "buy"} or any(t in values for t in terms)
 
 
+def _desktop_target_intent(parameters: dict) -> str:
+    """Classify clearly labelled UI targets before allowing low-level desktop clicks."""
+    action = str(parameters.get("action") or "").casefold().replace("-", "_").replace(" ", "_")
+    target = " ".join(str(parameters.get(key) or "") for key in
+                      ("target", "selector", "description", "text")).casefold()
+    key_input = str(
+        parameters.get("key") or parameters.get("hotkey") or parameters.get("keys") or ""
+    ).casefold().replace(" ", "")
+    if action in {"press", "hotkey"} and (
+        "shift+delete" in key_input
+        or key_input in {"delete", "del", "shift+del", "delete_permanently"}
+    ):
+        return "destructive_change"
+    purchase_terms = (
+        "buy now", "purchase", "checkout", "place order", "submit order",
+        "complete order", "pay now", "payment", "billing", "add to cart",
+        "comprar", "compre agora", "finalizar compra", "fechar pedido",
+        "concluir pedido", "pagar agora", "pagamento", "adicionar ao carrinho",
+        "confirmar compra", "realizar pedido",
+    )
+    if action in {"purchase", "checkout", "buy", "pay", "place_order", "submit_order"} or any(term in target for term in purchase_terms):
+        return "unknown_high_impact"
+    external_terms = (
+        "send", "send message", "send email", "send now", "submit",
+        "submit form", "publish", "post now", "enviar", "enviar mensagem",
+        "enviar email", "enviar e-mail", "publicar", "postar", "confirmar envio",
+    )
+    if action in {"send", "send_message", "send_email", "submit", "submit_form", "publish", "publish_post", "post"} or any(term in target for term in external_terms):
+        return "external_commitment"
+    destructive_terms = (
+        "delete", "delete permanently", "remove", "erase", "overwrite",
+        "replace", "discard", "empty recycle bin", "uninstall", "format",
+        "excluir", "apagar", "remover", "sobrescrever", "substituir",
+        "descartar", "esvaziar lixeira", "desinstalar", "formatar",
+    )
+    if action in {"delete", "remove", "erase", "overwrite", "replace", "uninstall", "format_disk", "wipe_disk"} or any(term in target for term in destructive_terms):
+        return "destructive_change"
+    return ""
+
+
 def classify_action(tool_name: str, parameters: dict | None = None) -> str:
     """Conservative classification for the built-in action surface."""
     name = str(tool_name or "").lower()
@@ -134,9 +196,22 @@ def classify_action(tool_name: str, parameters: dict | None = None) -> str:
     if name == "desktop_access":
         if action == "status":
             return "read_only"
-        if action in {"grant", "revoke"}:
+        if action in {"grant", "revoke", "set_mode", "resume"}:
             return "reversible_change"
         return "unknown_high_impact"
+
+    if name == "computer_control":
+        if action == "screenshot" and params.get("path"):
+            return "reversible_change"
+        if action in {"screenshot", "screen_find", "copy", "random_data", "user_data"}:
+            return "read_only"
+        intent = _desktop_target_intent(params)
+        if intent:
+            return intent
+        key = str(params.get("key") or params.get("hotkey") or "").casefold()
+        if "shift+delete" in key or key in {"delete_permanently", "permanent_delete"}:
+            return "destructive_change"
+        return "reversible_change"
 
     if name == "study_engine":
         if action in {"dashboard", "visual_dashboard", "anki_status", "control_visual_lesson", "continue_learning_path", "learning_path_status",
@@ -227,7 +302,7 @@ def classify_action(tool_name: str, parameters: dict | None = None) -> str:
     if name == "background_tasks" and action in {"routine_add", "routine_remove"}:
         return "persistent_automation"
     if name == "jarvis_intelligence":
-        if action in {"observe", "mission_list", "mission_status", "watch_list", "events"}:
+        if action in {"observe", "mission_list", "mission_status", "watch_list", "watch_status", "events"}:
             return "read_only"
         if action in {"watch_add", "watch_remove"}:
             return "persistent_automation"
@@ -336,22 +411,14 @@ def classify_action(tool_name: str, parameters: dict | None = None) -> str:
     if name == "screen_perception":
         if action == "inspect":
             return "read_only"
-        # Autonomous desktop operation is the user's explicit preference.
-        # Purchase/checkout controls remain hard-blocked by default-deny.
-        target = str(params.get("target") or "").casefold()
-        purchase_terms = (
-            "buy now", "purchase", "checkout", "place order", "submit order",
-            "complete order", "pay now", "payment", "billing", "add to cart",
-            "comprar", "compre agora", "finalizar compra", "fechar pedido",
-            "concluir pedido", "pagar agora", "pagamento",
-            "adicionar ao carrinho", "confirmar compra", "realizar pedido",
-        )
-        if any(term in target for term in purchase_terms):
-            return "unknown_high_impact"
-        return "reversible_change"
+        intent = _desktop_target_intent(params)
+        return intent or "reversible_change"
     if name == "browser_control":
         if _browser_purchase_intent(params):
             return "unknown_high_impact"
+        intent = _desktop_target_intent(params)
+        if intent:
+            return intent
         return "reversible_change"
     if name in {"send_email", "send_message", "publish_post", "purchase",
                 "book_reservation", "game_updater"}:

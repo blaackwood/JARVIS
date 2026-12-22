@@ -11,6 +11,37 @@ import time
 from pathlib import Path
 
 
+def _watch_block_reason(watch: dict | None = None, require_autonomous: bool = True) -> str:
+    """Central gate for persistent watch polling and watch-triggered missions."""
+    try:
+        from core import desktop_access, desktop_control
+        if desktop_control.is_stopped():
+            return "The computer emergency stop is active."
+        mode = desktop_control.current_mode()
+        if require_autonomous and mode not in {"autonomous", "full_access"}:
+            return "Persistent watches require Aut\u00f4nomo or Acesso completo mode."
+        if require_autonomous:
+            missing_mode = desktop_access.missing_scopes(
+                desktop_access.scopes_for_mode(mode)
+            )
+            if missing_mode:
+                return "The selected autonomy permission expired or is incomplete: " + ", ".join(missing_mode)
+        if watch:
+            required = desktop_access.required_scopes(
+                "jarvis_intelligence",
+                {
+                    "action": "watch_add",
+                    "source": watch.get("source"),
+                    "required_process": watch.get("required_process"),
+                },
+            )
+            missing = desktop_access.missing_scopes(required)
+            if missing:
+                return "This watch needs permission scopes: " + ", ".join(missing)
+    except Exception:
+        return "The desktop-autonomy permission could not be verified."
+    return ""
+
 class WatchError(ValueError):
     pass
 
@@ -370,6 +401,9 @@ class WatchEngine:
         source = str(source or "").strip().lower()
         target = str(target or "").strip()
         condition = str(condition or "").strip().lower()
+        blocked = _watch_block_reason({"source": source})
+        if blocked:
+            raise WatchError("WATCH_AUTONOMY_BLOCKED: " + blocked)
         if source not in self.SOURCES:
             raise WatchError("source must be system, process, home_assistant, home_assistant_health, iot_ecosystem_health, calendar, mqtt or anticipation")
         if not target or len(target) > 160:
@@ -566,6 +600,9 @@ class WatchEngine:
         _write_json(self.path, self._watches)
 
     def poll_once(self) -> list[dict]:
+        # Watch schedulers are persistent automation, not ordinary observation.
+        if _watch_block_reason():
+            return []
         now = self._clock()
         fired = []
         due = []
@@ -580,6 +617,8 @@ class WatchEngine:
                 watch["last_eval"] = now
                 due.append(dict(watch))
         for copy in due:
+            if _watch_block_reason(copy):
+                continue
             try:
                 current = self._probe(copy)
                 matched = self._matches(copy, current)
@@ -662,9 +701,15 @@ class WatchEngine:
         return [dict(event) for event, _ in fired]
 
     def _dispatch_mission(self, event_id: str, mission: str, event: dict) -> None:
+        blocked = _watch_block_reason({"source": event.get("source")})
         with self._lock:
             live = next((row for row in self._events if row.get("id") == event_id), None)
             if live is None or live.get("mission_status") != "pending":
+                return
+            if blocked:
+                live["mission_status"] = "blocked"
+                live["mission_error"] = blocked
+                self._save_locked()
                 return
             live["mission_status"] = "attempting"
             self._save_locked()
