@@ -163,6 +163,12 @@ class TestDesktopAutonomy:
         assert not desktop_control.is_stopped()
 
 
+    def test_emergency_stop_stays_latched_if_persistent_flag_cannot_be_cleared(self):
+        with patch("core.intelligence.desktop.ensure", side_effect=RuntimeError("test isolation")):
+            desktop_control.emergency_stop("escape")
+        with patch.object(desktop_control, "_write_stop_state", return_value=False):
+            assert desktop_control.clear_emergency_stop("human_confirmed_resume") is False
+        assert desktop_control.is_stopped()
     def test_emergency_stop_survives_an_application_restart(self):
         with patch("core.intelligence.desktop.ensure", side_effect=RuntimeError("test isolation")):
             desktop_control.emergency_stop("escape")

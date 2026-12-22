@@ -124,20 +124,27 @@ def _request_mode(mode: str, expires_in_hours: int = 24) -> str:
             scopes, reference=mode, ttl_seconds=expires_in_hours * 3600
         )
         authorization.set_mode(mode, source="human_confirmed")
-        resumed = desktop_control.clear_emergency_stop("human_confirmed_mode_change")
+        desktop_control.clear_emergency_stop("human_confirmed_mode_change")
+        stop_remains = desktop_control.is_stopped()
         expiry = _format_time(granted.get("expires_at"))
+        stop_notice = (
+            " The emergency stop is still active; computer operations remain paused "
+            "because its persistent flag could not be cleared."
+            if stop_remains else ""
+        )
         if mode == "full_access":
             return (
                 "FULL_DESKTOP_ACCESS_GRANTED: explicit permission for all local "
                 "computer scopes is saved. Full Access mode is active. Critical "
                 "destructive operations and external commitments still require "
-                "their own confirmation. Permission expiry: " + expiry
+                "their own confirmation. Permission expiry: " + expiry + stop_notice
             )
         return (
             f"AUTONOMY_MODE_ACTIVATED: {_MODE_NAMES[mode]}. "
             f"Scopes available: {', '.join(granted.get('scopes') or [])}. "
             "Permission expiry: " + expiry + ". "
-            + ("Emergency stop cleared after your confirmation. " if resumed else "")
+            + ("Emergency stop cleared after your confirmation. " if not stop_remains else
+               "Emergency stop remains active; computer operations are paused. ")
             + "The holographic interface was not changed."
         )
 
@@ -182,6 +189,12 @@ def desktop_access(parameters: dict, player=None) -> str:
 
         def _resume_after_human() -> str:
             desktop_control.clear_emergency_stop("human_confirmed_resume")
+            if desktop_control.is_stopped():
+                return (
+                    "DESKTOP_RESUME_FAILED: the persistent emergency-stop flag could "
+                    "not be cleared. Computer control remains paused; check local "
+                    "permissions and storage before trying again."
+                )
             return f"DESKTOP_CONTROL_RESUMED: {_MODE_NAMES.get(mode, mode)} mode is active."
 
         return confirm.request(
