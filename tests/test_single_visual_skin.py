@@ -172,6 +172,7 @@ class SingleVisualSkinTests(unittest.TestCase):
         self.assertIn('if ($env:JARVIS_SKIP_INSTALLER -eq "1")', script)
         self.assertIn("inputs.build_full_installer", workflow)
         self.assertIn("JARVIS_SKIP_INSTALLER", workflow)
+        self.assertIn("github.event_name == 'push'", workflow)
         self.assertIn("Upload Windows delta-only package", workflow)
         self.assertIn("FULL_WINDOWS_INSTALLER", workflow)
         self.assertIn("Upload Windows full installer and delta", workflow)
