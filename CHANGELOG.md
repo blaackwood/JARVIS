@@ -2,6 +2,26 @@
 
 All notable changes to JARVIS are documented here.
 
+## [0.3.6] - 2026-12-22
+
+### Added
+- Added a persistent, one-time full desktop access grant with an explicit JARVIS HUD consent and immediate revocation.
+- Enabled the grant to cover the existing screen, mouse/keyboard, application, browser, filesystem, development and process workflows.
+- Expanded task-scoped live screen observation to one frame per second by default, with 15-minute default sessions and a 30-minute maximum.
+
+### Improved
+- Local computer-control tools are blocked until the user grants access; the grant remains saved across restarts and routine updates.
+- Full access extends file operations beyond the home directory, while respecting operating-system permissions and administrator controls.
+- Multi-step desktop workflows are instructed to observe fresh frames, verify results and stop live observation when finished.
+
+### Safety
+- Kept password-field protections, default-deny for unknown high-impact actions, and existing confirmation for destructive operations and external commitments.
+- Screen frames are sent to the configured AI provider only during an active screen task; no screen recording is saved.
+
+### Tests and documentation
+- Added coverage for grant/revoke persistence, HUD consent, desktop-action gating, expanded filesystem scope and screen-stream timing.
+- Documented permission behavior and platform limitations in docs/desktop-access.md.
+
 ## [0.3.5] - 2026-12-22
 
 ### Fixed

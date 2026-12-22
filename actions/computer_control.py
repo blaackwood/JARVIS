@@ -827,9 +827,13 @@ def computer_control(
 TOOL = {
     "name": "computer_control",
     "description": (
-        "Full desktop control: move/click/double-click/right-click/drag the mouse, "
-        "type, press keys, use hotkeys, scroll, inspect screenshots and find visible "
-        "elements. Before any visual search, if JARVIS itself is covering the target, "
+        "Full desktop control after the user's one-time desktop_access grant: "
+        "move/click/double-click/right-click/drag the mouse, type, press keys, use "
+        "hotkeys, scroll, inspect screenshots and find visible elements. For a "
+        "multi-step desktop task, start_perception_stream(mode='screen') first to "
+        "observe the changes at one frame per second, verify progress, and stop the "
+        "stream immediately when done. Do not start background observation when no "
+        "desktop task is active. Before any visual search, if JARVIS itself is covering the target, "
         "call action='minimize_jarvis' and verify it is minimized. screen_find and "
         "screen_click use a fresh full screenshot and visual location; screen_click "
         "re-reads the foreground after acting and must be followed by verification. "

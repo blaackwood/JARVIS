@@ -131,6 +131,13 @@ def classify_action(tool_name: str, parameters: dict | None = None) -> str:
     params = parameters or {}
     action = str(params.get("action") or "").lower().replace("-", "_").replace(" ", "_")
 
+    if name == "desktop_access":
+        if action == "status":
+            return "read_only"
+        if action in {"grant", "revoke"}:
+            return "reversible_change"
+        return "unknown_high_impact"
+
     if name == "study_engine":
         if action in {"dashboard", "visual_dashboard", "anki_status", "control_visual_lesson", "continue_learning_path", "learning_path_status",
             "list_topics", "list_materials", "search_library", "review_essay", "essay_guide", "get_questions", "bank_status", "exam_status", "remediation_status", "due_reviews", "plan", "status"}:

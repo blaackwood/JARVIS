@@ -166,8 +166,19 @@ class ActionRegistry:
         if rec is None or not rec.valid:
             return f"Action '{name}' is not available."
         try:
+            from core import desktop_access
             from core.authorization import authorize, record, CLASS_LABELS
+            if desktop_access.requires_access(name) and not desktop_access.is_granted():
+                record("desktop_access_required", "desktop_access", "deny",
+                       "permission_gate", name)
+                return desktop_access.access_required_message()
+
             action_class, decision = authorize(name, parameters)
+            if (decision == "confirm"
+                    and desktop_access.may_run_code_without_repeat_confirmation(name, action_class)):
+                decision = "allow"
+                record("desktop_access_auto_allowed", action_class, "allow",
+                       "persistent_user_grant", name)
             if (name == "send_message"
                     and parameters.get("_jarvis_mission_force_confirmation") is True
                     and decision != "deny"):

@@ -29,18 +29,24 @@ class PerceptionStreamConfig:
             raise ValueError("perception mode must be camera or screen")
 
         try:
-            frame_interval = float(args.get("frame_interval_seconds", 2.0))
+            frame_default = 1.0 if mode == "screen" else 2.0
+            duration_default = 900 if mode == "screen" else 120
+            frame_interval = float(args.get("frame_interval_seconds", frame_default))
             context_interval = float(args.get("context_interval_seconds", 15.0))
-            duration = int(args.get("max_duration_seconds", 120))
+            duration = int(args.get("max_duration_seconds", duration_default))
         except (TypeError, ValueError, OverflowError):
             raise ValueError("perception stream timing values must be numeric") from None
 
-        if not 2.0 <= frame_interval <= 10.0:
-            raise ValueError("frame_interval_seconds must be between 2 and 10")
+        minimum_frame_interval = 0.5 if mode == "screen" else 2.0
+        maximum_duration = 1800 if mode == "screen" else 300
+        if not minimum_frame_interval <= frame_interval <= 10.0:
+            raise ValueError(
+                f"frame_interval_seconds must be between {minimum_frame_interval:g} and 10"
+            )
         if not 10.0 <= context_interval <= 60.0:
             raise ValueError("context_interval_seconds must be between 10 and 60")
-        if not 30 <= duration <= 300:
-            raise ValueError("max_duration_seconds must be between 30 and 300")
+        if not 30 <= duration <= maximum_duration:
+            raise ValueError(f"max_duration_seconds must be between 30 and {maximum_duration}")
 
         domain = str(args.get("entity_domain") or "").strip().lower()
         if domain and not _DOMAIN_RE.fullmatch(domain):

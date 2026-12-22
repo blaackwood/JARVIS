@@ -17,6 +17,13 @@ def test_camera_stream_defaults_are_bounded():
     assert config.include_devices is False
 
 
+def test_screen_stream_defaults_are_realtime_and_bounded():
+    config = PerceptionStreamConfig.from_args({"mode": "screen"})
+    assert config.frame_interval_seconds == 1.0
+    assert config.max_duration_seconds == 900
+    assert config.context_interval_seconds == 15.0
+
+
 def test_screen_stream_accepts_explicit_sensor_context():
     config = PerceptionStreamConfig.from_args({
         "mode": "screen",
@@ -40,8 +47,9 @@ def test_screen_stream_accepts_explicit_sensor_context():
     {"mode": "camera", "frame_interval_seconds": 11},
     {"mode": "screen", "context_interval_seconds": 9},
     {"mode": "screen", "context_interval_seconds": 61},
+    {"mode": "screen", "frame_interval_seconds": 0.25},
     {"mode": "screen", "max_duration_seconds": 29},
-    {"mode": "screen", "max_duration_seconds": 301},
+    {"mode": "screen", "max_duration_seconds": 1801},
     {"mode": "screen", "max_duration_seconds": "forever"},
     {"mode": "screen", "entity_domain": "sensor;lock"},
     {"mode": "screen", "entity_domain": "../secret"},

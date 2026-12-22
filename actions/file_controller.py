@@ -95,13 +95,18 @@ _SAFE_ROOTS: list[Path] = [
 ]
 
 def _is_safe_path(target: Path) -> bool:
-    """Is the given path inside _SAFE_ROOTS? If not, reject the operation."""
+    """Allow home-folder paths by default and all paths after the full-PC grant."""
     try:
         resolved = target.resolve()
-        return any(
+        if any(
             resolved == root.resolve() or resolved.is_relative_to(root.resolve())
             for root in _SAFE_ROOTS
-        )
+        ):
+            return True
+        # The broad filesystem scope is only active after the user's persistent
+        # full-desktop grant. OS ACLs and UAC still decide what can be changed.
+        from core.desktop_access import is_granted
+        return bool(resolved.is_absolute() and is_granted("filesystem"))
     except Exception:
         return False
 
