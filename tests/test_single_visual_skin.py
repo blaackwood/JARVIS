@@ -193,6 +193,15 @@ class SingleVisualSkinTests(unittest.TestCase):
         self.assertIn("lambda: w._check_for_updates(manual=True)", skin)
         self.assertIn('items[0]["lbl"] = self._tr("VERIFICAR")', skin)
 
+    def test_original_galaxy_stars_comets_and_task_orbits_remain_the_default_visual(self):
+        holo = (ROOT / "visual_novo" / "holo_ui.py").read_text(encoding="utf-8-sig")
+        galaxy = (ROOT / "visual_novo" / "galaxy_orb.py").read_text(encoding="utf-8-sig")
+        self.assertIn('self.orb_style = "galaxia"', holo)
+        self.assertIn("n = 3400", galaxy)
+        self.assertIn("self._gx_orbs.append", galaxy)
+        self.assertIn("def _gx_planets(", galaxy)
+        self.assertIn("self._gx_planets(p, cam, cx, cy, zm, t, amp)", galaxy)
+
     def test_macos_full_zip_is_valid_when_no_compatible_delta_baseline_exists(self):
         workflow = (ROOT / ".github" / "workflows" / "windows-installer.yml").read_text(encoding="utf-8")
         self.assertIn("Skipping the optional delta", workflow)
