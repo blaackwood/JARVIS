@@ -11,6 +11,11 @@ on:
         type: boolean
         required: false
         default: false
+      build_full_installer:
+        description: "Compile the full Windows Setup.exe for new installations or recovery"
+        type: boolean
+        required: false
+        default: false
       release_tag:
         description: "Existing release tag to build and publish (for example v0.3.4)"
         type: string
@@ -27,6 +32,7 @@ jobs:
     timeout-minutes: 90
     env:
       JARVIS_RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+      JARVIS_SKIP_INSTALLER: ${{ github.event_name == 'workflow_dispatch' && inputs.windows_only && !inputs.build_full_installer && '1' || '0' }}
     steps:
       - name: Check out JARVIS
         uses: actions/checkout@v4
@@ -34,11 +40,24 @@ jobs:
           ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
 
       - name: Set up Python
+        id: setup-python
         uses: actions/setup-python@v5
         with:
           python-version: "3.13"
           cache: pip
           cache-dependency-path: requirements.txt
+
+      - name: Restore Windows Python and PyInstaller build cache
+        id: windows-build-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            .venv
+            installer_build/work
+            installer_build/previous-package
+          key: jarvis-windows-build-${{ steps.setup-python.outputs.python-version }}-${{ hashFiles('requirements.txt', 'installer_build.ps1') }}-${{ github.sha }}
+          restore-keys: |
+            jarvis-windows-build-${{ steps.setup-python.outputs.python-version }}-${{ hashFiles('requirements.txt', 'installer_build.ps1') }}-
 
       - name: Verify release tag matches application version
         shell: pwsh
@@ -58,11 +77,12 @@ jobs:
           $venv = Join-Path $env:GITHUB_WORKSPACE ".venv"
           $py = Join-Path $venv "Scripts\python.exe"
           if (-not (Test-Path $py)) {
+            if (Test-Path $venv) { Remove-Item $venv -Recurse -Force }
             py -3.13 -m venv $venv
             if ($LASTEXITCODE -ne 0) { throw "Could not create the Python 3.13 build environment." }
+            & $py -m pip install --upgrade pip
+            if ($LASTEXITCODE -ne 0) { throw "pip upgrade failed ($LASTEXITCODE)" }
           }
-          & $py -m pip install --upgrade pip
-          if ($LASTEXITCODE -ne 0) { throw "pip upgrade failed ($LASTEXITCODE)" }
           & $py -m pip install -r requirements.txt pyinstaller
           if ($LASTEXITCODE -ne 0) { throw "JARVIS build dependencies failed to install ($LASTEXITCODE)" }
           $playwrightVersion = & $py -c "from importlib.metadata import version; print(version('playwright'))"
@@ -78,10 +98,11 @@ jobs:
           key: playwright-headless-${{ runner.os }}-${{ runner.arch }}-${{ steps.build-deps.outputs.playwright-version }}
 
       - name: Install Inno Setup 6
+        if: ${{ env.JARVIS_SKIP_INSTALLER != '1' }}
         shell: pwsh
         run: choco install innosetup --yes --no-progress
 
-      - name: Build the application and installer
+      - name: Build the application package and optional installer
         shell: pwsh
         run: .\installer_build.ps1
 
@@ -103,28 +124,42 @@ jobs:
             throw "Latest stable release ($baseTag) is not older than target $targetVersion."
           }
 
-          $setupAsset = $release.assets | Where-Object { $_.name -eq "JARVIS-Setup.exe" } | Select-Object -First 1
-          if (-not $setupAsset) { throw "Latest stable release has no Windows installer." }
-
           $work = Join-Path $env:RUNNER_TEMP "jarvis-delta-$baseVersion"
           $baseDir = Join-Path $work "installed"
           New-Item -ItemType Directory -Force -Path $work,$baseDir | Out-Null
-          $setupPath = Join-Path $work "JARVIS-Setup.exe"
-          $checksumPath = Join-Path $work "JARVIS-Setup.exe.sha256"
-          Invoke-WebRequest -Uri $setupAsset.browser_download_url -OutFile $setupPath
-          $checksumUrl = "https://github.com/blaackwood/JARVIS/releases/download/$baseTag/JARVIS-Setup.exe.sha256"
-          Invoke-WebRequest -Uri $checksumUrl -OutFile $checksumPath
-          $expected = ((Get-Content $checksumPath -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
-          $actual = (Get-FileHash $setupPath -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($expected -ne $actual) { throw "Previous Windows installer failed SHA-256 verification." }
 
-          $install = Start-Process -FilePath $setupPath -ArgumentList @(
-            "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/DIR=$baseDir"
-          ) -Wait -PassThru
-          if ($install.ExitCode -ne 0 -or -not (Test-Path (Join-Path $baseDir "JARVIS.exe"))) {
-            throw "Could not prepare the previous Windows release for delta generation (exit $($install.ExitCode))."
+          $cachedPackage = Join-Path $env:GITHUB_WORKSPACE "installer_build\previous-package"
+          $cachedMarker = Join-Path $cachedPackage ".jarvis-package-version"
+          $cachedVersion = if (Test-Path -LiteralPath $cachedMarker -PathType Leaf) {
+            (Get-Content -LiteralPath $cachedMarker -Raw).Trim()
+          } else { "" }
+
+          if ($cachedVersion -eq $baseVersion -and (Test-Path (Join-Path $cachedPackage "JARVIS.exe") -PathType Leaf)) {
+            Write-Host "Using cached Windows package for base release $baseVersion."
+            Get-ChildItem -LiteralPath $cachedPackage -Force |
+              Where-Object { $_.Name -ne ".jarvis-package-version" } |
+              ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $baseDir -Recurse -Force }
+          } else {
+            Write-Host "No matching cached package for $baseVersion; preparing the base from its full installer."
+            $setupAsset = $release.assets | Where-Object { $_.name -eq "JARVIS-Setup.exe" } | Select-Object -First 1
+            if (-not $setupAsset) { throw "Latest stable release has no Windows installer and the matching base package is not cached." }
+
+            $setupPath = Join-Path $work "JARVIS-Setup.exe"
+            $checksumPath = Join-Path $work "JARVIS-Setup.exe.sha256"
+            Invoke-WebRequest -Uri $setupAsset.browser_download_url -OutFile $setupPath
+            $checksumUrl = "https://github.com/blaackwood/JARVIS/releases/download/$baseTag/JARVIS-Setup.exe.sha256"
+            Invoke-WebRequest -Uri $checksumUrl -OutFile $checksumPath
+            $expected = ((Get-Content $checksumPath -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
+            $actual = (Get-FileHash $setupPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($expected -ne $actual) { throw "Previous Windows installer failed SHA-256 verification." }
+
+            $install = Start-Process -FilePath $setupPath -ArgumentList @(
+              "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/DIR=$baseDir"
+            ) -Wait -PassThru
+            if ($install.ExitCode -ne 0 -or -not (Test-Path (Join-Path $baseDir "JARVIS.exe"))) {
+              throw "Could not prepare the previous Windows release for delta generation (exit $($install.ExitCode))."
+            }
           }
-
           $deltaName = "JARVIS-$targetVersion-from-$baseVersion-windows-x64.delta.zip"
           $deltaPath = Join-Path "installer_build\release" $deltaName
           & .venv\Scripts\python.exe scripts\build_delta_update.py --base-dir $baseDir --current-dir installer_build\package --output $deltaPath --from-version $baseVersion --to-version $targetVersion --platform windows --architecture x86_64
@@ -133,7 +168,19 @@ jobs:
           $actualDelta = (Get-FileHash $deltaPath -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($expectedDelta -ne $actualDelta) { throw "Windows delta archive failed SHA-256 verification." }
           Write-Host "Created $deltaName ($((Get-Item $deltaPath).Length) bytes)."
+
+          # Save this build as the next release's delta base. The Actions cache
+          # stores installer_build/previous-package at the end of this job.
+          $nextBasePackage = Join-Path $env:GITHUB_WORKSPACE "installer_build\previous-package"
+          if (Test-Path -LiteralPath $nextBasePackage) {
+            Remove-Item -LiteralPath $nextBasePackage -Recurse -Force
+          }
+          New-Item -ItemType Directory -Force -Path $nextBasePackage | Out-Null
+          Get-ChildItem -LiteralPath "installer_build\package" -Force |
+            ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $nextBasePackage -Recurse -Force }
+          $targetVersion | Set-Content -LiteralPath (Join-Path $nextBasePackage ".jarvis-package-version") -Encoding ascii
       - name: Verify installer and checksum
+        if: ${{ env.JARVIS_SKIP_INSTALLER != '1' }}
         shell: pwsh
         run: |
           $setup = "installer_build\release\JARVIS-Setup.exe"
@@ -145,13 +192,25 @@ jobs:
           if ($expected -ne $actual) { throw "Installer checksum verification failed." }
           Write-Host "Verified JARVIS-Setup.exe ($((Get-Item $setup).Length) bytes)"
 
-      - name: Upload Windows installer
+      - name: Upload Windows full installer and delta
+        if: ${{ env.JARVIS_SKIP_INSTALLER != '1' }}
         uses: actions/upload-artifact@v4
         with:
           name: JARVIS-Windows-x64
           path: |
             installer_build/release/JARVIS-Setup.exe
             installer_build/release/JARVIS-Setup.exe.sha256
+            installer_build/release/*.delta.zip
+            installer_build/release/*.delta.zip.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload Windows delta-only package
+        if: ${{ env.JARVIS_SKIP_INSTALLER == '1' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: JARVIS-Windows-x64
+          path: |
             installer_build/release/*.delta.zip
             installer_build/release/*.delta.zip.sha256
           if-no-files-found: error
@@ -349,6 +408,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       JARVIS_RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+      JARVIS_SKIP_INSTALLER: ${{ github.event_name == 'workflow_dispatch' && inputs.windows_only && !inputs.build_full_installer && '1' || '0' }}
     permissions:
       contents: write
     steps:
@@ -376,14 +436,17 @@ jobs:
         shell: bash
         env:
           WINDOWS_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.windows_only }}
+          FULL_WINDOWS_INSTALLER: ${{ env.JARVIS_SKIP_INSTALLER != '1' }}
         run: |
           set -euo pipefail
           VERSION="$(printf '%s' "$JARVIS_RELEASE_TAG" | sed 's/^v//')"
-          test -s release-assets/JARVIS-Setup.exe
-          test -s release-assets/JARVIS-Setup.exe.sha256
-          expected="$(awk 'NR==1 {print $1}' release-assets/JARVIS-Setup.exe.sha256)"
-          actual="$(sha256sum release-assets/JARVIS-Setup.exe | awk '{print $1}')"
-          test -n "$expected" && test "$expected" = "$actual"
+          if [[ "$FULL_WINDOWS_INSTALLER" == "true" ]]; then
+            test -s release-assets/JARVIS-Setup.exe
+            test -s release-assets/JARVIS-Setup.exe.sha256
+            expected="$(awk 'NR==1 {print $1}' release-assets/JARVIS-Setup.exe.sha256)"
+            actual="$(sha256sum release-assets/JARVIS-Setup.exe | awk '{print $1}')"
+            test -n "$expected" && test "$expected" = "$actual"
+          fi
           if [[ "$WINDOWS_ONLY" == "true" ]]; then
             DELTA_COUNT="$(find release-assets -maxdepth 1 -type f -name '*.delta.zip' | wc -l | tr -d ' ')"
             test "$DELTA_COUNT" -eq 1
@@ -415,11 +478,11 @@ jobs:
           name: JARVIS desktop release
           tag_name: ${{ inputs.release_tag || github.ref_name }}
           body: |
-            ${{ github.event_name == 'workflow_dispatch' && inputs.windows_only && 'Windows 10/11 x64 release. This release contains the Windows installer and incremental update package.' || 'JARVIS desktop release for Windows 10/11 x64, macOS Apple Silicon and macOS Intel.' }}
+            ${{ github.event_name == 'workflow_dispatch' && inputs.windows_only && !inputs.build_full_installer && 'Windows 10/11 x64 incremental maintenance release. This release contains only the update package for the immediately previous stable Windows version.' || (github.event_name == 'workflow_dispatch' && inputs.windows_only && 'Windows 10/11 x64 release with full installer and incremental update package.' || 'JARVIS desktop release for Windows 10/11 x64, macOS Apple Silicon and macOS Intel.') }}
 
             The first update to the delta-aware updater uses the complete package once. Starting with the following release, users on the immediately previous stable version download only changed files. Full installers and app archives remain available for older installations, skipped versions and recovery.
 
-            ${{ github.event_name == 'workflow_dispatch' && inputs.windows_only && 'The Windows installer and incremental update package include SHA-256 checksums.' || 'macOS users receive separate Apple Silicon and Intel DMG installers and architecture-specific incremental update packages. Updates verify SHA-256 and replace only changed files, with rollback on failure. Global hotkeys require Input Monitoring permission, and the desktop ink gesture also requires Screen Recording permission. An administrator approval may be requested when the app is in /Applications. macOS app bundles remain ad-hoc signed and are not notarized; first-open Gatekeeper warnings may appear.' }}
+            ${{ github.event_name == 'workflow_dispatch' && inputs.windows_only && !inputs.build_full_installer && 'The Windows delta package is SHA-256 verified. The full installer remains available from the latest earlier release that includes JARVIS-Setup.exe; use that for new installations or recovery.' || (github.event_name == 'workflow_dispatch' && inputs.windows_only && 'The Windows installer and incremental update package include SHA-256 checksums.' || 'macOS users receive separate Apple Silicon and Intel DMG installers and architecture-specific incremental update packages. Updates verify SHA-256 and replace only changed files, with rollback on failure. Global hotkeys require Input Monitoring permission, and the desktop ink gesture also requires Screen Recording permission. An administrator approval may be requested when the app is in /Applications. macOS app bundles remain ad-hoc signed and are not notarized; first-open Gatekeeper warnings may appear.') }}
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |

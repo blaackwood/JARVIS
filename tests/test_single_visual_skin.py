@@ -151,6 +151,35 @@ class SingleVisualSkinTests(unittest.TestCase):
         self.assertNotIn('open("/tmp/jarvis-', source)
         self.assertNotIn("open('/tmp/jarvis-", source)
         self.assertEqual(source.count("_append_startup_trace("), 5)
+
+    def test_windows_pyinstaller_cache_is_reused_between_releases(self):
+        script = (ROOT / "installer_build.ps1").read_text(encoding="utf-8")
+        workflow = (ROOT / ".github" / "workflows" / "windows-installer.yml").read_text(encoding="utf-8")
+        self.assertIn('foreach ($Path in @($D,$Out))', script)
+        self.assertNotIn("PyInstaller --noconfirm --clean", script)
+        self.assertIn("jarvis-source-mtimes.json", script)
+        self.assertIn("LastWriteTimeUtc", script)
+        self.assertIn("Get-FileHash", script)
+        self.assertIn("            .venv", workflow)
+        self.assertIn("            installer_build/work", workflow)
+        self.assertIn("            installer_build/previous-package", workflow)
+        self.assertIn("uses: actions/cache@v4", workflow)
+        self.assertIn("jarvis-windows-build-", workflow)
+
+    def test_windows_incremental_release_can_skip_full_setup(self):
+        script = (ROOT / "installer_build.ps1").read_text(encoding="utf-8")
+        workflow = (ROOT / ".github" / "workflows" / "windows-installer.yml").read_text(encoding="utf-8")
+        self.assertIn('if ($env:JARVIS_SKIP_INSTALLER -eq "1")', script)
+        self.assertIn("inputs.build_full_installer", workflow)
+        self.assertIn("JARVIS_SKIP_INSTALLER", workflow)
+        self.assertIn("Upload Windows delta-only package", workflow)
+        self.assertIn("FULL_WINDOWS_INSTALLER", workflow)
+        self.assertIn("Upload Windows full installer and delta", workflow)
+        self.assertIn("installer_build/previous-package", workflow)
+        self.assertIn("Using cached Windows package for base release", workflow)
+        self.assertIn("No matching cached package", workflow)
+        self.assertIn(".jarvis-package-version", workflow)
+
     def test_macos_installer_is_manual_only_until_release_preparation(self):
         workflow = (ROOT / ".github" / "workflows" / "macos-installer.yml").read_text(encoding="utf-8")
         self.assertIn("workflow_dispatch:", workflow)

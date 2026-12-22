@@ -42,18 +42,51 @@ if ($PythonVersion.Trim() -ne "3.13") {
 
 if ($env:JARVIS_BUILD_DEPS_READY -ne "1") {
     Write-Host "Installing JARVIS runtime and packaging dependencies..."
-    & $Py -m pip install --upgrade pip
-    if ($LASTEXITCODE -ne 0) { throw "pip upgrade failed ($LASTEXITCODE)" }
     & $Py -m pip install -r requirements.txt pyinstaller
     if ($LASTEXITCODE -ne 0) { throw "JARVIS build dependencies failed to install ($LASTEXITCODE)" }
 } else {
     Write-Host "Using the verified Python build environment prepared by CI."
 }
 
-foreach ($Path in @($D,$W,$Out)) {
+foreach ($Path in @($D,$Out)) {
     if (Test-Path $Path) { Remove-Item $Path -Recurse -Force }
 }
 New-Item -ItemType Directory -Force -Path $D,$W,$Out | Out-Null
+
+# Clear the incremental PyInstaller cache only when explicitly requested.
+if ($env:JARVIS_CLEAN_PYINSTALLER_CACHE -eq "1") {
+    Remove-Item $W -Recurse -Force -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory -Force -Path $W | Out-Null
+}
+
+# Keep unchanged tracked build-input timestamps stable across ephemeral GitHub runners.
+# Only restore a timestamp when the file hash still matches the previous build.
+$SourceMtimeManifest = Join-Path $W "jarvis-source-mtimes.json"
+$PreviousSourceMtimes = @{}
+if (Test-Path $SourceMtimeManifest) {
+    try {
+        $PreviousManifest = Get-Content $SourceMtimeManifest -Raw | ConvertFrom-Json
+        foreach ($Property in $PreviousManifest.PSObject.Properties) {
+            $PreviousSourceMtimes[$Property.Name] = $Property.Value
+        }
+    } catch {
+        Write-Warning "Ignoring an invalid PyInstaller source-mtime cache."
+    }
+}
+$TrackedBuildFiles = @(& git -C $P ls-files)
+if ($LASTEXITCODE -ne 0) { throw "Could not enumerate tracked build-input files." }
+foreach ($RelativeSource in $TrackedBuildFiles) {
+    if ([string]::IsNullOrWhiteSpace($RelativeSource)) { continue }
+    $SourcePath = Join-Path $P ($RelativeSource -replace '/', '\')
+    if (-not (Test-Path -LiteralPath $SourcePath -PathType Leaf)) { continue }
+    $SourceHash = (Get-FileHash -LiteralPath $SourcePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $PreviousEntry = $PreviousSourceMtimes[$RelativeSource]
+    if ($null -ne $PreviousEntry -and [string]$PreviousEntry.sha256 -eq $SourceHash) {
+        $SourceItem = Get-Item -LiteralPath $SourcePath
+        $SourceItem.LastWriteTimeUtc = [DateTime]::FromFileTimeUtc([Int64]$PreviousEntry.lastWriteTimeUtc)
+    }
+}
+Write-Host ("Reusing PyInstaller analysis cache for {0} tracked build-input files." -f $TrackedBuildFiles.Count)
 
 # Bundle only the Chromium Headless Shell required by local browser QA.
 # Interactive browser automation launches the user's own installed Chrome/Edge/Firefox.
@@ -83,16 +116,29 @@ if (-not $HeadlessExecutable -or -not $HeadlessLicense) {
 }
 
 Write-Host "Building JARVIS desktop application..."
-& $Py -m PyInstaller --noconfirm --clean --onedir --windowed --name JARVIS --contents-directory . --distpath "$D\main" --workpath "$W\main" --specpath $B --icon "$P\config\jarvis.ico" --add-data "$P\actions;actions" --add-data "$P\agents;agents" --add-data "$P\plugins;plugins" --add-data "$P\providers;providers" --add-data "$P\dashboard;dashboard" --add-data "$P\tools;tools" --add-data "$P\visual_novo;visual_novo" --add-data "$P\.agents;.agents" --add-data "$P\core\prompt.txt;core" --add-data "$P\core\face_model.obj;core" --add-data "$P\config\jarvis.ico;config" --collect-all google.genai --collect-all openwakeword --collect-all cv2 --collect-all keyring --collect-submodules keyring.backends --collect-submodules core --collect-submodules memory --collect-submodules gui --collect-submodules visual_novo --hidden-import win32timezone --hidden-import pywintypes --hidden-import pythoncom main.py
+& $Py -m PyInstaller --noconfirm --onedir --windowed --name JARVIS --contents-directory . --distpath "$D\main" --workpath "$W\main" --specpath $B --icon "$P\config\jarvis.ico" --add-data "$P\actions;actions" --add-data "$P\agents;agents" --add-data "$P\plugins;plugins" --add-data "$P\providers;providers" --add-data "$P\dashboard;dashboard" --add-data "$P\tools;tools" --add-data "$P\visual_novo;visual_novo" --add-data "$P\.agents;.agents" --add-data "$P\core\prompt.txt;core" --add-data "$P\core\face_model.obj;core" --add-data "$P\config\jarvis.ico;config" --collect-all google.genai --collect-all openwakeword --collect-all cv2 --collect-all keyring --collect-submodules keyring.backends --collect-submodules core --collect-submodules memory --collect-submodules gui --collect-submodules visual_novo --hidden-import win32timezone --hidden-import pywintypes --hidden-import pythoncom main.py
 if ($LASTEXITCODE -ne 0) { throw "JARVIS application build failed ($LASTEXITCODE)" }
 
 Write-Host "Building isolated wake-word/tray process..."
-& $Py -m PyInstaller --noconfirm --clean --onefile --windowed --name JARVIS-Wake --distpath "$D\wake" --workpath "$W\wake" --specpath $B --collect-all openwakeword --collect-all ai_edge_litert --hidden-import sounddevice --hidden-import numpy --hidden-import core.wake_startup --hidden-import core.windows_process --hidden-import core.wake_tray_win32 wake_daemon.py
+& $Py -m PyInstaller --noconfirm --onefile --windowed --name JARVIS-Wake --distpath "$D\wake" --workpath "$W\wake" --specpath $B --collect-all openwakeword --collect-all ai_edge_litert --hidden-import sounddevice --hidden-import numpy --hidden-import core.wake_startup --hidden-import core.windows_process --hidden-import core.wake_tray_win32 wake_daemon.py
 if ($LASTEXITCODE -ne 0) { throw "Wake daemon build failed ($LASTEXITCODE)" }
 
 Write-Host "Building isolated background-task process..."
-& $Py -m PyInstaller --noconfirm --clean --onefile --windowed --name JARVIS-Tasks --distpath "$D\tasks" --workpath "$W\tasks" --specpath $B --collect-submodules core.tasks --collect-submodules core.intelligence --collect-submodules core.routines --collect-submodules actions --collect-all keyring --collect-submodules keyring.backends --collect-all google.genai --hidden-import httpx task_worker.py
+& $Py -m PyInstaller --noconfirm --onefile --windowed --name JARVIS-Tasks --distpath "$D\tasks" --workpath "$W\tasks" --specpath $B --collect-submodules core.tasks --collect-submodules core.intelligence --collect-submodules core.routines --collect-submodules actions --collect-all keyring --collect-submodules keyring.backends --collect-all google.genai --hidden-import httpx task_worker.py
 if ($LASTEXITCODE -ne 0) { throw "Task worker build failed ($LASTEXITCODE)" }
+
+$CurrentSourceMtimes = @{}
+foreach ($RelativeSource in $TrackedBuildFiles) {
+    if ([string]::IsNullOrWhiteSpace($RelativeSource)) { continue }
+    $SourcePath = Join-Path $P ($RelativeSource -replace '/', '\')
+    if (-not (Test-Path -LiteralPath $SourcePath -PathType Leaf)) { continue }
+    $SourceItem = Get-Item -LiteralPath $SourcePath
+    $CurrentSourceMtimes[$RelativeSource] = @{
+        sha256 = (Get-FileHash -LiteralPath $SourcePath -Algorithm SHA256).Hash.ToLowerInvariant()
+        lastWriteTimeUtc = $SourceItem.LastWriteTimeUtc.ToFileTimeUtc().ToString()
+    }
+}
+$CurrentSourceMtimes | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $SourceMtimeManifest -Encoding UTF8
 
 Copy-Item "$D\main\JARVIS\*" $Out -Recurse -Force
 $BundledVisual = Join-Path $Out "visual_novo"
@@ -154,6 +200,10 @@ if ($HooksDist) {
 $PackageStats = Get-ChildItem $Out -Recurse -File | Measure-Object Length -Sum
 Write-Host ("Package files: {0}; bytes: {1}" -f $PackageStats.Count,$PackageStats.Sum)
 
+if ($env:JARVIS_SKIP_INSTALLER -eq "1") {
+    Write-Host "Skipping full Inno Setup compilation; the incremental package is ready for release."
+    return
+}
 $ISCCCandidates = @(
     (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe"),
     (Join-Path ([Environment]::GetFolderPath("ProgramFilesX86")) "Inno Setup 6\ISCC.exe"),
