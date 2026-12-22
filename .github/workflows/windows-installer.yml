@@ -4,6 +4,13 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      windows_only:
+        description: "Publish the Windows installer without waiting for macOS builders"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -142,6 +149,7 @@ jobs:
           retention-days: 30
 
   build-macos:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_only) }}
     name: Build macOS (${{ matrix.arch }})
     strategy:
       fail-fast: false
@@ -325,6 +333,7 @@ jobs:
     needs:
       - build-windows
       - build-macos
+    if: ${{ always() && needs.build-windows.result == 'success' && ((github.event_name == 'workflow_dispatch' && inputs.windows_only) || needs.build-macos.result == 'success') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -336,51 +345,66 @@ jobs:
           path: release-assets
 
       - name: Download Apple Silicon installer and update archive
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_only) }}
         uses: actions/download-artifact@v4
         with:
           name: JARVIS-macOS-arm64
           path: release-assets
 
       - name: Download Intel installer and update archive
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_only) }}
         uses: actions/download-artifact@v4
         with:
           name: JARVIS-macOS-x86_64
           path: release-assets
 
-      - name: Verify complete release payload
+      - name: Verify release payload
         shell: bash
+        env:
+          WINDOWS_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.windows_only }}
         run: |
           set -euo pipefail
           VERSION="$(printf '%s' "$GITHUB_REF_NAME" | sed 's/^v//')"
           test -s release-assets/JARVIS-Setup.exe
           test -s release-assets/JARVIS-Setup.exe.sha256
-          for arch in arm64 x86_64; do
-            test -s "release-assets/JARVIS-$VERSION-macOS-$arch.dmg"
-            test -s "release-assets/JARVIS-$VERSION-macOS-$arch.dmg.sha256"
-            test -s "release-assets/JARVIS-$VERSION-macOS-$arch.zip"
-            test -s "release-assets/JARVIS-$VERSION-macOS-$arch.zip.sha256"
-          done
+          expected="$(awk 'NR==1 {print $1}' release-assets/JARVIS-Setup.exe.sha256)"
+          actual="$(sha256sum release-assets/JARVIS-Setup.exe | awk '{print $1}')"
+          test -n "$expected" && test "$expected" = "$actual"
+          if [[ "$WINDOWS_ONLY" == "true" ]]; then
+            DELTA_COUNT="$(find release-assets -maxdepth 1 -type f -name '*.delta.zip' | wc -l | tr -d ' ')"
+            test "$DELTA_COUNT" -eq 1
+            for delta in release-assets/*.delta.zip; do
+              expected="$(awk 'NR==1 {print $1}' "$delta.sha256")"
+              actual="$(sha256sum "$delta" | awk '{print $1}')"
+              test -n "$expected" && test "$expected" = "$actual"
+            done
+          else
+            for arch in arm64 x86_64; do
+              test -s "release-assets/JARVIS-$VERSION-macOS-$arch.dmg"
+              test -s "release-assets/JARVIS-$VERSION-macOS-$arch.dmg.sha256"
+              test -s "release-assets/JARVIS-$VERSION-macOS-$arch.zip"
+              test -s "release-assets/JARVIS-$VERSION-macOS-$arch.zip.sha256"
+            done
+            DELTA_COUNT="$(find release-assets -maxdepth 1 -type f -name '*.delta.zip' | wc -l | tr -d ' ')"
+            test "$DELTA_COUNT" -eq 3
+            for delta in release-assets/*.delta.zip; do
+              expected="$(awk 'NR==1 {print $1}' "$delta.sha256")"
+              actual="$(sha256sum "$delta" | awk '{print $1}')"
+              test -n "$expected" && test "$expected" = "$actual"
+            done
+          fi
           ls -lh release-assets
-          DELTA_COUNT="$(find release-assets -maxdepth 1 -type f -name '*.delta.zip' | wc -l | tr -d ' ')"
-          test "$DELTA_COUNT" -eq 3
-          for delta in release-assets/*.delta.zip; do
-            expected="$(awk 'NR==1 {print $1}' "$delta.sha256")"
-            actual="$(sha256sum "$delta" | awk '{print $1}')"
-            test "$expected" = "$actual"
-          done
 
       - name: Publish all desktop installers and update archives
         uses: softprops/action-gh-release@v2
         with:
           name: JARVIS desktop release
           body: |
-            JARVIS desktop release for Windows 10/11 x64, macOS Apple Silicon and macOS Intel.
+            ${{ github.event_name == 'workflow_dispatch' && inputs.windows_only && 'Windows 10/11 x64 release. This release contains the Windows installer and incremental update package.' || 'JARVIS desktop release for Windows 10/11 x64, macOS Apple Silicon and macOS Intel.' }}
 
             The first update to the delta-aware updater uses the complete package once. Starting with the following release, users on the immediately previous stable version download only changed files. Full installers and app archives remain available for older installations, skipped versions and recovery.
 
-            macOS users receive separate Apple Silicon and Intel DMG installers and architecture-specific incremental update packages. Updates verify SHA-256 and replace only changed files, with rollback on failure. Global hotkeys require Input Monitoring permission, and the desktop ink gesture also requires Screen Recording permission. An administrator approval may be requested when the app is in /Applications.
-
-            macOS app bundles remain ad-hoc signed and are not notarized; first-open Gatekeeper warnings may appear.
+            ${{ github.event_name == 'workflow_dispatch' && inputs.windows_only && 'The Windows installer and incremental update package include SHA-256 checksums.' || 'macOS users receive separate Apple Silicon and Intel DMG installers and architecture-specific incremental update packages. Updates verify SHA-256 and replace only changed files, with rollback on failure. Global hotkeys require Input Monitoring permission, and the desktop ink gesture also requires Screen Recording permission. An administrator approval may be requested when the app is in /Applications. macOS app bundles remain ad-hoc signed and are not notarized; first-open Gatekeeper warnings may appear.' }}
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
