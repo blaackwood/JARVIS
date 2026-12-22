@@ -289,7 +289,7 @@ jobs:
           chmod +x installer_macos/build.sh
           ./installer_macos/build.sh
 
-      - name: Build file-level delta from the latest stable macOS release
+      - name: Build file-level delta from the latest stable macOS release when a baseline exists
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -306,6 +306,17 @@ jobs:
             -o "$WORK/latest-release.json"
           BASE_TAG="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["tag_name"])' "$WORK/latest-release.json")"
           BASE_VERSION="$(printf '%s' "$BASE_TAG" | sed 's/^v//')"
+          BASE_NAME="JARVIS-$BASE_VERSION-macOS-$ARCH.zip"
+          HAS_BASE="$(python3 - "$WORK/latest-release.json" "$BASE_NAME" <<'PY'
+          import json,sys
+          release=json.load(open(sys.argv[1], encoding="utf-8"))
+          print("yes" if any(a.get("name")==sys.argv[2] for a in release.get("assets",[]) if isinstance(a,dict)) else "no")
+          PY
+          )"
+          if [[ "$HAS_BASE" != "yes" ]]; then
+            echo "No published full macOS ZIP baseline for $ARCH in $BASE_TAG. Skipping the optional delta; the verified full ZIP remains the updater fallback."
+            exit 0
+          fi
           python3 - "$BASE_VERSION" "$JARVIS_VERSION" <<'PY'
           import re
           import sys
@@ -317,7 +328,6 @@ jobs:
               raise SystemExit("Latest stable release is not older than the target release.")
           PY
 
-          BASE_NAME="JARVIS-$BASE_VERSION-macOS-$ARCH.zip"
           BASE_URL="https://github.com/blaackwood/JARVIS/releases/download/$BASE_TAG/$BASE_NAME"
           BASE_ZIP="$WORK/$BASE_NAME"
           curl -fL --retry 3 "$BASE_URL" -o "$BASE_ZIP"
@@ -447,29 +457,23 @@ jobs:
             actual="$(sha256sum release-assets/JARVIS-Setup.exe | awk '{print $1}')"
             test -n "$expected" && test "$expected" = "$actual"
           fi
-          if [[ "$WINDOWS_ONLY" == "true" ]]; then
-            DELTA_COUNT="$(find release-assets -maxdepth 1 -type f -name '*.delta.zip' | wc -l | tr -d ' ')"
-            test "$DELTA_COUNT" -eq 1
-            for delta in release-assets/*.delta.zip; do
-              expected="$(awk 'NR==1 {print $1}' "$delta.sha256")"
-              actual="$(sha256sum "$delta" | awk '{print $1}')"
-              test -n "$expected" && test "$expected" = "$actual"
-            done
-          else
-            for arch in arm64 x86_64; do
+          for arch in arm64 x86_64; do
+            if [[ "$WINDOWS_ONLY" != "true" ]]; then
               test -s "release-assets/JARVIS-$VERSION-macOS-$arch.dmg"
               test -s "release-assets/JARVIS-$VERSION-macOS-$arch.dmg.sha256"
               test -s "release-assets/JARVIS-$VERSION-macOS-$arch.zip"
               test -s "release-assets/JARVIS-$VERSION-macOS-$arch.zip.sha256"
-            done
-            DELTA_COUNT="$(find release-assets -maxdepth 1 -type f -name '*.delta.zip' | wc -l | tr -d ' ')"
-            test "$DELTA_COUNT" -eq 3
-            for delta in release-assets/*.delta.zip; do
-              expected="$(awk 'NR==1 {print $1}' "$delta.sha256")"
-              actual="$(sha256sum "$delta" | awk '{print $1}')"
-              test -n "$expected" && test "$expected" = "$actual"
-            done
-          fi
+            fi
+          done
+          WINDOWS_DELTA_COUNT="$(find release-assets -maxdepth 1 -type f -name '*windows-x64.delta.zip' | wc -l | tr -d ' ')"
+          test "$WINDOWS_DELTA_COUNT" -eq 1
+          for delta in release-assets/*.delta.zip; do
+            [[ -f "$delta" ]] || continue
+            expected="$(awk 'NR==1 {print $1}' "$delta.sha256")"
+            actual="$(sha256sum "$delta" | awk '{print $1}')"
+            test -n "$expected" && test "$expected" = "$actual"
+          done
+          echo "Optional macOS deltas: $(find release-assets -maxdepth 1 -type f -name '*macOS-*.delta.zip' | wc -l | tr -d ' ')"
           ls -lh release-assets
 
       - name: Publish all desktop installers and update archives

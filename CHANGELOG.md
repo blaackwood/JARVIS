@@ -2,6 +2,17 @@
 
 All notable changes to JARVIS are documented here.
 
+## [0.3.7] - 2026-12-22
+
+### Added
+- Restored the three original starter-task satellites when no background tasks exist. They are templates only and require the user to review and start them.
+- Added a visible JARVIS update check to the in-app Settings screen, next to the existing tray-menu updater.
+- Made macOS delta generation optional when a prior full macOS ZIP baseline does not exist; the signed/checksummed full app ZIP remains available to the updater.
+
+### Improved
+- Clicking an original starter task now prefills its task request for review instead of silently doing nothing.
+- Release validation requires the Windows delta but accepts verified full macOS packages when no compatible delta baseline is published.
+
 ## [0.3.6] - 2026-12-22
 
 ### Added

@@ -190,6 +190,13 @@ class HoloMixin(GalaxyMixin):
                 an = k * math.pi / 4
                 p.drawLine(QPointF(cx + math.cos(an) * 6.5 * s, cy + math.sin(an) * 6.5 * s),
                            QPointF(cx + math.cos(an) * 9 * s, cy + math.sin(an) * 9 * s))
+        elif key == "updates":
+            r = QRectF(cx - 8 * s, cy - 8 * s, 16 * s, 16 * s)
+            p.drawArc(r, 35 * 16, 285 * 16)
+            p.drawLine(QPointF(cx + 5.5 * s, cy - 8 * s),
+                       QPointF(cx + 9 * s, cy - 7 * s))
+            p.drawLine(QPointF(cx + 5.5 * s, cy - 8 * s),
+                       QPointF(cx + 5 * s, cy - 4.5 * s))
         elif key == "wake":
             for dx, hh in ((-6, 4), (-2, 10), (2, 14), (6, 7)):
                 p.drawLine(QPointF(cx + dx * s, cy - hh * s / 2), QPointF(cx + dx * s, cy + hh * s / 2))

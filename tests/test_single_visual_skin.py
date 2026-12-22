@@ -187,6 +187,19 @@ class SingleVisualSkinTests(unittest.TestCase):
         self.assertNotIn("  push:", workflow)
         self.assertNotIn("  pull_request:", workflow)
 
+    def test_settings_exposes_a_manual_in_app_update_button(self):
+        skin = (ROOT / "visual_novo" / "live_skin.py").read_text(encoding="utf-8-sig")
+        self.assertIn('op("updates", "Atualização do JARVIS"', skin)
+        self.assertIn("lambda: w._check_for_updates(manual=True)", skin)
+        self.assertIn('items[0]["lbl"] = self._tr("VERIFICAR")', skin)
+
+    def test_macos_full_zip_is_valid_when_no_compatible_delta_baseline_exists(self):
+        workflow = (ROOT / ".github" / "workflows" / "windows-installer.yml").read_text(encoding="utf-8")
+        self.assertIn("Skipping the optional delta", workflow)
+        self.assertIn("WINDOWS_DELTA_COUNT", workflow)
+        self.assertIn('test -s "release-assets/JARVIS-$VERSION-macOS-$arch.zip"', workflow)
+        self.assertNotIn('test "$DELTA_COUNT" -eq 3', workflow)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -50,6 +50,8 @@ def _mac_ui_trace(message):
     except Exception:
         pass
 
+from starter_tasks import default_starter_tasks
+
 PALETTE = [(130, 98, 255), (60, 255, 200), (255, 176, 64), (255, 100, 140), (120, 190, 255)]
 DAYN = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
 REAL_STATE = {"LISTENING": "listening", "SPEAKING": "speaking",
@@ -70,7 +72,9 @@ class LiveSkin(NovoVisual):
         self.live = True
         self.auto = False
         self.name = (getattr(win, "_assistant_name", "JARVIS") or "JARVIS").upper()
-        self.tasks, self.routines = [], []
+        # Restore the three original starter satellites immediately. They
+        # remain templates until the user selects one and starts a real task.
+        self.tasks, self.routines = default_starter_tasks(), []
         self.tasks_hint = self._tr("(clique num cartão para ver os detalhes)")
         self.log = []
         self._workspace_open = False
@@ -980,7 +984,8 @@ class LiveSkin(NovoVisual):
                           "due": stt.replace("_", " ") + (" · %.1f/%s min" % (used / 60.0, mins) if mins else ""),
                           "pr": 2 if stt == "failed" else (1 if col == 1 else 0), "st": col, "pg": pg})
         done = [t for t in tasks if t["st"] == 2][:8]
-        self.tasks = [t for t in tasks if t["st"] < 2] + done
+        self.tasks = ([t for t in tasks if t["st"] < 2] + done
+                      if tasks else default_starter_tasks())
         # rotinas
         routines = []
         try:
@@ -1045,10 +1050,16 @@ class LiveSkin(NovoVisual):
         routines.sort(key=lambda r: (not r["on"], r["_nt"] == 0, r["_nt"]))
         self.routines = routines
 
-    def _advance(self, i):                       # clique no cartao de tarefa
+    def _advance(self, i):                       # clique no cartao de tarefa/satélite
         t = self.tasks[i]
         if t.get("id"):
             self._via_real(self.win._open_task, t["id"], "TAREFA")
+        elif t.get("starter_prompt"):
+            prefix = ("Create a background task: " if self._language == "en-US"
+                      else "Crie uma tarefa em segundo plano: ")
+            self._goto("home")
+            self._focus_prompt(prefix + t["starter_prompt"])
+            self._note(self._tr("Modelo de tarefa selecionado. Revise e envie para iniciar."))
 
     def _open_routine_i(self, i):                # clique no cartao de rotina
         r = self.routines[i]
@@ -1166,6 +1177,9 @@ class LiveSkin(NovoVisual):
             "lbl": "ABRIR", "c": c, "fn": S(fn),
         }
         items = [
+            op("updates", "Atualização do JARVIS",
+               "Verifique se há uma nova versão e atualize pelo próprio JARVIS",
+               lambda: w._check_for_updates(manual=True), (60, 255, 200)),
             op("remote", "Acesso remoto", "Pareamento seguro com outro dispositivo",
                lambda: self.open_workspace("remote"), (130, 98, 255)),
             op("identity", "Identidade do JARVIS", "Nome, voz, aparência e motor",
@@ -1185,6 +1199,7 @@ class LiveSkin(NovoVisual):
             op("setup", "Chave de API", "Configure o provedor e as credenciais",
                lambda: self.open_workspace("setup"), (60, 255, 200)),
         ]
+        items[0]["lbl"] = self._tr("VERIFICAR")
         # These two controls belong only to Windows; do not expose Windows
         # startup/shortcut actions in the macOS settings screen.
         if sys.platform == "win32":

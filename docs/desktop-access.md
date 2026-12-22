@@ -50,6 +50,17 @@ before asking JARVIS to inspect the desktop.
 - The grant is local to this device and is not shared with another computer.
 - Access grants and revocations are recorded in the local authorization audit.
 
+## In-app updates and starter satellites
+
+The Settings screen includes a JARVIS update card. Selecting **Check** invokes
+the same signed-update flow as the tray menu. When a newer release is available,
+the user can choose Download and update inside JARVIS.
+
+When no real background tasks exist, the home galaxy shows the three original
+starter satellites: weekly news summary, Downloads organization, and voice
+configuration. They are examples/templates, not automatically running tasks.
+Selecting one prefills the command composer; the user must review and send it.
+
 ## Platform notes
 
 On macOS, the user may still need to enable Accessibility and Screen Recording
