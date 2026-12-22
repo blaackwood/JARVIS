@@ -1,3 +1,4 @@
+import os as _os
 import platform as _platform
 import subprocess as _subprocess
 import sys as _sys
@@ -8,6 +9,9 @@ if _platform.system() == "Darwin" and getattr(_sys, "frozen", False):
     _app_data_path = str(app_data_dir())
     if _app_data_path not in _sys.path:
         _sys.path.insert(0, _app_data_path)
+    _vendor_path = _os.path.join(_app_data_path, "vendor")
+    if _os.path.isdir(_vendor_path) and _vendor_path not in _sys.path:
+        _sys.path.insert(0, _vendor_path)
 
 # Console commands are never allowed to flash a terminal from the desktop app.
 from core.windows_process import install_no_console_policy as _install_no_console_policy
@@ -70,6 +74,20 @@ import sounddevice as sd
 import numpy as np
 from google import genai
 from google.genai import types
+def _wdbg(msg):
+    """Append one timestamped line to wake-debug.log (never raises, no core import)."""
+    try:
+        import os as _o, time as _t
+        with open(_o.path.expanduser("~/Library/Application Support/JARVIS/wake-debug.log"), "a", encoding="utf-8") as _f:
+            _f.write(f"{_t.strftime('%H:%M:%S')}.{int((_t.time() % 1) * 1000):03d} {msg}\n")
+    except Exception:
+        pass
+
+try:
+    import core as _core_pkg
+    _wdbg(f"main.py loaded from {__file__} | frozen={getattr(sys, 'frozen', False)} | core={getattr(_core_pkg, '__file__', None)} | path0={sys.path[:3]}")
+except Exception as _e:
+    _wdbg(f"main.py loaded (boot info failed: {_e!r})")
 from ui import JarvisUI
 from memory.project_memory import (update_project, search_projects, list_projects, format_project_for_prompt, save_session_summary_for_projects)
 from memory.memory_manager import (
@@ -946,8 +964,17 @@ class JarvisLive:
         self.ui.on_interrupt      = self.interrupt
         self.ui.on_voice_change   = self._on_voice_change     # voice picker → rebuild session
         self.ui.on_audio_device_change = self._on_audio_device_change
+        # JarvisUI is a facade around MainWindow. In this release the
+        # camera setter exists on MainWindow but is not forwarded by the
+        # facade, so bridge it here instead of aborting the startup thread.
+        _ui_window = getattr(self.ui, "_win", self.ui)
+        if not callable(getattr(self.ui, "set_camera_frame_callback", None)):
+            _camera_setter = getattr(_ui_window, "set_camera_frame_callback", None)
+            if not callable(_camera_setter):
+                raise RuntimeError("The desktop UI does not expose camera-frame callback support.")
+            self.ui.set_camera_frame_callback = _camera_setter
+        _ui_window.on_camera_stream_stopped = self._on_camera_stream_stopped
         self.ui.set_camera_frame_callback(None)
-        self.ui.on_camera_stream_stopped = self._on_camera_stream_stopped
         self._reconnect_event: asyncio.Event | None = None
         self._reconnect_keep = True   # False → next rebuild drops the resumption handle
 
@@ -1066,6 +1093,11 @@ class JarvisLive:
             print(f"[Cloud] reminder sync not started: {e}")
 
         self._wake_enabled     = get_wake_word_enabled()
+        try:
+            pass
+            _wdbg(f"init: wake_enabled={self._wake_enabled}")
+        except Exception:
+            pass
         self._awake            = not self._wake_enabled
         self._wake_detector: WakeWordDetector | None = None
         self._wake_sleep_timeout = WAKE_SLEEP_TIMEOUT
@@ -1209,7 +1241,13 @@ class JarvisLive:
                 notify=lambda m: self.ui.write_log(f"SYS: {m}"),
             )
         if not self._wake_detector.ready:
-            return self._wake_detector.start()
+            _ok = self._wake_detector.start()
+            try:
+                pass
+                _wdbg(f"ensure_detector: start() -> {_ok}")
+            except Exception:
+                pass
+            return _ok
         return True
 
     def _on_wake_detected(self) -> None:
@@ -1217,6 +1255,20 @@ class JarvisLive:
         self.wake(reason="wake word")
 
     def wake(self, reason: str = "wake word") -> None:
+        # macOS hibernation: the window was hidden by the close button, so bring
+        # it back (signal is queued onto the GUI thread).
+        if sys.platform == "darwin":
+            try:
+                _sig = getattr(getattr(self.ui, "_win", None), "_wake_restore_sig", None)
+                try:
+                    pass
+                    _wdbg(f"wake(): reason={reason} signal={'ok' if _sig is not None else 'MISSING'} awake={self._awake} muted={self.ui.muted}")
+                except Exception:
+                    pass
+                if _sig is not None:
+                    _sig.emit()
+            except Exception as _exc:
+                print(f"[Wake] could not restore window: {_exc}")
         # The local wake detector also remains active while the conversation
         # microphone is muted. Saying the wake phrase explicitly restores the
         # conversation mic; ordinary speech while muted never reaches Gemini.
@@ -3709,6 +3761,7 @@ class JarvisLive:
 
     async def _play_audio(self):
         print("[JARVIS] 🔊 Play started (sample-clocked)")
+        from memory.config_manager import get_speech_volume
 
         speaker_name = get_output_device()
         speaker_device = audio_devices.resolve(speaker_name, "output")
@@ -3824,6 +3877,12 @@ class JarvisLive:
 
                 try:
                     pcm = np.frombuffer(bytes(batch), dtype=np.int16)
+                    gain = get_speech_volume() / 100.0
+                    if gain < 0.999:
+                        pcm = np.clip(
+                            pcm.astype(np.float32) * gain, -32768, 32767
+                        ).astype(np.int16)
+                        batch = bytearray(pcm.tobytes())
                     if pcm.size:
                         stream_start = player.written_seconds()
                         audible_now = player.audible_seconds()
@@ -3887,6 +3946,7 @@ class JarvisLive:
 
     async def _play_audio_legacy(self):
         print("[JARVIS] 🔊 Play started")
+        from memory.config_manager import get_speech_volume
 
         _spk_name = get_output_device()
         _spk_dev  = audio_devices.resolve(_spk_name, "output")
@@ -3962,6 +4022,12 @@ class JarvisLive:
                 # level and let the HUD play it out in step with the audio.
                 try:
                     pcm = np.frombuffer(bytes(batch), dtype=np.int16)
+                    gain = get_speech_volume() / 100.0
+                    if gain < 0.999:
+                        pcm = np.clip(
+                            pcm.astype(np.float32) * gain, -32768, 32767
+                        ).astype(np.int16)
+                        batch = bytearray(pcm.tobytes())
                     hop = _VIS_HOP / RECEIVE_SAMPLE_RATE
                     frames = _pcm_visemes(pcm, sr=RECEIVE_SAMPLE_RATE)
                     # When does this batch become audible? The stream was
@@ -4707,7 +4773,9 @@ class JarvisLive:
                     tg.create_task(self._send_realtime())
                     tg.create_task(self._listen_audio())
                     tg.create_task(self._receive_audio())
-                    tg.create_task(self._play_audio())
+                    # Use the stable blocking PortAudio writer for speech output.
+                    # Keep the sample-clocked player available for future validation.
+                    tg.create_task(self._play_audio_legacy())
                     tg.create_task(self._run_system_monitor())
                     if self._routines is None:
                         # Routines did not load: the fixed schedules they replaced.

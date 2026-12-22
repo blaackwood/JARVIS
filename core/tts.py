@@ -49,6 +49,18 @@ def _to_numpy(samples) -> np.ndarray:
     return np.asarray(samples, dtype=np.float32)
 
 
+def _apply_speech_gain(samples: np.ndarray) -> np.ndarray:
+    """Apply the persistent JARVIS-only speech level to float PCM."""
+    try:
+        from memory.config_manager import get_speech_volume
+        gain = get_speech_volume() / 100.0
+    except Exception:
+        gain = 1.0
+    if gain >= 0.999:
+        return samples
+    return np.asarray(samples, dtype=np.float32) * gain
+
+
 def _compress_silence(
     arr: np.ndarray,
     sample_rate: int    = 24_000,
@@ -81,7 +93,7 @@ def _play_np(samples, sample_rate: int) -> None:
     """Play float32 mono (or stereo) audio via sounddevice.
     Accepts numpy arrays or PyTorch tensors.
     """
-    sd.play(_to_numpy(samples), sample_rate)
+    sd.play(_apply_speech_gain(_to_numpy(samples)), sample_rate)
     sd.wait()
 
 
@@ -94,7 +106,7 @@ def _play_audio_bytes(audio_bytes: bytes) -> None:
         nchannels=1,
     )
     samples = np.array(decoded.samples, dtype=np.float32)
-    sd.play(samples, decoded.sample_rate)
+    sd.play(_apply_speech_gain(samples), decoded.sample_rate)
     sd.wait()
 
 

@@ -131,6 +131,15 @@ def classify_action(tool_name: str, parameters: dict | None = None) -> str:
     params = parameters or {}
     action = str(params.get("action") or "").lower().replace("-", "_").replace(" ", "_")
 
+    if name == "study_engine":
+        if action in {"dashboard", "visual_dashboard", "anki_status", "control_visual_lesson", "continue_learning_path", "learning_path_status",
+            "list_topics", "list_materials", "search_library", "review_essay", "essay_guide", "get_questions", "bank_status", "exam_status", "remediation_status", "due_reviews", "plan", "status"}:
+            return "read_only"
+        if action in {"add_topic", "import_topics", "record_attempt", "submit_answer", "start_practice", "start_simulado", "start_remediation", "review_result", "start_session", "finish_session", "finish_learning_path", "start_learning_path", "answer_visual_quiz",
+            "register_material", "import_questions", "add_question", "set_exam", "index_material", "summarize_topic", "summarize_material", "create_anki_cards"}:
+            return "reversible_change"
+        return "unknown_high_impact"
+
     if name == "file_processor":
         ext = os.path.splitext(str(params.get("file_path") or ""))[1].lower()
         # file_path is intentionally optional: the processor resolves the

@@ -36,7 +36,10 @@ def mixc(a, b, m):
     return (a[0] + (b[0] - a[0]) * m, a[1] + (b[1] - a[1]) * m, a[2] + (b[2] - a[2]) * m)
 
 
-class HoloMixin:
+from galaxy_orb import GalaxyMixin
+
+
+class HoloMixin(GalaxyMixin):
     def _tr(self, text):
         """Translate a fixed interface label without translating user content."""
         return tr(text, getattr(self, "_language", None))
@@ -44,7 +47,7 @@ class HoloMixin:
     # ------------------------------------------------------------ setup
     def init_extras(self):
         self.muted = False
-        self.orb_style = "holo"
+        self.orb_style = "galaxia"
         self.f_tab = mk_font(8, True, 1.6)
         self.f_sub = mk_font(8, True, 1.4)
         self.f_date = mk_font(8, True, 1.6)
@@ -133,8 +136,9 @@ class HoloMixin:
         self._goto("home")
 
     def do_style(self):
-        self.orb_style = "neural" if self.orb_style == "holo" else "holo"
-        self._log("Esfera: " + ("holograma" if self.orb_style == "holo" else "núcleo neural"))
+        order = ["galaxia", "holo", "neural"]
+        self.orb_style = order[(order.index(self.orb_style) + 1) % 3] if self.orb_style in order else "galaxia"
+        self._log("Esfera: " + {"galaxia": "galáxia", "holo": "holograma", "neural": "núcleo neural"}[self.orb_style])
 
     def flip(self, k, name):
         self.cflags[k] = not self.cflags[k]
@@ -302,7 +306,12 @@ class HoloMixin:
 
     # -------------------------------------------------------------- orb
     def _orb(self, p, cx, cy, R):
-        if self.orb_style == "neural":
+        if self.orb_style == "galaxia":
+            try:
+                self._orb_galaxy(p, cx, cy, R)
+            except Exception as e:
+                print("galaxy orb error:", e)
+        elif self.orb_style == "neural":
             self._orb_neural(p, cx, cy, R)
         else:
             self._orb_holo(p, cx, cy, R)
@@ -467,8 +476,8 @@ class HoloMixin:
              "on": fl["wake"], "c": (60, 255, 200), "fn": lambda: self.flip("wake", "Palavra de ativação")},
             {"k": "ptt", "t": "Apertar para falar", "d": "Só escuta com a tecla pressionada", "kind": "sw",
              "on": fl["ptt"], "c": (176, 156, 255), "fn": lambda: self.flip("ptt", "Apertar para falar")},
-            {"k": "style", "t": "Visual da esfera", "d": "Alterna holograma e núcleo neural", "kind": "act",
-             "lbl": "HOLOGRAMA" if self.orb_style == "holo" else "NEURAL", "c": (255, 176, 64),
+            {"k": "style", "t": "Visual da esfera", "d": "Alterna galáxia, holograma e núcleo neural", "kind": "act",
+             "lbl": {"galaxia": "GALÁXIA", "holo": "HOLOGRAMA"}.get(self.orb_style, "NEURAL"), "c": (255, 176, 64),
              "fn": self.do_style},
         ]
 
@@ -527,7 +536,7 @@ class HoloMixin:
                 p.setPen(QPen(qc(c, 0.6), 1))
                 p.drawPath(cp)
                 p.setPen(qc(c, 1.0))
-                p.drawText(cr, AL.AlignCenter, button_label)
+                p.drawText(cr, AL.AlignCenter, it["lbl"])
             self._hit(r, it["fn"], ("ctl", it["k"]))
 
     # ----------------------------------------------------- configuracoes

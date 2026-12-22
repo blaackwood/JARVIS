@@ -24,6 +24,19 @@ import threading
 from pathlib import Path
 from typing import Callable
 
+import time as _time
+_DBG_PATH = Path.home() / "Library" / "Application Support" / "JARVIS" / "wake-debug.log"
+
+
+def dbg(msg: str) -> None:
+    """Append one timestamped line to wake-debug.log (never raises)."""
+    try:
+        with open(_DBG_PATH, "a", encoding="utf-8") as f:
+            f.write(f"{_time.strftime('%H:%M:%S')}.{int((_time.time() % 1) * 1000):03d} {msg}\n")
+    except Exception:
+        pass
+
+
 # Pretrained openwakeword model that listens for "Hey Jarvis".
 WAKE_MODEL = "hey_jarvis"
 # Score in [0,1]; above this counts as a detection. Tunable per environment.
@@ -147,6 +160,7 @@ class WakeWordDetector:
             self._model = Model(wakeword_models=[WAKE_MODEL], inference_framework="onnx")
         except Exception as e:
             self._logger(f"Wake word: could not load model — {e}")
+            dbg(f"could not load model: {e!r}")
             self._notify("Wake word unavailable — use the WAKE NOW button.")
             self._model = None
             return False
@@ -155,6 +169,7 @@ class WakeWordDetector:
         self._thread = threading.Thread(target=self._loop, daemon=True, name="WakeWordThread")
         self._thread.start()
         self._logger("Wake word: listening for 'Hey Jarvis'.")
+        dbg("detector started")
         return True
 
     def stop(self) -> None:
@@ -220,7 +235,10 @@ class WakeWordDetector:
                             score = max(score, float(v))
                     if score == 0.0 and scores:
                         score = max(float(v) for v in scores.values())
+                if score >= 0.15:
+                    dbg(f"score={score:.2f} backlog={self._queue.qsize()} threshold={self._threshold}")
                 if score >= self._threshold:
+                    dbg(f"DETECT score={score:.2f}")
                     # drain any backlog and clear the model, so one utterance is one wake
                     self._drain()
                     self._reset_model()

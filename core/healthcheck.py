@@ -99,6 +99,45 @@ def _check_memory(base: Path) -> list[dict]:
     return checks
 
 
+
+def _check_study_engine(base: Path) -> dict:
+    db = base / "memory" / "study_engine.sqlite3"
+    if not db.exists():
+        return _check("study_engine", "Study Engine", "info",
+                      "Ainda não há histórico de aprendizagem; o banco será criado no primeiro uso.")
+    try:
+        uri = db.resolve().as_uri() + "?mode=ro"
+        conn = sqlite3.connect(uri, uri=True, timeout=2.0)
+        try:
+            integrity = conn.execute("PRAGMA quick_check").fetchone()
+            tables = {row[0] for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            required = {"subjects", "topics", "attempts", "reviews", "review_history", "sessions",  "study_materials", "study_material_chunks", "study_material_fts", "learning_paths", "subject_attempts", "session_questions", "remediations"}
+            if not integrity or integrity[0] != "ok" or not required.issubset(tables):
+                return _check("study_engine", "Study Engine", "warning",
+                              "Banco de aprendizagem precisa de verificação; nenhum dado foi alterado.")
+            topics = conn.execute("SELECT COUNT(*) FROM topics").fetchone()[0]
+            attempts = conn.execute("SELECT COUNT(*) FROM attempts").fetchone()[0]
+            materials = conn.execute("SELECT COUNT(*) FROM study_materials").fetchone()[0]
+            material_chunks = conn.execute("SELECT COUNT(*) FROM study_material_chunks").fetchone()[0]
+            indexed_materials = conn.execute("SELECT COUNT(DISTINCT material_id) FROM study_material_chunks").fetchone()[0]
+            general_attempts = conn.execute("SELECT COUNT(*) FROM subject_attempts").fetchone()[0]
+            pending_remediations = conn.execute("SELECT COUNT(*) FROM remediations WHERE status='pending'").fetchone()[0]
+            active_paths = conn.execute("SELECT COUNT(*) FROM learning_paths WHERE finished_at IS NULL").fetchone()[0]
+            completed_paths = conn.execute("SELECT COUNT(*) FROM learning_paths WHERE finished_at IS NOT NULL").fetchone()[0]
+            return _check("study_engine", "Study Engine", "ok",
+                          f"Banco íntegro; {topics} assuntos, {attempts} tentativas por tópico, "
+                          f"{general_attempts} tentativas gerais, {materials} materiais, "
+                          f"{indexed_materials} indexados ({material_chunks} trechos), "
+                          f"{active_paths} trilhas ativas/{completed_paths} concluídas e "
+                          f"{pending_remediations} reforços pendentes.")
+        finally:
+            conn.close()
+    except Exception as exc:
+        return _check("study_engine", "Study Engine", "warning",
+                      f"Não foi possível verificar o banco ({type(exc).__name__}).")
+
+
 def _check_agents(base: Path) -> dict:
     try:
         from core.tasks.agents import load
@@ -350,7 +389,7 @@ def collect_health(base_dir: str | Path | None = None, *,
     base = Path(base_dir or BASE_DIR).resolve()
     cfg, config_check = _check_config(base)
     task_data, task_check = _check_tasks(base)
-    checks = [config_check, *_check_memory(base), _check_agents(base),
+    checks = [config_check, *_check_memory(base), _check_study_engine(base), _check_agents(base),
               task_check, _check_worker(base)]
     checks.extend(_check_startup(base, platform_name=platform_name, environ=environ))
     checks.extend(_check_local_services(cfg, base, probe_services))

@@ -46,7 +46,7 @@ _SKULL_BULGE = 1.04
 
 _NECK_RINGS, _NECK_SEGS = 9, 14
 _NECK_Z = -1.6                   # the neck tube's axis, in model units
-_WIRE_STRIDE = 3                 # keep every n-th edge; the surface carries the form
+_WIRE_STRIDE = 6                 # lighter lattice; shaded anatomy and landmarks preserve the face
 
 # MediaPipe landmark rings. Verified against the geometry at build time — see
 # `_check_landmarks` — so a wrong index can never silently animate the cheek.

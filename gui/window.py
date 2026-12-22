@@ -19,10 +19,21 @@ from core.i18n import tr as _tr
 
 import psutil
 
+def _wdbg(msg):
+    """Append one timestamped line to wake-debug.log (never raises, no core import)."""
+    try:
+        import os as _o, time as _t
+        with open(_o.path.expanduser("~/Library/Application Support/JARVIS/wake-debug.log"), "a", encoding="utf-8") as _f:
+            _f.write(f"{_t.strftime('%H:%M:%S')}.{int((_t.time() % 1) * 1000):03d} {msg}\n")
+    except Exception:
+        pass
+
+_wdbg(f"gui/window.py loaded from {__file__}")
+
 from PyQt6.QtCore import (
     QEasingCurve, QLineF, QMimeData, QObject, QParallelAnimationGroup, QPointF,
     QPoint, QPropertyAnimation, QRect, QRectF, QSize, QSizeF, Qt, QTimer,
-    QUrl, pyqtSignal,
+    QUrl, QThread, pyqtSignal,
 )
 from PyQt6.QtGui import (
     QBrush, QColor, QConicalGradient, QDragEnterEvent, QDropEvent, QFont,
@@ -99,11 +110,36 @@ from gui.widgets import (ArcLogo, CommandFrame, DataRow, HeaderBar, HoloPanel, I
                          TaskRow)
 
 
+from PyQt6.QtWidgets import QTextBrowser as _QTextBrowser
+
+
+class _LinkBrowser(_QTextBrowser):
+    """Read-only text panel: selectable, copyable, with clickable links.
+    Any caller that sets plain text (even outside _show_content) gets the
+    links made clickable, so no code path can show dead text."""
+
+    def setPlainText(self, text):
+        try:
+            _wdbg(f"content panel setPlainText len={len(str(text or ''))}")
+            self.setHtml(MainWindow._linkify_content(text))
+        except Exception as exc:
+            _wdbg(f"content panel linkify failed: {exc!r}")
+            super().setPlainText(text)
+
+    def setText(self, text):
+        self.setPlainText(text)
+
+    def setSource(self, *_a, **_k):
+        # Never navigate inside the panel; links open in the browser.
+        pass
+
+
 class MainWindow(QMainWindow):
     _log_sig        = pyqtSignal(str)
     _state_sig      = pyqtSignal(str)
     _hide_sig       = pyqtSignal()       # hide HUD safely from async/tool threads
     _hibernate_sig  = pyqtSignal()       # full low-footprint hibernation
+    _wake_restore_sig = pyqtSignal()      # macOS: "Hey Jarvis" brings the hidden window back
     _hibernate_prepared_sig = pyqtSignal(bool, str)  # background checkpoint result
     _mute_sig       = pyqtSignal(bool)       # thread-safe mute changes (wake detector thread)
     _global_mute_sig = pyqtSignal()          # global F4 event from native keyboard monitor
@@ -116,6 +152,8 @@ class MainWindow(QMainWindow):
     _visual_passthrough_sig = pyqtSignal(bool, object)  # allow real app clicks through the board
     _visual_state_sig = pyqtSignal(object)  # drawing animation state acknowledgement
     _visual_quiz_sig = pyqtSignal(object)  # quiz selection from the visual board
+    _visual_voice_answer_sig = pyqtSignal(str, object)  # spoken option + acknowledgement
+    _visual_lesson_navigate_sig = pyqtSignal(str, object)  # voice navigation + acknowledgement
     _visual_clear_sig = pyqtSignal()          # clear the teaching board
     _visual_edit_sig = pyqtSignal(str, str, object, float, float, object)  # operation, id, patch, dx, dy, ack
     _visual_inspect_sig = pyqtSignal(object)  # ack
@@ -153,9 +191,92 @@ class MainWindow(QMainWindow):
     _update_download_done_sig = pyqtSignal(str)
     _update_download_error_sig = pyqtSignal(str)
     _update_download_cancelled_sig = pyqtSignal()
+    _initial_config_check_result_sig = pyqtSignal(bool)
 
     def __init__(self, face_path: str):
         super().__init__()
+        # PyInstaller stores ui.py inside PYZ, while visual_novo is shipped
+        # as a real directory beside the executable in Contents/Resources.
+        # Point the frozen facade at that directory before _attach_holo_skin().
+        try:
+            _ui_module = sys.modules.get("ui")
+            _bundle_root = Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
+            _visual_dir = _bundle_root / "visual_novo"
+            if not _visual_dir.is_dir():
+                _bundle_root = Path(sys.executable).resolve().parent.parent / "Frameworks"
+                _visual_dir = _bundle_root / "visual_novo"
+            if not _visual_dir.is_dir():
+                _bundle_root = Path(sys.executable).resolve().parent.parent / "Resources"
+                _visual_dir = _bundle_root / "visual_novo"
+            # User-owned visual modules live outside the signed .app bundle.
+            # This lets UI fixes ship without changing the app's code identity
+            # or invalidating its Keychain access control.
+            _user_visual_dir = Path(app_data_dir()) / "visual_novo"
+            if _user_visual_dir.is_dir():
+                _visual_dir = _user_visual_dir
+            if _ui_module is not None and _visual_dir.is_dir():
+                _ui_module.__file__ = str(_bundle_root / "ui.py")
+                if str(_visual_dir) not in sys.path:
+                    sys.path.insert(0, str(_visual_dir))
+                _jarvis_ui = getattr(_ui_module, "JarvisUI", None)
+                if _jarvis_ui is not None:
+                    def _attach_bundled_holo_skin(_instance):
+                        _path = str(_visual_dir)
+                        if _path not in sys.path:
+                            sys.path.insert(0, _path)
+                        import importlib as _importlib
+                        # PyInstaller's frozen importer shadows these modules with the
+                        # copies baked into the executable, so edits on disk were
+                        # ignored. Load the on-disk files explicitly instead.
+                        import importlib.util as _ilu
+                        for _mod_name in ("holo_ui", "preview", "live_skin"):
+                            _mod_file = _visual_dir / (_mod_name + ".py")
+                            _mod_spec = _ilu.spec_from_file_location(_mod_name, str(_mod_file))
+                            _mod = _ilu.module_from_spec(_mod_spec)
+                            sys.modules[_mod_name] = _mod
+                            _mod_spec.loader.exec_module(_mod)
+                        _skin_module = sys.modules["live_skin"]
+                        _skin = _skin_module.attach(_instance._win)
+                        if _skin is None:
+                            raise RuntimeError("The bundled JARVIS visual could not be attached.")
+                        _instance._win._holo_skin = _skin
+                        with open("/tmp/jarvis-live-skin-path.txt", "a", encoding="utf-8") as _f:
+                            _f.write(f"loaded {_skin_module.__file__} loader={type(getattr(_skin_module, '__spec__', None) and _skin_module.__spec__.loader).__name__} has_trace={hasattr(_skin_module, '_mac_ui_trace')} cached={getattr(_skin_module, '__cached__', None)} cls={type(_skin).__module__}\n")
+                    _jarvis_ui._attach_holo_skin = _attach_bundled_holo_skin
+                with open("/tmp/jarvis-live-skin-path.txt", "a", encoding="utf-8") as _f:
+                    _f.write(f"ui={_ui_module.__file__} visual={_visual_dir}\n")
+        except Exception as _path_error:
+            print(f"[UI] Could not resolve bundled visual directory: {_path_error!r}")
+        # Add the per-user optional dependencies before the live engine starts.
+        try:
+            _vendor_path = str(app_data_dir() / "vendor")
+            if os.path.isdir(_vendor_path) and _vendor_path not in sys.path:
+                sys.path.insert(0, _vendor_path)
+        except Exception as _vendor_error:
+            print(f"[Dependencies] User vendor path unavailable: {_vendor_error}")
+
+        # JarvisUI wraps this MainWindow, but v0.3.3 forgot to forward the
+        # camera callback API. Install the missing facade bridge once, while
+        # the wrapper class is already imported and before JarvisLive uses it.
+        try:
+            _facade = getattr(sys.modules.get("ui"), "JarvisUI", None)
+            if _facade is not None and not callable(getattr(_facade, "set_camera_frame_callback", None)):
+                def _set_camera_frame_callback(_instance, callback, interval_seconds=2.0):
+                    return _instance._win.set_camera_frame_callback(callback, interval_seconds)
+                _facade.set_camera_frame_callback = _set_camera_frame_callback
+            if _facade is not None and not isinstance(vars(_facade).get("on_camera_stream_stopped"), property):
+                _facade.on_camera_stream_stopped = property(
+                    lambda _instance: _instance._win.on_camera_stream_stopped,
+                    lambda _instance, value: setattr(_instance._win, "on_camera_stream_stopped", value),
+                )
+        except Exception as _facade_error:
+            print(f"[UI] JarvisUI facade bridge unavailable: {_facade_error}")
+
+        try:
+            with open('/tmp/jarvis-mainwindow-init.txt', 'a', encoding='utf-8') as _f:
+                _f.write('MainWindow init from ' + __file__ + '\n')
+        except Exception:
+            pass
         self._face_path = face_path
 
         # Load customization from config
@@ -182,7 +303,27 @@ class MainWindow(QMainWindow):
                 self._app_icon = QIcon()
         if not self._app_icon.isNull():
             self.setWindowIcon(self._app_icon)
-            QApplication.setWindowIcon(self._app_icon)
+            # Dock icon: the artwork fills the whole tile, so it looks bigger
+            # than other apps. Shrink it inside a transparent canvas.
+            try:
+                from PyQt6.QtGui import QPixmap, QPainter
+                _src = self._app_icon.pixmap(1024, 1024)
+                _canvas = QPixmap(1024, 1024)
+                _canvas.fill(Qt.GlobalColor.transparent)
+                _side = int(1024 * 0.70)
+                _scaled = _src.scaled(
+                    _side, _side,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+                _pt = QPainter(_canvas)
+                _pt.drawPixmap((1024 - _scaled.width()) // 2,
+                               (1024 - _scaled.height()) // 2, _scaled)
+                _pt.end()
+                QApplication.setWindowIcon(QIcon(_canvas))
+            except Exception as _exc:
+                print(f"[Icon] dock icon resize failed: {_exc!r}")
+                QApplication.setWindowIcon(self._app_icon)
         self.setMinimumSize(_MIN_W, _MIN_H)
         self.resize(_DEFAULT_W, _DEFAULT_H)
 
@@ -448,8 +589,11 @@ class MainWindow(QMainWindow):
         self._update_metrics()
 
         self._log_sig.connect(self._log.append_log)
+        self._log_sig.connect(self._on_log_wake_hint)
+        self._state_sig.connect(self._on_state_trace)
         self._state_sig.connect(self._apply_state)
         self._hibernate_sig.connect(self._hibernate_from_tray)
+        self._wake_restore_sig.connect(self._wake_restore_window)
         self._hibernate_prepared_sig.connect(self._on_hibernate_prepared)
         self._hide_sig.connect(self._hide_hud)
         self._mute_sig.connect(self._set_muted)
@@ -463,6 +607,8 @@ class MainWindow(QMainWindow):
         self._visual_passthrough_sig.connect(self._set_visual_input_passthrough)
         self._visual_state_sig.connect(self._visual_animation_state)
         self._visual_quiz_sig.connect(self._forward_visual_quiz_answer)
+        self._visual_voice_answer_sig.connect(self._submit_visual_voice_answer)
+        self._visual_lesson_navigate_sig.connect(self._navigate_visual_lesson)
         self._visual_clear_sig.connect(self._clear_visual_board)
         self._visual_edit_sig.connect(self._edit_visual_board)
         self._visual_inspect_sig.connect(self._inspect_visual_board)
@@ -520,9 +666,22 @@ class MainWindow(QMainWindow):
         QApplication.clipboard().dataChanged.connect(self._on_clipboard_changed)
 
         self._overlay: SetupOverlay | None = None
-        self._ready = self._check_config()
-        if not self._ready:
-            self._show_setup()
+        if _OS == "Darwin":
+            # Keychain's SecItemCopyMatching can block while macOS resolves
+            # access to the login vault. Never run it on Qt's UI thread.
+            self._ready = False
+            self._initial_config_check_result_sig.connect(
+                self._on_initial_config_check_result
+            )
+            threading.Thread(
+                target=self._run_initial_config_check,
+                name="JARVIS-Keychain-Check",
+                daemon=True,
+            ).start()
+        else:
+            self._ready = self._check_config()
+            if not self._ready:
+                self._show_setup()
 
         # F4 is a system-wide microphone-mute key on Windows and macOS.
         # Windows polls the async key state; macOS uses a listen-only Quartz tap.
@@ -542,6 +701,11 @@ class MainWindow(QMainWindow):
                     self._global_mute_sig.emit
                 )
                 scope = self._global_mute_hook.start()
+                try:
+                    pass
+                    _wdbg(f"global F4: scope={scope} failure={self._global_mute_hook.failure_reason!r}")
+                except Exception:
+                    pass
                 if scope != "global":
                     self._f4_sc = QShortcut(QKeySequence("F4"), self)
                     self._f4_sc.activated.connect(self._toggle_mute)
@@ -557,6 +721,7 @@ class MainWindow(QMainWindow):
                 app = QApplication.instance()
                 if app is not None:
                     app.aboutToQuit.connect(self._stop_global_mute_hook)
+                    app.applicationStateChanged.connect(self._on_application_state_changed)
             except Exception as exc:
                 self._f4_sc = QShortcut(QKeySequence("F4"), self)
                 self._f4_sc.activated.connect(self._toggle_mute)
@@ -615,6 +780,12 @@ class MainWindow(QMainWindow):
             self._update_poll_timer = QTimer(self)
             self._update_poll_timer.timeout.connect(self._check_for_updates)
             self._update_poll_timer.start(12 * 60 * 60 * 1000 + 120_000)
+
+        try:
+            with open('/tmp/jarvis-mainwindow-init.txt', 'a', encoding='utf-8') as _f:
+                _f.write('MainWindow init COMPLETE from ' + __file__ + '\n')
+        except Exception:
+            pass
 
     def _check_for_updates(self, manual: bool = False):
         if not manual and not getattr(self, "_ready", False):
@@ -792,9 +963,131 @@ class MainWindow(QMainWindow):
             "JARVIS", _tr("Update download cancelled. Nothing was installed.")
         )
     def _restore_from_tray(self):
+        self._bg_hidden = False
         self.showNormal()
         self.raise_()
         self.activateWindow()
+
+    def _on_application_state_changed(self, state):
+        """Restore a minimized macOS HUD when the user reopens JARVIS from the Dock."""
+        if state == Qt.ApplicationState.ApplicationActive:
+            QTimer.singleShot(600, self._auto_wake_if_foreground)
+        else:
+            self._manual_sleep = False   # left the front: wake word rules again
+        if sys.platform != "darwin" or state != Qt.ApplicationState.ApplicationActive:
+            return
+        if self.isMinimized() or (getattr(self, "_bg_hidden", False) and not self.isVisible()):
+            QTimer.singleShot(0, self._restore_from_tray)
+
+    def _on_state_trace(self, state):
+        _wdbg(f"state: {state}")
+        self._sleeping = (str(state).upper() == "SLEEPING")
+        if self._sleeping:
+            QTimer.singleShot(800, self._auto_wake_if_foreground)
+
+    def _auto_wake_if_foreground(self):
+        """With JARVIS in front, the microphone stays open: "Hey Jarvis" is only
+        needed while the app is in the background."""
+        try:
+            import time as _t
+            if not getattr(self, "_sleeping", False):
+                return
+            if getattr(self, "_manual_sleep", False):
+                return
+            if QApplication.applicationState() != Qt.ApplicationState.ApplicationActive:
+                return
+            if not self.isVisible() or self.isMinimized():
+                return
+            if not self.on_wake_manual:
+                return
+            now = _t.monotonic()
+            if now - getattr(self, "_last_auto_wake", 0.0) < 3.0:
+                return
+            self._last_auto_wake = now
+            _wdbg("auto-wake: app in foreground while sleeping")
+            self.on_wake_manual()
+            self._refresh_wake_btns()
+        except Exception as exc:
+            _wdbg(f"auto-wake failed: {exc!r}")
+
+    def _on_log_wake_hint(self, text):
+        """The packaged main.py reports a wake-word hit only through the activity
+        log ("SYS: Awake — wake word." / "SYS: Wake phrase detected ..."), so the
+        window listens for those lines and brings itself to the front."""
+        try:
+            t = str(text)
+            # Timeline trace: SYS lines in full (they are status messages); for
+            # conversation lines only the speaker tag and length, never the text.
+            if t.startswith("SYS:"):
+                _wdbg(f"log: {t[:140]}")
+            else:
+                _wdbg(f"log: {t.split(':', 1)[0][:20]} ({len(t)} chars)")
+            if ("Awake" in t and "wake word" in t) or t.startswith("SYS: Wake phrase detected"):
+                _wdbg(f"wake hint from log: {t[:80]!r}")
+                self._wake_restore_window()
+        except Exception as exc:
+            _wdbg(f"wake hint error: {exc!r}")
+
+    def _wake_restore_window(self):
+        """Called (via signal, on the GUI thread) when the wake phrase is heard.
+
+        Always brings JARVIS to the front and flashes a "heard you" banner, even
+        when the window was already visible but behind other apps / on another Space."""
+        try:
+            try:
+                pass
+                _wdbg(f"restore_window: visible={self.isVisible()} minimized={self.isMinimized()} active={self.isActiveWindow()}")
+            except Exception:
+                pass
+            self._bg_hidden = False
+            if self.isMinimized() or not self.isVisible():
+                self.showNormal()
+            else:
+                self.show()
+            self.raise_()
+            self.activateWindow()
+            if sys.platform == "darwin":
+                try:
+                    from AppKit import NSApplication
+                    NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+                except Exception as exc:
+                    print(f"[Wake] could not activate app: {exc}")
+                # NSApp.activate is ignored by recent macOS when another app is
+                # frontmost; asking LaunchServices to open the app is reliable.
+                try:
+                    _app = "/Applications/JARVIS.app"
+                    subprocess.Popen(["/usr/bin/open", "-a", _app if os.path.exists(_app) else "JARVIS"])
+                except Exception as exc:
+                    print(f"[Wake] could not open app: {exc}")
+        except Exception as exc:
+            print(f"[Wake] could not restore window: {exc}")
+        self._show_wake_heard_flash()
+
+    def _show_wake_heard_flash(self):
+        """Transient on-screen confirmation that the wake phrase was heard."""
+        try:
+            lbl = getattr(self, "_wake_heard_lbl", None)
+            if lbl is None:
+                lbl = QLabel(self)
+                lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+                lbl.setStyleSheet(
+                    f"background: rgba(0, 0, 0, 215); color: {C.PRI}; "
+                    f"border: 2px solid {C.PRI}; border-radius: 14px; "
+                    "padding: 12px 28px; font-size: 20px; font-weight: 600; letter-spacing: 2px;"
+                )
+                self._wake_heard_lbl = lbl
+                self._wake_heard_timer = QTimer(self)
+                self._wake_heard_timer.setSingleShot(True)
+                self._wake_heard_timer.timeout.connect(lbl.hide)
+            lbl.setText(_tr("● OUVI — ESTOU ESCUTANDO"))
+            lbl.adjustSize()
+            lbl.move(max(0, (self.width() - lbl.width()) // 2), max(24, int(self.height() * 0.08)))
+            lbl.show()
+            lbl.raise_()
+            self._wake_heard_timer.start(2200)
+        except Exception as exc:
+            print(f"[Wake] could not show heard flash: {exc}")
 
     def _tray_activated(self, reason):
         if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
@@ -951,18 +1244,41 @@ class MainWindow(QMainWindow):
             app.quit()
 
     def closeEvent(self, event):
-        # Closing the main window means hibernating, not leaving the full
-        # assistant listening in the notification area. The lightweight local
-        # daemon takes the microphone after this process exits and only the
-        # Hey Jarvis wake phrase can bring the full assistant back.
+        # Windows supports wake-word hibernation. On macOS that daemon handoff
+        # is not implemented, so the red window-close button must quit cleanly.
         if not self._tray_exit_requested:
-            event.ignore()
-            # Never re-enter closeEvent synchronously. The hibernation flow may
-            # show a modal task-choice dialog and then call close() again; doing
-            # that from inside closeEvent can leave the original close event
-            # ignored and the full assistant process alive behind the daemon.
-            QTimer.singleShot(0, self._hibernate_from_tray)
-            return
+            if sys.platform == "darwin":
+                # Red close button: hibernate in the menu bar and keep listening for
+                # "Hey Jarvis" (same idea as the Windows tray). Cmd+Q / "Sair
+                # completamente" are not spontaneous closes and still quit.
+                _wake = {}
+                try:
+                    _wake = self.wake_get_state() if self.wake_get_state else {}
+                except Exception:
+                    _wake = {}
+                if event.spontaneous() and _wake.get("enabled") and _wake.get("ready"):
+                    event.ignore()
+                    self._bg_hidden = True
+                    try:
+                        if _wake.get("awake") and self.on_wake_manual:
+                            self.on_wake_manual()      # go to sleep: mic only feeds the wake model
+                    except Exception as exc:
+                        print(f"[JARVIS] could not sleep before hiding: {exc}")
+                    self.hide()
+                    try:
+                        self._tray.showMessage("JARVIS", _tr("Hibernando. Diga \"Hey Jarvis\" para chamar."))
+                    except Exception:
+                        pass
+                    return
+                self._tray_exit_requested = True
+            else:
+                event.ignore()
+                # Never re-enter closeEvent synchronously. The hibernation flow may
+                # show a modal task-choice dialog and then call close() again; doing
+                # that from inside closeEvent can leave the original close event
+                # ignored and the full assistant process alive behind the daemon.
+                QTimer.singleShot(0, self._hibernate_from_tray)
+                return
         if not self._close_notified:
             self._close_notified = True
             callback = getattr(self, "on_close", None)
@@ -977,6 +1293,10 @@ class MainWindow(QMainWindow):
         self._clear_guidance_target()
         self._tray.hide()
         event.accept()
+        if sys.platform == "darwin":
+            app = QApplication.instance()
+            if app is not None:
+                QTimer.singleShot(0, app.quit)
 
     def _show_camera_frame(self, img_bytes: bytes):
         """Slot — display camera preview overlay (main thread)."""
@@ -2525,8 +2845,17 @@ class MainWindow(QMainWindow):
         dismiss.clicked.connect(w.hide)
         w.add_header_widget(dismiss)
 
-        self._content_display = QTextEdit()
+        from PyQt6.QtWidgets import QTextBrowser
+        self._content_display = _LinkBrowser()
         self._content_display.setReadOnly(True)
+        self._content_display.setOpenExternalLinks(True)   # click a link -> default browser
+        self._content_display.setOpenLinks(False)
+        self._content_display.anchorClicked.connect(self._open_content_link)
+        self._content_display.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self._content_display.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextBrowserInteraction
+            | Qt.TextInteractionFlag.TextSelectableByKeyboard
+        )
         self._content_display.setFont(px_font(13))
         self._content_display.setMinimumHeight(60)
         self._content_display.setFrameShape(QFrame.Shape.NoFrame)
@@ -2538,7 +2867,8 @@ class MainWindow(QMainWindow):
                 background: transparent;
                 color: {C.TEXT};
                 border: none;
-                selection-background-color: {C.PRI_GHO};
+                selection-background-color: {C.PRI};
+                selection-color: #000000;
             }}
         """ + scroll_css())
         w.body.addWidget(self._content_display)
@@ -2563,11 +2893,44 @@ class MainWindow(QMainWindow):
         new[idx] = want
         split.setSizes(new)
 
+    def _open_content_link(self, url) -> None:
+        try:
+            import subprocess as _sp
+            target = url.toString()
+            _wdbg(f"content link clicked: {target[:80]}")
+            if target.startswith(("http://", "https://")):
+                _sp.Popen(["open", target])
+        except Exception as exc:
+            _wdbg(f"content link open failed: {exc!r}")
+
     def _copy_content_panel(self) -> None:
         try:
             QApplication.clipboard().setText(self._content_display.toPlainText())
         except Exception as exc:
             print(f"[ContentPanel] clipboard copy failed: {exc!r}")
+
+    @staticmethod
+    def _linkify_content(text: str) -> str:
+        """Plain text -> HTML where every http(s) URL is a clickable link.
+        The text itself is unchanged (URLs stay visible, so selecting and
+        copying still gives the real address)."""
+        import html as _html
+        import re as _re
+        parts = _re.split(r'(https?://[^\s<>"\']+)', str(text or ""))
+        out = []
+        for i, part in enumerate(parts):
+            if i % 2 == 1:
+                trail = ""
+                while part and part[-1] in ".,;:!?)]}»”’":
+                    trail = part[-1] + trail
+                    part = part[:-1]
+                out.append(
+                    f'<a href="{_html.escape(part, quote=True)}" '
+                    f'style="color:{C.PRI};">{_html.escape(part)}</a>' + _html.escape(trail)
+                )
+            else:
+                out.append(_html.escape(part))
+        return f'<div style="white-space:pre-wrap;">{"".join(out)}</div>'
 
     def _show_content(self, title: str, text: str):
         """Slot — runs on Qt main thread. Updates and shows the content panel."""
@@ -2581,7 +2944,7 @@ class MainWindow(QMainWindow):
         label, dash, rest = str(title or "").partition(" — ")
         self._content_title_lbl.setText((label.upper() + dash + rest)[:48])
         self._content_ts_lbl.setText(_time.strftime("%H:%M:%S"))
-        self._content_display.setPlainText(text)
+        self._content_display.setHtml(self._linkify_content(text))
         self._content_display.moveCursor(
             self._content_display.textCursor().MoveOperation.Start
         )
@@ -2638,6 +3001,21 @@ class MainWindow(QMainWindow):
                 if data.get("answer") else ""
             )
             explanation = str(data.get("explanation") or "").strip()
+            study_record = None
+            if data.get("subject") and data.get("topic") and isinstance(data.get("correct"), bool):
+                try:
+                    from core.study_engine import record_visual_quiz
+                    study_record = record_visual_quiz(data)
+                except Exception as exc:
+                    print(f"[StudyEngine] visual quiz record failed: {type(exc).__name__}")
+            study_note = ""
+            if isinstance(study_record, dict) and study_record.get("recorded"):
+                study_note = (
+                    " The verified response was saved to the local Study Engine for "
+                    f"{study_record.get('subject')} / {study_record.get('topic')}; "
+                    f"mastery estimate {study_record.get('mastery')}% after "
+                    f"{study_record.get('attempts')} recorded attempt(s)."
+                )
             msg = (
                 "[VISUAL_QUIZ_ANSWERED] The user selected an option on the on-screen "
                 "interactive quiz. Treat this as their answer; do not ask them to repeat it. "
@@ -2648,8 +3026,9 @@ class MainWindow(QMainWindow):
                 f"Attempt: {int(data.get('attempt') or 1)}. "
                 "Respond in Portuguese, briefly explain why the choice is right or wrong, "
                 "and guide them to try again only when it was incorrect."
+                + study_note
             )
-            if self.on_text_command:
+            if self.on_text_command and data.get("input_method") != "voice_tool":
                 threading.Thread(
                     target=self.on_text_command,
                     args=(msg,),
@@ -2658,6 +3037,62 @@ class MainWindow(QMainWindow):
                 ).start()
         except Exception as exc:
             print(f"[VisualQuiz] answer forwarding failed: {exc!r}")
+
+    def submit_visual_quiz_answer(self, answer: str) -> dict:
+        """Thread-safe entry point for answering the visible holographic quiz by voice."""
+        if QThread.currentThread() == self.thread():
+            return self._submit_visual_voice_answer(str(answer or ""), None)
+        ack = {"event": threading.Event()}
+        self._visual_voice_answer_sig.emit(str(answer or ""), ack)
+        if not ack["event"].wait(4.0):
+            return {"status": "timeout", "message": "O holograma não confirmou a resposta a tempo."}
+        if ack.get("error"):
+            return {"status": "error", "message": ack["error"]}
+        return ack.get("result") or {"status": "unavailable", "message": "Resposta visual não recebida."}
+
+    def _submit_visual_voice_answer(self, answer: str, ack: dict | None = None) -> dict:
+        result = {"status": "unavailable", "message": "Não há aula holográfica aberta."}
+        try:
+            if self._visual_board is not None and self._visual_board.isVisible():
+                result = self._visual_board.submit_voice_answer(answer)
+            if ack is not None:
+                ack["result"] = result
+        except Exception as exc:
+            if ack is not None:
+                ack["error"] = f"{type(exc).__name__}: {exc}"
+            result = {"status": "error", "message": type(exc).__name__}
+        finally:
+            if ack is not None:
+                ack["event"].set()
+        return result
+
+    def control_visual_lesson(self, direction: str) -> dict:
+        """Thread-safe voice/tool control for the active holographic lesson."""
+        if QThread.currentThread() == self.thread():
+            return self._navigate_visual_lesson(str(direction or ""), None)
+        ack = {"event": threading.Event()}
+        self._visual_lesson_navigate_sig.emit(str(direction or ""), ack)
+        if not ack["event"].wait(4.0):
+            return {"status": "timeout", "message": "O holograma não confirmou o comando a tempo."}
+        if ack.get("error"):
+            return {"status": "error", "message": ack["error"]}
+        return ack.get("result") or {"status": "unavailable", "message": "Comando de navegação não recebido."}
+
+    def _navigate_visual_lesson(self, direction: str, ack: dict | None = None) -> dict:
+        result = {"status": "unavailable", "message": "Não há aula holográfica aberta."}
+        try:
+            if self._visual_board is not None and self._visual_board.isVisible():
+                result = self._visual_board.navigate_lesson(direction)
+            if ack is not None:
+                ack["result"] = result
+        except Exception as exc:
+            if ack is not None:
+                ack["error"] = f"{type(exc).__name__}: {exc}"
+            result = {"status": "error", "message": type(exc).__name__}
+        finally:
+            if ack is not None:
+                ack["event"].set()
+        return result
 
     def _set_visual_lesson_status(self, payload: dict, ack: dict | None = None) -> None:
         try:
@@ -3735,6 +4170,9 @@ class MainWindow(QMainWindow):
         self._refresh_wake_btns()
 
     def _tap_wake_manual(self):
+        # Tapping SLEEP NOW while in front is a deliberate choice: honour it
+        # until the app leaves the foreground.
+        self._manual_sleep = not getattr(self, "_sleeping", False)
         if self.on_wake_manual:
             try:
                 self.on_wake_manual()
@@ -4149,6 +4587,18 @@ class MainWindow(QMainWindow):
         self.hud.speaking = (state == "SPEAKING")
         if hasattr(self, "_state_chip"):
             self._state_chip.set_state(state)
+
+    def _run_initial_config_check(self) -> None:
+        try:
+            ready = bool(self._check_config())
+        except Exception:
+            ready = False
+        self._initial_config_check_result_sig.emit(ready)
+
+    def _on_initial_config_check_result(self, ready: bool) -> None:
+        self._ready = bool(ready)
+        if not self._ready:
+            self._show_setup()
 
     def _check_config(self) -> bool:
         """Only release the main JARVIS interface after a Gemini key is in the OS vault."""

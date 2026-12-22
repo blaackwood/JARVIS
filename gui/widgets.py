@@ -173,8 +173,20 @@ class LogWidget(QTextEdit):
 
     def _enqueue(self, text: str):
         self._queue.append(text)
+        # Watchdog: a line that failed half-way must never leave the log
+        # waiting forever for a timer that is no longer running.
+        if self._typing and not self._tmr.isActive():
+            self._typing = False
         if not self._typing:
             self._next()
+
+    def _scroll_bottom(self) -> None:
+        try:
+            if getattr(self, "_follow", True):
+                bar = self.verticalScrollBar()
+                bar.setValue(bar.maximum())
+        except Exception:
+            pass
 
     def _split(self, text: str) -> tuple[str, str, str]:
         """(tag, label, words) for one log line."""
@@ -209,6 +221,12 @@ class LogWidget(QTextEdit):
             self._typing = False
             return
         self._typing = True
+        try:
+            _bar = self.verticalScrollBar()
+            # Follow the newest line, unless the reader scrolled up on purpose.
+            self._follow = (not self.underMouse()) or _bar.value() >= _bar.maximum() - 40
+        except Exception:
+            self._follow = True
         tag, label, words = self._split(self._queue.pop(0))
         self._tag, self._text, self._pos = tag, words, 0
         label_col, text_col = self._colours(tag)
@@ -236,19 +254,30 @@ class LogWidget(QTextEdit):
         self._fmt.setFont(px_font(13))
         self._fmt.setForeground(QBrush(text_col))
         self.setTextCursor(cur)
-        self.ensureCursorVisible()
-        self._tmr.start(6)
+        self._scroll_bottom()
+        # Activity is diagnostic text, not a theatrical typewriter. Insert each
+        # line in one batch to avoid repeated QTextDocument layout and scrolling
+        # while background events are arriving.
+        self._tmr.start(20)
 
     def _step(self):
-        if self._pos < len(self._text):
-            cur = self.textCursor()
-            cur.movePosition(cur.MoveOperation.End)
-            cur.insertText(self._text[self._pos], self._fmt)
-            self.setTextCursor(cur)
-            self.ensureCursorVisible()
-            self._pos += 1
-        else:
+        try:
+            if self._pos < len(self._text):
+                cur = self.textCursor()
+                cur.movePosition(cur.MoveOperation.End)
+                chunk = self._text[self._pos:]
+                cur.insertText(chunk, self._fmt)
+                self.setTextCursor(cur)
+                self._pos += len(chunk)
+                self._scroll_bottom()
+            else:
+                self._tmr.stop()
+                self._scroll_bottom()
+                QTimer.singleShot(20, self._next)
+        except Exception as exc:
+            print(f"[ActivityLog] step failed: {exc!r}")
             self._tmr.stop()
+            self._typing = False
             QTimer.singleShot(20, self._next)
 
 _FILE_ICONS = {
@@ -323,33 +352,41 @@ class FileDropZone(QWidget):
         self._dash_offset = 0.0
         self._anim_tmr = QTimer(self)
         self._anim_tmr.timeout.connect(self._animate)
-        self._anim_tmr.start(40)
+        # Start the dashed-border animation only while the zone is hovered or
+        # a file is being dragged over it. The idle timer used to wake 25×/s.
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         self._canvas = _DropCanvas(self)
         layout.addWidget(self._canvas)
 
+    def _sync_anim_timer(self):
+        active = self._hovering or self._drag_over
+        if active and not self._anim_tmr.isActive():
+            self._anim_tmr.start(40)
+        elif not active and self._anim_tmr.isActive():
+            self._anim_tmr.stop()
+
     def _animate(self):
-        # The marching-ants dashed border is only meaningful while the user is
-        # hovering or dragging a file over the zone. When idle, skip the repaint
-        # entirely instead of redrawing the whole zone 25×/s forever — that idle
-        # repaint held the GIL and stole time from the audio/response threads.
-        if not (self._hovering or self._drag_over):
-            return
+        # Marching ants exist only while the user is hovering or dragging.
         self._dash_offset = (self._dash_offset + 0.8) % 20
         self._canvas.update()
 
     def dragEnterEvent(self, e: QDragEnterEvent):
         if e.mimeData().hasUrls():
             e.acceptProposedAction()
-            self._drag_over = True; self._canvas.update()
+            self._drag_over = True
+            self._sync_anim_timer()
+            self._canvas.update()
 
     def dragLeaveEvent(self, e):
-        self._drag_over = False; self._canvas.update()
+        self._drag_over = False
+        self._sync_anim_timer()
+        self._canvas.update()
 
     def dropEvent(self, e: QDropEvent):
         self._drag_over = False
+        self._sync_anim_timer()
         urls = e.mimeData().urls()
         if urls:
             path = urls[0].toLocalFile()
@@ -367,10 +404,14 @@ class FileDropZone(QWidget):
             self._browse()
 
     def enterEvent(self, e):
-        self._hovering = True; self._canvas.update()
+        self._hovering = True
+        self._sync_anim_timer()
+        self._canvas.update()
 
     def leaveEvent(self, e):
-        self._hovering = False; self._canvas.update()
+        self._hovering = False
+        self._sync_anim_timer()
+        self._canvas.update()
 
     def current_file(self) -> str | None:
         return self._current_file
@@ -713,6 +754,8 @@ class RingGauge(QWidget):
         super().__init__(parent)
         self._label = label
         self._v, self._text = 0.0, "--"
+        self._static_cache = None
+        self._static_cache_key = None
         self.setMinimumSize(70, 74)
 
     def set_value(self, pct: float, text: str) -> None:
@@ -733,24 +776,45 @@ class RingGauge(QWidget):
         na = self._text in ("N/A", "--")
         col = (blend(C.PRI, 0.5) if na else qcol(C.RED) if self._v > 85
                else qcol(C.ACC) if self._v > 65 else qcol(C.PRI))
-        maj, mnr = [], []
-        for i in range(37):
-            a = math.radians(225 - i * 7.5)
-            ca, sa = math.cos(a), -math.sin(a)
-            if i % 6 == 0:
-                maj.append(QLineF(cx + ca * r * 0.80, cy + sa * r * 0.80, cx + ca * r * 0.98, cy + sa * r * 0.98))
-            else:
-                mnr.append(QLineF(cx + ca * r * 0.90, cy + sa * r * 0.90, cx + ca * r * 0.98, cy + sa * r * 0.98))
-        p.setPen(QPen(blend(C.PRI, 0.40), 1.2))
-        p.drawLines(maj)
-        p.setPen(QPen(blend(C.PRI, 0.16), 1))
-        p.drawLines(mnr)
+        # Tick marks, track and inner ring are static. Cache their exact
+        # antialiased raster per size/theme; only the live value arc and labels
+        # need to be painted again when the metric changes.
+        cache_key = (W, H, str(C.PRI))
+        if self._static_cache is None or self._static_cache_key != cache_key:
+            pm = QPixmap(max(1, W), max(1, H))
+            pm.fill(Qt.GlobalColor.transparent)
+            sp = QPainter(pm)
+            sp.setRenderHint(QPainter.RenderHint.Antialiasing)
+            maj, mnr = [], []
+            for i in range(37):
+                a = math.radians(225 - i * 7.5)
+                ca, sa = math.cos(a), -math.sin(a)
+                if i % 6 == 0:
+                    maj.append(QLineF(cx + ca * r * 0.80, cy + sa * r * 0.80,
+                                      cx + ca * r * 0.98, cy + sa * r * 0.98))
+                else:
+                    mnr.append(QLineF(cx + ca * r * 0.90, cy + sa * r * 0.90,
+                                      cx + ca * r * 0.98, cy + sa * r * 0.98))
+            sp.setPen(QPen(blend(C.PRI, 0.40), 1.2))
+            sp.drawLines(maj)
+            sp.setPen(QPen(blend(C.PRI, 0.16), 1))
+            sp.drawLines(mnr)
+            ar = r * 0.70
+            box = QRectF(cx - ar, cy - ar, ar * 2, ar * 2)
+            track = QPen(blend(C.PRI, 0.13), 5)
+            track.setCapStyle(Qt.PenCapStyle.FlatCap)
+            sp.setPen(track)
+            sp.drawArc(box, 225 * 16, -270 * 16)
+            sp.setPen(QPen(blend(C.PRI, 0.25), 1))
+            ir = r * 0.52
+            sp.drawEllipse(QRectF(cx - ir, cy - ir, ir * 2, ir * 2))
+            sp.end()
+            self._static_cache = pm
+            self._static_cache_key = cache_key
+        p.drawPixmap(0, 0, self._static_cache)
+
         ar = r * 0.70
         box = QRectF(cx - ar, cy - ar, ar * 2, ar * 2)
-        track = QPen(blend(C.PRI, 0.13), 5)
-        track.setCapStyle(Qt.PenCapStyle.FlatCap)
-        p.setPen(track)
-        p.drawArc(box, 225 * 16, -270 * 16)
         span = int(-270 * 16 * self._v / 100)
         if span:
             glow = QPen(with_alpha(col, 0.22), 11)
@@ -761,9 +825,6 @@ class RingGauge(QWidget):
             arc.setCapStyle(Qt.PenCapStyle.FlatCap)
             p.setPen(arc)
             p.drawArc(box, 225 * 16, span)
-        p.setPen(QPen(blend(C.PRI, 0.25), 1))
-        ir = r * 0.52
-        p.drawEllipse(QRectF(cx - ir, cy - ir, ir * 2, ir * 2))
         p.setFont(px_font(max(10, r * 0.30), QFont.Weight.DemiBold, mono=True))
         p.setPen(QPen(qcol(C.TEXT_DIM) if na else qcol(C.WHITE)))
         p.drawText(QRectF(cx - r, cy - r * 0.24, r * 2, r * 0.46), Qt.AlignmentFlag.AlignCenter, self._text)

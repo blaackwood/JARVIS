@@ -17,29 +17,44 @@ import sys
 import threading
 import time
 
+try:
+    with open("/tmp/jarvis-live-skin-loaded.txt", "a", encoding="utf-8") as _src:
+        _src.write("loaded " + __file__ + "\n")
+except Exception:
+    pass
+
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 import numpy as np
-from PyQt6.QtCore import QEvent, QRectF, Qt
+from PyQt6.QtCore import QEvent, QRectF, Qt, QTimer
 from PyQt6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton,
-    QTextEdit, QVBoxLayout, QWidget,
+    QTextBrowser, QTextEdit, QVBoxLayout, QWidget,
 )
 
 import preview as _pv
 from preview import STATES, NovoVisual, mk_font
+from hud_text import clean_display_text
 
 try:
     import psutil
 except Exception:
     psutil = None
 
+def _mac_ui_trace(message):
+    try:
+        with open("/tmp/jarvis-config-ui-trace.log", "a", encoding="utf-8") as _trace:
+            _trace.write(str(message) + "\\n")
+    except Exception:
+        pass
+
 PALETTE = [(130, 98, 255), (60, 255, 200), (255, 176, 64), (255, 100, 140), (120, 190, 255)]
 DAYN = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
 REAL_STATE = {"LISTENING": "listening", "SPEAKING": "speaking",
               "THINKING": "thinking", "PROCESSING": "thinking"}
+
 
 
 
@@ -61,6 +76,8 @@ class LiveSkin(NovoVisual):
         self._workspace_open = False
         self.workspace = None
         self._poll_t = 99.0
+        self._paint_accum = 0.0
+        self._spec_i = np.arange(96)
         self._cache_t = 0.0
         self._cache = {}
         self.quiz_card = None
@@ -94,46 +111,112 @@ class LiveSkin(NovoVisual):
             "QScrollBar:vertical{width:5px;background:transparent;}"
             "QScrollBar::handle:vertical{background:rgba(160,150,255,100);border-radius:2px;}")
         self.activity_select.hide()
-        self.news_select = QTextEdit(self)
+        # A QTextBrowser supports both normal mouse selection and real
+        # hyperlinks. QTextEdit#setPlainText displayed URLs as inert text.
+        self.news_select = QTextBrowser(self)
         self.news_select.setReadOnly(True)
+        self.news_select.setOpenLinks(True)
+        self.news_select.setOpenExternalLinks(True)
+        self.news_select.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
         self.news_select.setFrameShape(QFrame.Shape.NoFrame)
         self.news_select.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.news_select.viewport().setAutoFillBackground(False)
         self.news_select.viewport().setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.news_select.setStyleSheet(
-            "QTextEdit{background:transparent;color:rgba(255,255,255,235);border:none;"
+            "QTextBrowser{background:transparent;color:rgba(255,255,255,235);border:none;"
             "font:10pt 'Segoe UI';selection-background-color:rgba(110,90,230,180);padding:6px;}"
-            "QTextEdit::viewport{background:transparent;border:none;}"
+            "QTextBrowser::viewport{background:transparent;border:none;}"
+            "QTextBrowser a{color:#72e8df;text-decoration:none;}"
+            "QTextBrowser a:hover{color:#ffffff;text-decoration:underline;}"
             "QScrollBar:vertical{width:5px;background:transparent;}"
             "QScrollBar::handle:vertical{background:rgba(160,150,255,100);border-radius:2px;}")
         self.news_select.hide()
 
+        # Native macOS hit target over the painted CONFIG tab. The original
+        # tab is drawn on the canvas, so it is invisible to Accessibility and
+        # can be unreliable under macOS window coordinate scaling.
+        self._settings_access_button = QPushButton("", self)
+        self._settings_access_button.setObjectName("JarvisSettingsAccessButton")
+        self._settings_access_button.setAccessibleName("Configurações do JARVIS")
+        self._settings_access_button.setText("")
+        self._settings_access_button.setToolTip("Abrir configurações do JARVIS")
+        self._settings_access_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._settings_access_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._settings_access_button.setFlat(True)
+        self._refresh_settings_button()
+        self._settings_access_button.clicked.connect(
+            lambda: self.open_workspace("overview")
+        )
 
         parent.installEventFilter(self)
         self.setGeometry(0, 0, parent.width(), parent.height())
         self._layout_edit()
+        self._layout_settings_button()
+        _mac_ui_trace("LIVE_SKIN_INIT settings_button_visible=%s geometry=%s file=%s" % (
+            self._settings_access_button.isVisible(), self._settings_access_button.geometry(), __file__
+        ))
 
         # log real: todas as linhas passam por este sinal
         try:
             win._log._sig.connect(self._on_log)
         except Exception:
             pass
-        # conteudo real (busca, noticias, resumos) vai para o painel desta pele
+        # The live HUD is the only content renderer. MainWindow's legacy
+        # splitter panel must be disconnected or it opens underneath the HUD
+        # and changes the splitter geometry at the same time.
         try:
+            try:
+                win._content_sig.disconnect(win._show_content)
+            except (TypeError, RuntimeError):
+                pass
             win._content_sig.connect(self._on_content)
-        except Exception:
-            pass
+        except Exception as _content_signal_error:
+            self._note("Roteamento do painel indisponível: %s" % type(_content_signal_error).__name__)
 
+        self._selection_widgets_layout()
         self.show()
         self.raise_()
         self.edit.setFocus()
-
     # ------------------------------------------------------------- layout
     def eventFilter(self, obj, ev):
         if ev.type() == QEvent.Type.Resize and obj is self.parent():
             self.setGeometry(0, 0, obj.width(), obj.height())
+            self._layout_settings_button()
             self._position_workspace()
         return False
+
+    def _refresh_settings_button(self):
+        # The visible CONFIG tab is painted on the canvas; this native button is
+        # only a transparent click target on top of it (no text, no border).
+        button = getattr(self, "_settings_access_button", None)
+        if button is None:
+            return
+        button.setText("")
+        button.setStyleSheet(
+            "QPushButton#JarvisSettingsAccessButton{background:transparent;"
+            "border:0;padding:0;color:transparent;}"
+        )
+
+    def _layout_settings_button(self):
+        button = getattr(self, "_settings_access_button", None)
+        if button is None:
+            return
+        width = float(self.width())
+        x_fs = width - 28 - 34
+        x_stop = x_fs - 42
+        x_mute = x_stop - 42
+        dx = x_mute - 14 - 96
+        right = dx - 16
+        avail = right - 232.0
+        tab_width = min(112.0, (avail - 20.0) / 5.0)
+        first_x = 232.0 + (avail - (5.0 * tab_width + 20.0)) / 2.0
+        settings_x = first_x + 4.0 * (tab_width + 5.0)
+        button.setGeometry(round(settings_x), 24, max(48, round(tab_width)), 32)
+        button.show()
+        button.raise_()
+        _mac_ui_trace("SETTINGS_BUTTON_LAYOUT visible=%s geometry=%s parent=%s" % (
+            button.isVisible(), button.geometry(), self.isVisible()
+        ))
 
     def _position_workspace(self):
         if self.workspace is None:
@@ -143,6 +226,9 @@ class LiveSkin(NovoVisual):
         w, h = self.width(), self.height()
         top, bottom = 76, 96
         self.workspace.setGeometry(18, top, max(120, w - 36), max(120, h - top - bottom))
+        if self._workspace_open:
+            self.workspace.show()
+            self.workspace.raise_()
 
     def _tr(self, text):
         from core.i18n import tr
@@ -166,6 +252,17 @@ class LiveSkin(NovoVisual):
         if self._workspace_open and tab != "settings":
             self._workspace_closed()
         super()._goto(tab)
+        _mac_ui_trace("GOTO tab=%s current=%s workspace_open=%s" % (tab, self.tab, self._workspace_open))
+        self._refresh_settings_button()
+        self._selection_widgets_layout()
+        # CONFIG is the entry point to the full native control center.
+        if tab == "settings" and not self._workspace_open:
+            self.open_workspace("overview")
+            return
+        if self._workspace_open and tab == "settings" and self.workspace is not None:
+            self._position_workspace()
+            self.workspace.show()
+            self.workspace.raise_()
 
     def open_workspace(self, page="overview"):
         """Open a native settings module inside the existing live HUD."""
@@ -176,6 +273,8 @@ class LiveSkin(NovoVisual):
                 self.workspace.closed.connect(self._workspace_closed)
                 self.win._jarvis_workspace = self.workspace
             self._workspace_open = True
+            self.news_select.hide()
+            self.activity_select.hide()
             if self.tab != "settings":
                 self._goto("settings")
             self._position_workspace()
@@ -183,15 +282,45 @@ class LiveSkin(NovoVisual):
             self.workspace.show()
             self.workspace.raise_()
             self.workspace.setFocus()
+            self._selection_widgets_layout()
+            self.update()
+            try:
+                with open("/tmp/jarvis-settings-debug.log", "a", encoding="utf-8") as _f:
+                    _f.write(f"OPEN_OK page={page} visible={self.workspace.isVisible()} size={self.workspace.width()}x{self.workspace.height()}\n")
+            except Exception:
+                pass
             return True
         except Exception as exc:
-            self._note("Workspace indisponível: %s" % type(exc).__name__)
+            failed_workspace = self.workspace
+            self._workspace_open = False
+            self.workspace = None
+            try:
+                if failed_workspace is not None:
+                    failed_workspace.hide()
+                    failed_workspace.deleteLater()
+            except Exception:
+                pass
+            try:
+                if getattr(self.win, "_jarvis_workspace", None) is failed_workspace:
+                    self.win._jarvis_workspace = None
+            except Exception:
+                pass
+            self._note("Workspace indisponível: %s" % str(exc))
+            try:
+                import traceback as _traceback
+                with open("/tmp/jarvis-settings-debug.log", "a", encoding="utf-8") as _f:
+                    _f.write(_traceback.format_exc() + "\n")
+            except Exception:
+                pass
+            self._selection_widgets_layout()
+            self.update()
             return False
 
     def _workspace_closed(self):
         self._workspace_open = False
         if self.workspace is not None:
             self.workspace.hide()
+        self._selection_widgets_layout()
         self.update()
         self.show()
         self.raise_()
@@ -200,10 +329,19 @@ class LiveSkin(NovoVisual):
     def resizeEvent(self, e):
         super().resizeEvent(e)
         self._layout_edit()
+        self._layout_settings_button()
         self._selection_widgets_layout()
         self._position_quiz_card()
         self._position_media_surface()
         self._position_workspace()
+
+    def _scroll_activity_to_bottom(self):
+        """Keep the latest activity visible after each document/layout update."""
+        widget = getattr(self, "activity_select", None)
+        if widget is None or not widget.isVisible():
+            return
+        bar = widget.verticalScrollBar()
+        bar.setValue(bar.maximum())
 
     def _selection_widgets_layout(self):
         W, H = self.width(), self.height()
@@ -212,7 +350,7 @@ class LiveSkin(NovoVisual):
         cw = max(190, min(260, W * 0.2))
         card_x = W - 28 - cw
         card_y = 84
-        card_h = H - 84 - 110
+        card_h = self._act_h(H)
         activity_rect = (
             int(card_x + 10), int(card_y + 44),
             max(80, int(cw - 20)), max(40, int(card_h - 52)),
@@ -221,11 +359,16 @@ class LiveSkin(NovoVisual):
         activity_text = "\n\n".join(f"{ts}\n{entry}" for ts, entry in self.log)
         if self.activity_select.toPlainText() != activity_text:
             self.activity_select.setPlainText(activity_text)
+            # QTextEdit resets its scroll position to the top when its document
+            # is replaced. Defer the scroll until Qt has recalculated the
+            # document height, then keep the newest activity in view.
+            QTimer.singleShot(0, self._scroll_activity_to_bottom)
         quiz_open = self.quiz_card is not None and self.quiz_card.isVisible()
-        show_activity = self.tab == "home" and self.panel is None and not quiz_open and not self._media_attached
+        show_activity = getattr(self, "_act_open", True) and self.tab == "home" and self.panel is None and not quiz_open and not self._media_attached and not self._workspace_open
         self.activity_select.setVisible(show_activity)
         if show_activity:
             self.activity_select.raise_()
+            QTimer.singleShot(0, self._scroll_activity_to_bottom)
 
         # Texto completo do painel atual (noticias/resumo), selecionavel sem abrir
         # outro painel nem acionar links ao clicar.
@@ -257,7 +400,9 @@ class LiveSkin(NovoVisual):
                         news_text += "\n\nFontes: " + ", ".join(c.get("sources", []))
                 if self.news_select.toPlainText() != news_text:
                     self.news_select.setPlainText(news_text)
-            show_news = self.tab == "home" and not quiz_open and not self._media_attached
+            # Text/news is already drawn by the canvas. Only rich HTML needs an overlay.
+            show_news = (rich_html is not None and self.tab == "home" and not quiz_open
+                         and not self._media_attached and not self._workspace_open)
             self.news_select.setVisible(show_news)
             if show_news:
                 self.news_select.raise_()
@@ -305,6 +450,7 @@ class LiveSkin(NovoVisual):
             self._media_attached = True
             stack.show()
             self._position_media_surface()
+            self._selection_widgets_layout()
         elif index == 0 and self._media_attached:
             stack.hide()
             stack.setParent(splitter)
@@ -314,6 +460,7 @@ class LiveSkin(NovoVisual):
             if self._media_splitter_sizes and len(self._media_splitter_sizes) == splitter.count():
                 splitter.setSizes(self._media_splitter_sizes)
             self._media_splitter_sizes = None
+            self._selection_widgets_layout()
 
     def _ensure_quiz_card(self):
         if self.quiz_card is not None:
@@ -408,6 +555,7 @@ class LiveSkin(NovoVisual):
         self._render_live_quiz()
         self.quiz_card.show()
         self.quiz_card.raise_()
+        self._selection_widgets_layout()
         return True
 
     def _clear_live_quiz_answers(self):
@@ -525,6 +673,7 @@ class LiveSkin(NovoVisual):
         if quiz["i"] >= len(quiz["questions"]) - 1:
             self.quiz_card.hide()
             self.win._quiz_finish()
+            self._selection_widgets_layout()
         else:
             self.win._quiz_next()
             self._render_live_quiz()
@@ -532,6 +681,7 @@ class LiveSkin(NovoVisual):
     def _close_live_quiz(self):
         self.quiz_card.hide()
         self.win._hide_quiz()
+        self._selection_widgets_layout()
 
     def _layout_edit(self):
         W, H = self.width(), self.height()
@@ -539,8 +689,53 @@ class LiveSkin(NovoVisual):
         x, y = (W - w) / 2.0, H - 84.0
         self.edit.setGeometry(int(x + 62), int(y + 10), int(w - 124), int(h - 20))
 
+    def gx_toggle_zen(self, on=None):
+        """Modo discreto: so a galaxia, sem barras, painel nem campo de comando."""
+        z = (not getattr(self, "_zen", False)) if on is None else bool(on)
+        self._zen = z
+        if z:
+            self.tab = "home"
+            try:
+                self._gx_search_close()
+            except Exception:
+                pass
+            self.setFocus()
+        return z
+
+    def _zen_k(self):
+        return getattr(self, "_zen_v", 0.0)
+
+    def _faded(self, fn, p, *a):
+        v = self._zen_k()
+        if v >= 0.98:
+            return
+        if v > 0.01:
+            p.setOpacity(1.0 - v)
+        try:
+            fn(p, *a)
+        finally:
+            p.setOpacity(1.0)
+
+    def _topbar(self, p, W):
+        self._faded(super()._topbar, p, W)
+
+    def _tabs(self, p, W):
+        self._faded(super()._tabs, p, W)
+
+    def _right(self, p, *a):
+        self._faded(super()._right, p, *a)
+
+    def _signature(self, p, W, H):
+        self._faded(super()._signature, p, W, H)
+
     def _capsule(self, p, W, H):
+        v = self._zen_k()
+        if v >= 0.98:
+            return
+        if v > 0.01:
+            p.setOpacity(1.0 - v)
         super()._capsule(p, W, H)
+        p.setOpacity(1.0)
         w, h = min(760.0, W * 0.56), 52.0
         x, y = (W - w) / 2.0, H - 84.0
         self._hit(QRectF(x + 12, y + 8, 36, 36), self.do_mute, ("cap", "mic"))
@@ -548,6 +743,22 @@ class LiveSkin(NovoVisual):
 
     # -------------------------------------------------------------- input
     def keyPressEvent(self, e):
+        _ctl = bool(e.modifiers() & Qt.KeyboardModifier.ControlModifier)
+        if e.key() == Qt.Key.Key_F2:
+            self.gx_toggle_zen()
+            return
+        if getattr(self, "_zen", False):
+            if e.key() == Qt.Key.Key_Escape:
+                self.gx_toggle_zen(False)
+                return
+            if e.text() and e.text().isprintable() and not _ctl:
+                self.gx_toggle_zen(False)
+        if _ctl and e.key() == Qt.Key.Key_F and self._gx_active():
+            self._gx_search_open()
+            return
+        if _ctl and e.key() == Qt.Key.Key_K and self._gx_active():
+            self._note(self.gx_toggle_sound())
+            return
         t = e.text()
         if t and t.isprintable() and not (e.modifiers() & (Qt.KeyboardModifier.ControlModifier
                                                             | Qt.KeyboardModifier.AltModifier)):
@@ -574,6 +785,8 @@ class LiveSkin(NovoVisual):
         txt = self.edit.text().strip()
         if not txt:
             return
+        self._gx_last_query = txt
+        self._gx_last_query_t = time.time()
         try:
             self.win._input.setText(txt)     # mesmo caminho do campo original
             self.edit.clear()
@@ -617,6 +830,7 @@ class LiveSkin(NovoVisual):
         elif low.startswith("sys:"):
             t = t[4:].strip()
         self._note(t)
+        self._selection_widgets_layout()
 
     def _on_content(self, title, text):
         try:
@@ -625,13 +839,86 @@ class LiveSkin(NovoVisual):
             pass
         self._text_panel(title, text)
 
+    def _interactive_text_html(self, text):
+        """Turn plain news/search text into selectable HTML with working links."""
+        import html as _html
+        import re as _re
+        from urllib.parse import urlsplit as _urlsplit
+
+        url_re = _re.compile(r"""https?://[^\s<>"']+""", _re.IGNORECASE)
+
+        def clean_url(raw):
+            value = str(raw or "").rstrip(".,;:!?)]}")
+            try:
+                parsed = _urlsplit(value)
+                if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+                    return ""
+            except Exception:
+                return ""
+            return value
+
+        def linkify(line):
+            pieces, cursor = [], 0
+            for match in url_re.finditer(line):
+                url = clean_url(match.group(0))
+                if not url:
+                    continue
+                pieces.append(_html.escape(line[cursor:match.start()]))
+                safe = _html.escape(url, quote=True)
+                label = _html.escape(url)
+                pieces.append(f'<a href="{safe}">{label}</a>')
+                cursor = match.end()
+            pieces.append(_html.escape(line[cursor:]))
+            return "".join(pieces)
+
+        blocks = _re.split(r"\n\s*\n", str(text or "").strip())
+        rendered = []
+        for block in blocks:
+            lines = [line.strip() for line in block.splitlines() if line.strip()]
+            if not lines:
+                continue
+            urls = []
+            for line in lines:
+                urls.extend(clean_url(m.group(0)) for m in url_re.finditer(line))
+            urls = [u for u in urls if u]
+            first = _re.match(r"^\s*\d+[.)]\s*(.+)$", lines[0])
+            if first and urls:
+                title = _html.escape(first.group(1))
+                href = _html.escape(urls[0], quote=True)
+                content = [f'<a class="headline" href="{href}">{title}</a>']
+                for line in lines[1:]:
+                    if clean_url(line):
+                        continue
+                    content.append(f'<span class="detail">{linkify(line)}</span>')
+                content.append(f'<a class="open-link" href="{href}">Abrir notícia ↗</a>')
+            else:
+                content = [linkify(line) for line in lines]
+            rendered.append('<div class="story">' + '<br/>'.join(content) + '</div>')
+
+        body = "".join(rendered) or _html.escape(str(text or ""))
+        return (
+            '<html><head><meta charset="utf-8"><style>'
+            'body{background:transparent;color:#edf1ff;font-family:-apple-system,'
+            'BlinkMacSystemFont,"Segoe UI",sans-serif;font-size:12px;line-height:1.45;}'
+            '.story{margin:0 0 13px 0;padding:0 0 10px 0;'
+            'border-bottom:1px solid rgba(255,255,255,.10);}'
+            '.headline{color:#ffffff;font-weight:650;text-decoration:none;}'
+            '.detail{color:rgba(225,232,255,.76);}'
+            '.open-link{display:inline-block;margin-top:4px;color:#72e8df;'
+            'font-size:11px;text-decoration:none;}'
+            'a:hover{color:#ffffff;text-decoration:underline;}'
+            '</style></head><body>' + body + '</body></html>'
+        )
+
     def _text_panel(self, title, text):
-        full_text = str(text or "")
+        # Extraction locations are provenance metadata, not part of the answer.
+        full_text = clean_display_text(text)
         paras = [ln.strip() for ln in full_text.splitlines() if ln.strip()]
         kind = (str(title or "INFO").upper())[:22]
         head = paras[0][:70] if paras else ""
         self.open_panel({
             "kind": kind, "title": head, "paras": paras, "sources": [],
+            "_rich_html": self._interactive_text_html(full_text),
             "_copy_text": full_text,
         })
 
@@ -864,40 +1151,87 @@ class LiveSkin(NovoVisual):
             {"k": "ptt", "t": "Apertar para falar",
              "d": ("Segure %s para falar" % f["chord"]) if f["ptt"] and f["chord"] else "Só escuta com a tecla pressionada",
              "kind": "sw", "on": f["ptt"], "c": (176, 156, 255), "fn": S(w._toggle_ptt)},
-            {"k": "style", "t": "Visual da esfera", "d": "Alterna holograma e núcleo neural", "kind": "act",
-             "lbl": "HOLOGRAMA" if self.orb_style == "holo" else "NEURAL", "c": (255, 176, 64),
+            {"k": "style", "t": "Visual da esfera", "d": "Alterna galáxia, holograma e núcleo neural", "kind": "act",
+             "lbl": {"galaxia": "GALÁXIA", "holo": "HOLOGRAMA"}.get(self.orb_style, "NEURAL"), "c": (255, 176, 64),
              "fn": self.do_style},
             {"k": "agent", "t": "Agent UI", "d": "Abre o aplicativo Jarvis Agent", "kind": "act",
              "lbl": "ABRIR", "c": (60, 255, 200), "fn": S(w._open_agent_ui)},
         ]
 
     def _set_items(self):
-        f = self._real_flags()
         S = self._safe
         w = self.win
-        op = lambda k, t, d, fn, c: {"k": k, "t": t, "d": d, "kind": "act", "lbl": "ABRIR", "c": c, "fn": S(fn)}
-        return [
-            op("remote", "Acesso remoto", "Pareamento seguro com outro dispositivo", lambda: self.open_workspace("remote"), (130, 98, 255)),
-            {"k": "shortcut", "t": "Atalho na área de trabalho", "d": "Cria um ícone para abrir o JARVIS", "kind": "act",
-             "lbl": "CRIAR", "c": (120, 190, 255), "fn": S(w._create_desktop_shortcut)},
-            {"k": "autostart", "t": "Iniciar com o Windows", "d": "Abre junto com o computador",
-             "kind": "sw", "on": f["auto"], "c": (60, 255, 200), "fn": S(w._toggle_autostart)},
-            op("customize", "Identidade do JARVIS", "Nome, voz, aparência e motor", lambda: self.open_workspace("identity"), (255, 176, 64)),
-            op("audio", "Voz e áudio", "Microfone, saída e níveis", lambda: self.open_workspace("audio"), (60, 255, 200)),
-            op("memory", "Memória", "Inspecione o que o JARVIS guardou", lambda: self.open_workspace("memory"), (176, 156, 255)),
-            op("plugins", "Extensões", "Gerencie as capacidades instaladas", lambda: self.open_workspace("plugins"), (255, 130, 150)),
-            op("pluginset", "Configuração de extensões", "Ajuste os módulos conectados", lambda: self.open_workspace("plugin_settings"), (120, 190, 255)),
-            op("iot", "Ecossistema IoT", "Configure MQTT, Home Assistant, ESP32 e sensores", lambda: self.open_workspace("iot"), (60, 255, 200)),
-            op("engine", "Motor e provedores", "Rotas de escuta, raciocínio e fala", lambda: self.open_workspace("engine"), (255, 176, 64)),
+        op = lambda k, t, d, fn, c: {
+            "k": k, "t": t, "d": d, "kind": "act",
+            "lbl": "ABRIR", "c": c, "fn": S(fn),
+        }
+        items = [
+            op("remote", "Acesso remoto", "Pareamento seguro com outro dispositivo",
+               lambda: self.open_workspace("remote"), (130, 98, 255)),
+            op("identity", "Identidade do JARVIS", "Nome, voz, aparência e motor",
+               lambda: self.open_workspace("identity"), (255, 176, 64)),
+            op("audio", "Voz e áudio", "Microfone, saída e níveis",
+               lambda: self.open_workspace("audio"), (60, 255, 200)),
+            op("memory", "Memória", "Inspecione o que o JARVIS guardou",
+               lambda: self.open_workspace("memory"), (176, 156, 255)),
+            op("plugins", "Extensões", "Gerencie as capacidades instaladas",
+               lambda: self.open_workspace("plugins"), (255, 130, 150)),
+            op("pluginset", "Configuração de extensões", "Ajuste os módulos conectados",
+               lambda: self.open_workspace("plugin_settings"), (120, 190, 255)),
+            op("iot", "Ecossistema IoT", "Configure MQTT, Home Assistant, ESP32 e sensores",
+               lambda: self.open_workspace("iot"), (60, 255, 200)),
+            op("engine", "Motor e provedores", "Rotas de escuta, raciocínio e fala",
+               lambda: self.open_workspace("engine"), (255, 176, 64)),
+            op("setup", "Chave de API", "Configure o provedor e as credenciais",
+               lambda: self.open_workspace("setup"), (60, 255, 200)),
         ]
+        # These two controls belong only to Windows; do not expose Windows
+        # startup/shortcut actions in the macOS settings screen.
+        if sys.platform == "win32":
+            items.insert(1, {
+                "k": "shortcut", "t": "Atalho na área de trabalho",
+                "d": "Cria um ícone para abrir o JARVIS", "kind": "act",
+                "lbl": "CRIAR", "c": (120, 190, 255), "fn": S(w._create_desktop_shortcut),
+            })
+            items.insert(2, {
+                "k": "autostart", "t": "Iniciar com o Windows",
+                "d": "Abre junto com o computador", "kind": "sw",
+                "on": self._real_flags()["auto"], "c": (60, 255, 200), "fn": S(w._toggle_autostart),
+            })
+        return items
 
     def _settings_view(self, p, W, H):
-        # A module is already rendered in the live HUD's content viewport.
-        # Do not draw the settings launcher cards underneath it.
-        if self._workspace_open:
+        # If a workspace exists, keep it above the HUD. If a previous attempt
+        # failed before it was shown, roll back to the visible launcher cards.
+        if self._workspace_open and self.workspace is not None:
+            if not self.workspace.isVisible():
+                self.workspace.show()
+                self.workspace.raise_()
             return
+        if self._workspace_open and self.workspace is None:
+            self._workspace_open = False
+        try:
+            items = self._set_items()
+            _mac_ui_trace("SETTINGS_VIEW items=%s keys=%s size=%sx%s workspace=%s" % (
+                len(items), [item.get("k") for item in items], W, H, self._workspace_open
+            ))
+        except Exception as exc:
+            _mac_ui_trace("SETTINGS_VIEW_ERROR %r" % (exc,))
+            self._note("Menu de configurações: %s" % str(exc))
+            S = self._safe
+            items = [
+                {"k": "remote", "t": "Acesso remoto", "d": "Pareamento seguro",
+                 "kind": "act", "lbl": "ABRIR", "c": (130, 98, 255),
+                 "fn": S(lambda: self.open_workspace("remote"))},
+                {"k": "audio", "t": "Voz e áudio", "d": "Microfone e saída",
+                 "kind": "act", "lbl": "ABRIR", "c": (60, 255, 200),
+                 "fn": S(lambda: self.open_workspace("audio"))},
+                {"k": "setup", "t": "Chave de API", "d": "Provedor e credenciais",
+                 "kind": "act", "lbl": "ABRIR", "c": (255, 176, 64),
+                 "fn": S(lambda: self.open_workspace("setup"))},
+            ]
         self._controls_view(
-            p, W, H, self._set_items(),
+            p, W, H, items,
             "CONFIGURAÇÕES DO JARVIS  ·  CONTROLE E PERSONALIZAÇÃO"
         )
 
@@ -947,7 +1281,7 @@ class LiveSkin(NovoVisual):
         else:
             tgt = 0.03 + 0.02 * math.sin(t)
         self.amp += (tgt - self.amp) * (1 - math.exp(-dt / 0.07))
-        i = np.arange(96)
+        i = self._spec_i
         base = np.abs(np.sin(i * 0.41 + t * 3.1) * np.sin(i * 0.13 - t * 1.9))
         self.spec += (self.amp * (0.25 + 0.9 * base) + 0.02 - self.spec) * (1 - math.exp(-dt / 0.06))
         pc, ac = STATES[s][1], STATES[s][2]
@@ -967,8 +1301,26 @@ class LiveSkin(NovoVisual):
                 except Exception:
                     pass
         self.panel_p += ((1.0 if self.panel is not None else 0.0) - self.panel_p) * (1 - math.exp(-dt / 0.12))
-        self.update()
-        self._selection_widgets_layout()
+        zt = 1.0 if getattr(self, "_zen", False) else 0.0
+        zv = getattr(self, "_zen_v", 0.0)
+        zv += (zt - zv) * (1 - math.exp(-dt / 0.3))
+        self._zen_v = zt if abs(zt - zv) < 0.004 else zv
+        try:
+            if self._zen_v > 0.5:
+                if self.edit.isVisible():
+                    self.edit.setVisible(False)
+                    self._zen_hid = True
+                if self.activity_select.isVisible():
+                    self.activity_select.hide()
+            elif getattr(self, "_zen_hid", False):
+                self.edit.setVisible(True)
+                self._zen_hid = False
+        except Exception:
+            pass
+        self._paint_accum += dt
+        if self._paint_accum >= (1.0 / 30.0):
+            self._paint_accum %= (1.0 / 30.0)
+            self.update()
 
 
 def attach(win):

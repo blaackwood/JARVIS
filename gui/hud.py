@@ -121,7 +121,22 @@ class HudCanvas(QWidget):
 
         self._tmr = QTimer(self)
         self._tmr.timeout.connect(self._step)
-        self._tmr.start(16)
+        # Keep animation state at ~30 Hz while the HUD is actually on screen.
+        # A hidden camera/video page or a minimised window has no pixels to
+        # animate; pausing this visual-only timer avoids needless NumPy work
+        # without pausing audio, tools, wake detection, or assistant services.
+        if self.isVisible():
+            self._tmr.start(33)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self._tmr.isActive():
+            self._tmr.start(33)
+            self.update()
+
+    def hideEvent(self, event):
+        self._tmr.stop()
+        super().hideEvent(event)
 
     def glance(self, dx: float, dy: float, hold: float = 1.1) -> None:
         """Ask the avatar to look somewhere for a moment (see HoloAvatar.glance)."""
@@ -380,14 +395,11 @@ class HudCanvas(QWidget):
         else:
             _blinked = False
 
-        # Repaint throttling — advancing the animation state above is cheap at
-        # 60 Hz, but the paint is heavy. Active (speaking, audio, thinking) runs
-        # at ~30 Hz, which is the frame rate animation has used for talking
-        # characters forever and is indistinguishable here; idle drops to ~20 Hz
-        # so a sleeping HUD stops pinning a CPU core. The visuals stay smooth
-        # either way because the animation state keeps stepping at 60 Hz.
-        self._paint_tick = (self._paint_tick + 1) % 6
-        active = (self.speaking or amp > 0.02
+        # Preserve the continuously rotating hologram and expressive lip-sync.
+        # The pose advances at 30 Hz; rasterise at 15 Hz while active and 10 Hz
+        # while idle so the rotation remains visibly fluid on the Intel renderer.
+        self._paint_tick = (self._paint_tick + 1) % 10
+        active = (self.speaking or amp > 0.08
                   or self.state in ("THINKING", "PROCESSING"))
         if _blinked or (self._paint_tick % 2 == 0 if active
                         else self._paint_tick % 3 == 0):

@@ -214,7 +214,9 @@ class NovoVisual(HoloMixin, QWidget):
     def _make_bg(self):
         W, H = self.width(), self.height()
         pm = QPixmap(W, H)
-        pm.fill(BG)
+        pm.fill(QColor(0, 0, 0))
+        self._bg = pm
+        return
         q = QPainter(pm)
         q.setRenderHint(QPainter.RenderHint.Antialiasing)
         g = QRadialGradient(W / 2, H * 0.40, max(W, H) * 0.7)
@@ -237,16 +239,28 @@ class NovoVisual(HoloMixin, QWidget):
             print("paint error:", e)
 
     def _paint(self):
-        W, H = self.width(), self.height()
+        p = QPainter(self)
+        if not p.isActive():
+            return
+        self._paint_to(p, self.width(), self.height())
+        p.end()
+
+    def _paint_to(self, p, W, H):
+        """Render the unchanged visual to any QPainter paint device."""
         if self._bg is None or self._bg.width() != W or self._bg.height() != H:
             self._make_bg()
-        p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
         p.drawPixmap(0, 0, self._bg)
         self._hits = []
+        _sv = None
+        if self.orb_style == "galaxia":
+            _sv = (self.col, self.acc)
+            self.col, self.acc = [214, 218, 230], [232, 235, 244]
         self._topbar(p, W)
         self._tabs(p, W)
+        if _sv:
+            self.col, self.acc = _sv
         if self.tab == "home":
             self._home(p, W, H)
         elif self.tab == "tasks":
@@ -257,9 +271,14 @@ class NovoVisual(HoloMixin, QWidget):
             self._controls_view(p, W, H)
         else:
             self._settings_view(p, W, H)
+        _sv = None
+        if self.orb_style == "galaxia":
+            _sv = (self.col, self.acc)
+            self.col, self.acc = [214, 218, 230], [232, 235, 244]
         self._capsule(p, W, H)
+        if _sv:
+            self.col, self.acc = _sv
         self._signature(p, W, H)
-        p.end()
 
     # --------------------------------------------------------------- orb
     def _orb_neural(self, p, cx, cy, R):
@@ -376,7 +395,7 @@ class NovoVisual(HoloMixin, QWidget):
 
     # ---------------------------------------------------------- chrome
     def _wordmark(self, p, cx, cy, R):
-        y = cy + R * (1.86 if self.orb_style == 'holo' else 1.78) + 14
+        y = cy + R * (1.86 if self.orb_style == 'holo' else (2.35 if self.orb_style == 'galaxia' else 1.78)) + 14
         p.setFont(self.f_title)
         p.setPen(QColor(244, 242, 255, 235))
         al = Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter
@@ -440,12 +459,16 @@ class NovoVisual(HoloMixin, QWidget):
     def _card(self, p, x, y, w, h, title):
         path = QPainterPath()
         path.addRoundedRect(QRectF(x, y, w, h), 16, 16)
-        p.fillPath(path, QColor(255, 255, 255, 10))
+        if self.orb_style == 'galaxia':
+            p.fillPath(path, QColor(10, 10, 13, 225))
+        else:
+            p.fillPath(path, QColor(255, 255, 255, 10))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.setPen(QPen(QColor(255, 255, 255, 24), 1))
         p.drawPath(path)
-        p.setPen(QPen(qc(self.acc, 0.8), 2))
-        p.drawLine(QPointF(x + 16, y + 0.5), QPointF(x + 46, y + 0.5))
+        if self.orb_style != 'galaxia':
+            p.setPen(QPen(qc(self.acc, 0.8), 2))
+            p.drawLine(QPointF(x + 16, y + 0.5), QPointF(x + 46, y + 0.5))
         p.setFont(self.f_small)
         p.setPen(QColor(255, 255, 255, 125))
         p.drawText(QRectF(x + 16, y + 12, w - 32, 16), Qt.AlignmentFlag.AlignLeft, self._tr(title))
@@ -488,8 +511,36 @@ class NovoVisual(HoloMixin, QWidget):
             p.drawText(QRectF(r.x() + 24, r.y(), cw - 26, r.height()),
                        Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self._tr(m))
 
+    def _act_h(self, H):
+        full = H - 84 - 110
+        if self.orb_style != "galaxia":
+            return full
+        if not getattr(self, "_act_open", True):
+            return 34.0
+        return max(180.0, min(full, H * 0.40))
+
+    def _toggle_act(self):
+        self._act_open = not getattr(self, "_act_open", True)
+        fn = getattr(self, "_selection_widgets_layout", None)
+        if fn:
+            try:
+                fn()
+            except Exception:
+                pass
+        self.update()
+
     def _right(self, p, x, y, w, h):
         self._card(p, x, y, w, h, "ATIVIDADE")
+        if self.orb_style == "galaxia":
+            self._hit(QRectF(x, y, w, 34), self._toggle_act, ("act",))
+            opn = getattr(self, "_act_open", True)
+            p.setPen(QPen(QColor(255, 255, 255, 150), 1.5))
+            kx, ky = x + w - 24, y + 17
+            d = -3.0 if opn else 3.0
+            p.drawLine(QPointF(kx - 4, ky - d), QPointF(kx, ky + d))
+            p.drawLine(QPointF(kx, ky + d), QPointF(kx + 4, ky - d))
+            if not opn:
+                return
         fm = QFontMetrics(self.f_body)
         body_top = y + 44
         available = max(20.0, h - 52)
@@ -611,10 +662,17 @@ class NovoVisual(HoloMixin, QWidget):
         self._panel_last = c
         self.panel_scroll = 0.0
         self._goto("home")
+        # Refresh overlay visibility immediately; do not wait for a resize.
+        _layout_overlay = getattr(self, "_selection_widgets_layout", None)
+        if callable(_layout_overlay):
+            _layout_overlay()
         # Opening a detail panel is a view action, not a new activity event.
 
     def close_panel(self):
         self.panel = None
+        _layout_overlay = getattr(self, "_selection_widgets_layout", None)
+        if callable(_layout_overlay):
+            _layout_overlay()
 
     def copy_panel_content(self):
         c = self.panel or {}
@@ -634,23 +692,10 @@ class NovoVisual(HoloMixin, QWidget):
         return text
 
     def open_news(self):
-        url = "https://news.google.com/home?hl=pt-BR"
-        self.open_panel({
-            "kind": "NEWS", "title": "notícias do Brasil e do mundo 16 de novembro 2026",
-            "items": [
-                {"h": "'Apagão mundial' em 17 de novembro: especialista explica por que um colapso elétrico global é improvável",
-                 "src": "G1", "when": "16 nov · 15:31", "host": "news.google.com", "url": url},
-                {"h": "Programação de treinos do Brasil em São Paulo e credenciamento para atividades no Ibirapuera",
-                 "src": "Confederação Brasileira de Basketball", "when": "16 nov · 13:03", "host": "news.google.com", "url": url},
-                {"h": "Copa do Mundo Feminina da FIFA completa 35 anos e chega ao Brasil em 2027",
-                 "src": "Prefeitura de Porto Alegre", "when": "16 nov · 10:18", "host": "news.google.com", "url": url},
-                {"h": "Eleições no Brasil e nos EUA mostram força do eleitorado que não se identifica com extremos, diz Tim Dixon",
-                 "src": "Folha de S.Paulo", "when": "16 nov · 23:00", "host": "news.google.com", "url": url},
-                {"h": "Segunda-feira, 16/11/2026 - Notícias sobre o mercado financeiro, com Álvaro Bandeira",
-                 "src": "Jornal do Brasil", "when": "16 nov · 11:14", "host": "news.google.com", "url": url},
-                {"h": "Lula e Sánchez defendem união contra o avanço da extrema-direita",
-                 "src": "Agência Brasil", "when": "16 nov · 15:09", "host": "news.google.com", "url": url},
-            ]})
+        """Open a current news source; never show hard-coded demo headlines."""
+        lang = getattr(self, "_language", "pt-BR")
+        url = "https://news.google.com/home?hl=en-US" if lang == "en-US" else "https://news.google.com/home?hl=pt-BR"
+        QDesktopServices.openUrl(QUrl(url))
 
     def open_search(self):
         self.open_panel({
@@ -664,6 +709,8 @@ class NovoVisual(HoloMixin, QWidget):
 
     # ============================================================ input
     def mouseMoveEvent(self, e):
+        if self._gx_active() and self._gx_move(e):
+            return
         pos = e.position()
         hv = None
         for r, act, hid in reversed(self._hits):
@@ -682,10 +729,38 @@ class NovoVisual(HoloMixin, QWidget):
             if r.contains(pos):
                 act()
                 break
+        else:
+            if self._gx_active():
+                self._gx_press(e)
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton and self._gx_active():
+            self._gx_release(e)
+
+    def mouseDoubleClickEvent(self, e):
+        if self._gx_active():
+            self._gx_reset()
 
     def wheelEvent(self, e):
-        if self.panel is not None and self._panel_max > 0:
-            self.panel_scroll = max(0.0, min(self._panel_max, self.panel_scroll - e.angleDelta().y() * 0.6))
+        if self._gx_active() and (self.panel is None or self._panel_max <= 0):
+            self._gx_wheel(e)
+            return
+        if self.panel is None or self._panel_max <= 0:
+            return
+        # macOS trackpads commonly report high-resolution pixel deltas. Mouse
+        # wheels may report angle deltas instead, so support both paths.
+        pixel_delta = e.pixelDelta().y()
+        delta = float(pixel_delta) if pixel_delta else 0.0
+        if not delta:
+            angle_delta = e.angleDelta().y()
+            if angle_delta:
+                delta = (float(angle_delta) / 120.0) * 72.0
+        if delta:
+            self.panel_scroll = max(0.0, min(self._panel_max, self.panel_scroll - delta))
+            self.update()
+            e.accept()
+            return
+        e.ignore()
 
     def _hit(self, rect, action, hid):
         self._hits.append((QRectF(rect), action, hid))
@@ -736,12 +811,13 @@ class NovoVisual(HoloMixin, QWidget):
         cy = cy0 + (cy1 - cy0) * pp
         cx = W / 2.0
         self._orb(p, cx, cy, R)
-        if pp < 0.99:
+        if pp < 0.99 and self.orb_style != 'galaxia':
             p.setOpacity(max(0.0, 1.0 - pp * 1.4))
             self._wordmark(p, cx, cy, R)
             p.setOpacity(1.0)
-        self._left(p, 28, 84, cw)
-        self._right(p, W - 28 - cw, 84, cw, H - 84 - 110)
+        if self.orb_style != 'galaxia':
+            self._left(p, 28, 84, cw)
+        self._right(p, W - 28 - cw, 84, cw, self._act_h(H))
         if pp > 0.01 and self._panel_last:
             px = 28 + cw + 20
             self._content_panel(p, px, ptop, W - 2 * px, ph, pp)
@@ -838,6 +914,10 @@ class NovoVisual(HoloMixin, QWidget):
                 p.drawText(QRectF(hx + sw + 10, my, 140, 18), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, it["when"])
                 p.drawText(QRectF(r.right() - 190, my, 176, 18), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
                            it["host"] + "  ↗")
+        elif c.get("_rich_html") is not None:
+            # The selectable QTextBrowser overlay renders this body. Do not
+            # paint a second inert copy underneath it.
+            total = body.height()
         else:
             fb = QFontMetrics(self.f_body)
             yy = top

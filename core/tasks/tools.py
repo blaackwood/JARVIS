@@ -29,7 +29,7 @@ from core import outcome
 
 _WEB = {"web_search", "search_web", "fetch_page"}
 KNOWN = ("search_web", "web_search", "fetch_page", "notes", "write_file", "file_processor",
-         "recall_memory")
+         "recall_memory", "study_engine")
 _MAX_WRITE = 2_000_000
 
 _DECLS = {

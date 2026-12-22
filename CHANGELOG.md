@@ -2,6 +2,19 @@
 
 All notable changes to JARVIS are documented here.
 
+## [0.3.4] - 2026-12-21
+
+### Added
+- A dedicated study workbench with Rank Estudos question practice, guided learning paths, a saved study library and targeted remediation.
+- Interactive visual lessons, visual boards and quiz-answer controls integrated into the desktop study experience.
+
+### Improved
+- Clearer on-screen answers and study-coach guidance, with refinements to the holographic workspace, HUD, avatar and live visual skin.
+- Reliability and usability updates across web search, speech, cloud authorization, memory/configuration and health checks.
+
+### Tests
+- Expanded automated coverage for the study engine, workbench, learning paths, question-bank integration, study library, remediation and visual quiz interactions.
+
 ## [0.3.3] - 2026-12-17
 
 ### Added

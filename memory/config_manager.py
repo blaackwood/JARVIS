@@ -489,6 +489,38 @@ def save_output_device(name: str) -> None:
     _patch_config(output_device=(name or "").strip())
 
 
+# ── JARVIS speech volume ─────────────────────────────────────────────────────
+# This is digital gain applied only to JARVIS PCM before it reaches the selected
+# output. It deliberately does not change the macOS master volume or other apps.
+_speech_volume_cache = None
+
+
+def get_speech_volume() -> int:
+    """JARVIS spoken-output level, 0-100. A new install starts at 60%."""
+    global _speech_volume_cache
+    if _speech_volume_cache is None:
+        raw = load_api_keys().get("speech_volume", 60)
+        try:
+            value = int(raw)
+        except (TypeError, ValueError, OverflowError):
+            value = 60
+        _speech_volume_cache = max(0, min(100, value))
+    return _speech_volume_cache
+
+
+@_locked
+def save_speech_volume(percent: int) -> None:
+    """Persist the JARVIS-only speech level and update the live playback cache."""
+    global _speech_volume_cache
+    try:
+        value = int(percent)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError("Speech volume must be an integer from 0 to 100.") from None
+    value = max(0, min(100, value))
+    _patch_config(speech_volume=value)
+    _speech_volume_cache = value
+
+
 def get_plugin_enabled(plugin_name: str) -> bool:
     """Plugins are enabled by default the moment they're discovered (opt-out model)."""
     return load_api_keys().get("plugins_enabled", {}).get(plugin_name, True)

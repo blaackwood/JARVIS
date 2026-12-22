@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import QApplication, QMenu, QWidget
 from gui.visual_rich import draw_rich_element
 from gui.style import hud_font
 from gui.theme import C
+from gui.quiz_answers import resolve_quiz_answer
 
 
 _COLORS = {
@@ -87,6 +88,10 @@ class VisualBoardOverlay(QWidget):
         self._lesson_waiting = False
         self._lesson_timeline: list[dict] = []
         self._lesson_timeline_index = -1
+        self._lesson_manual_position = None
+        self._lesson_prev_rect = QRectF()
+        self._lesson_next_rect = QRectF()
+        self._lesson_live_rect = QRectF()
         self._lesson_audio_elapsed = 0.0
         self._lesson_last_tick_at: float | None = None
         self._lesson_transcript_tokens: list[str] = []
@@ -668,6 +673,10 @@ class VisualBoardOverlay(QWidget):
                                  if isinstance(item, dict)
                                  and int(item.get("end", 0)) > int(item.get("start", 0))]
         self._lesson_timeline_index = -1
+        self._lesson_manual_position = None
+        self._lesson_prev_rect = QRectF()
+        self._lesson_next_rect = QRectF()
+        self._lesson_live_rect = QRectF()
         self._lesson_audio_elapsed = 0.0
         self._lesson_last_tick_at = None
         self._lesson_transcript_tokens = []
@@ -1045,8 +1054,9 @@ class VisualBoardOverlay(QWidget):
             footer = QRectF(28, r.height() - 48 - (footer_height - 34),
                           r.width() - 56, footer_height)
             painter.setFont(footer_font)
+            controls_width = 174 if self._lesson_timeline else 128
             painter.drawText(
-                QRectF(footer.left(), footer.top(), footer.width() - 128, footer.height()),
+                QRectF(footer.left(), footer.top(), footer.width() - controls_width - 8, footer.height()),
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
                 | Qt.TextFlag.TextWordWrap,
                 self._lesson_caption,
@@ -1062,11 +1072,37 @@ class VisualBoardOverlay(QWidget):
                 progress_color = QColor(133, 231, 255)
             painter.setPen(progress_color)
             painter.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
-            painter.drawText(
-                QRectF(footer.right() - 124, footer.top(), 124, footer.height()),
-                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
-                progress_text,
-            )
+            if self._lesson_timeline:
+                current_pos = next((i for i, beat in enumerate(self._lesson_timeline)
+                                    if int(beat.get("index", i + 1)) == self._lesson_timeline_index), 0)
+                btn_y = footer.center().y() - 13
+                self._lesson_prev_rect = QRectF(footer.right() - 172, btn_y, 30, 26)
+                self._lesson_next_rect = QRectF(footer.right() - 136, btn_y, 30, 26)
+                self._lesson_live_rect = QRectF(footer.right() - 96, btn_y, 92, 26)
+                for rect, label, enabled in (
+                    (self._lesson_prev_rect, "‹", current_pos > 0),
+                    (self._lesson_next_rect, "›", current_pos < len(self._lesson_timeline) - 1),
+                    (self._lesson_live_rect, "AO VIVO", self._lesson_manual_position is not None),
+                ):
+                    painter.setPen(QPen(QColor(95, 219, 255, 150 if enabled else 45), 1))
+                    painter.setBrush(QColor(20, 77, 105, 220) if enabled else QColor(18, 37, 52, 155))
+                    painter.drawRoundedRect(rect, 8, 8)
+                    painter.setPen(QColor(225, 248, 255, 245 if enabled else 95))
+                    painter.setFont(QFont("Segoe UI", 10 if label in {"‹", "›"} else 7, QFont.Weight.Bold))
+                    painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, label)
+                painter.setPen(QColor(133, 231, 255))
+                painter.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+                painter.drawText(
+                    QRectF(footer.right() - 220, footer.top(), 42, footer.height()),
+                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                    f"{current_pos + 1}/{len(self._lesson_timeline)}",
+                )
+            else:
+                painter.drawText(
+                    QRectF(footer.right() - 124, footer.top(), 124, footer.height()),
+                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                    progress_text,
+                )
         else:
             painter.setPen(QColor(210, 228, 239, 190))
             painter.setFont(QFont("Segoe UI", 9))
@@ -1077,10 +1113,82 @@ class VisualBoardOverlay(QWidget):
         painter.restore()
         painter.end()
 
+    def _lesson_set_manual_position(self, position: int) -> None:
+        if not self._lesson_timeline:
+            return
+        position = max(0, min(len(self._lesson_timeline) - 1, int(position)))
+        beat = self._lesson_timeline[position]
+        self._lesson_manual_position = position
+        self._lesson_timeline_index = int(beat.get("index", position + 1))
+        self._lesson_caption = str(beat.get("caption") or "")
+        self._lesson_index = self._lesson_timeline_index
+        self._lesson_total = len(self._lesson_timeline)
+        self._lesson_waiting = False
+        self._reveal_index = max(-1, int(beat.get("end", 1)) - 1)
+        self._reveal_progress = 1.0
+        self._live_caption = "REVISÃO MANUAL · use ‹ e › para navegar"
+        self.update()
+
+    def _lesson_return_to_live(self) -> None:
+        if not self._lesson_timeline:
+            return
+        self._lesson_manual_position = None
+        if self._marker_mode:
+            self._tick_marker_lesson()
+        elif self._lesson_sample_timing or self._lesson_uses_audio_checkpoints:
+            self._tick_voice_lesson()
+        else:
+            self._sync_lesson_timeline(force=True)
+        self.update()
+
+    def navigate_lesson(self, direction: str) -> dict:
+        """Voice/tool navigation for the visible lesson timeline."""
+        if not self._lesson_timeline:
+            return {"status": "unavailable", "message": "Não há aula holográfica com etapas aberta."}
+        direction = str(direction or "").strip().lower()
+        aliases = {
+            "back": "previous", "prev": "previous", "voltar": "previous",
+            "anterior": "previous", "previous": "previous",
+            "forward": "next", "proxima": "next", "próxima": "next",
+            "proximo": "next", "próximo": "next", "seguinte": "next", "next": "next",
+            "ao vivo": "live", "retomar": "live", "resume": "live", "live": "live",
+            "status": "status",
+        }
+        direction = aliases.get(direction, direction)
+        current = self._lesson_manual_position
+        if current is None:
+            current = next((i for i, beat in enumerate(self._lesson_timeline)
+                            if int(beat.get("index", i + 1)) == self._lesson_timeline_index), 0)
+        if direction == "live":
+            self._lesson_return_to_live()
+            return {"status": "live", "index": self._lesson_index,
+                    "total": len(self._lesson_timeline), "caption": self._lesson_caption}
+        if direction == "status":
+            beat = self._lesson_timeline[current]
+            return {"status": "status", "index": current + 1,
+                    "total": len(self._lesson_timeline),
+                    "caption": str(beat.get("caption") or ""),
+                    "manual": self._lesson_manual_position is not None}
+        if direction not in {"previous", "next"}:
+            return {"status": "invalid", "message": "Use previous, next, live ou status."}
+        position = current + (-1 if direction == "previous" else 1)
+        if position < 0 or position >= len(self._lesson_timeline):
+            return {"status": "edge", "index": current + 1,
+                    "total": len(self._lesson_timeline),
+                    "message": "Esta é a primeira etapa." if position < 0 else "Esta é a última etapa."}
+        self._lesson_set_manual_position(position)
+        beat = self._lesson_timeline[position]
+        return {"status": "changed", "direction": direction,
+                "index": position + 1, "total": len(self._lesson_timeline),
+                "caption": str(beat.get("caption") or "")}
+
     def _tick_drawing(self) -> None:
         # A narrated lesson is a queue of independent beats. Its playhead moves
         # only while PCM is audible, and each beat owns a closed element range.
         if self._lesson_timeline:
+            if self._lesson_manual_position is not None:
+                self.update()
+                return
             if self._marker_mode:
                 self._tick_marker_lesson()
                 self.update()
@@ -2303,6 +2411,77 @@ class VisualBoardOverlay(QWidget):
             return math.hypot(pos.x()-(a.x()+t*vx),pos.y()-(a.y()+t*vy)) <= 14
         return False
 
+    @staticmethod
+    def _quiz_answer_index(answer, options):
+        return resolve_quiz_answer(answer, options)
+
+    def _quiz_item(self, element_id):
+        for group in (self._payload.get("elements", []),
+                      self._payload.get("_annotation_elements", [])):
+            for item in group:
+                if item.get("id") == element_id and item.get("type") == "quiz":
+                    return item
+        return None
+
+    def _commit_quiz_choice(self, element_id, option_index, input_method="click"):
+        item = self._quiz_item(element_id)
+        if item is None:
+            return {"status": "unavailable", "message": "A questão já não está visível."}
+        options = list(item.get("options") or [])
+        if not 0 <= int(option_index) < len(options):
+            return {"status": "invalid", "message": "Alternativa fora das opções disponíveis."}
+        previous = item.get("selected")
+        if previous == int(option_index):
+            return {"status": "already_selected", "message": "Essa alternativa já foi selecionada."}
+        item["selected"] = int(option_index)
+        choice = str(options[int(option_index)])
+        answer = str(item.get("answer") or "").strip()
+        if answer:
+            letter = answer.upper().strip(" .)")
+            if len(letter) == 1 and letter in "ABCDE":
+                correct = (ord(letter) - ord("A")) == int(option_index)
+            else:
+                correct = choice.strip().casefold() == answer.casefold()
+        else:
+            correct = None
+        attempts = int(item.get("_answer_attempts", 0)) + 1
+        item["_answer_attempts"] = attempts
+        question = str(item.get("text") or item.get("title")
+                       or item.get("heading") or "Questão visual")[:180]
+        self.quiz_answered.emit({
+            "element_id": str(element_id), "attempt": attempts,
+            "question": question, "choice": choice[:120],
+            "answer": answer[:120], "correct": correct,
+            "explanation": str(item.get("explanation") or "")[:240],
+            "subject": str(item.get("study_subject") or "")[:100],
+            "topic": str(item.get("study_topic") or "")[:160],
+            "source": str(item.get("study_source") or "")[:300],
+            "difficulty": int(item.get("study_difficulty") or 3),
+            "input_method": str(input_method or "click")[:20],
+        })
+        self.update()
+        return {"status": "submitted", "correct": correct, "choice": choice,
+                "answer": answer, "question": question, "explanation": str(item.get("explanation") or "")[:240]}
+
+    def submit_voice_answer(self, answer):
+        """Map a spoken answer to the single currently visible quiz option."""
+        visible_ids = list(dict.fromkeys(
+            element_id for element_id, _option, _rect in self._quiz_rects
+        ))
+        if not visible_ids:
+            return {"status": "unavailable", "message": "Não há pergunta interativa visível no holograma."}
+        if len(visible_ids) != 1:
+            return {"status": "ambiguous", "message": "Há mais de uma pergunta visível; selecione uma no holograma."}
+        element_id = visible_ids[0]
+        item = self._quiz_item(element_id)
+        if item is None:
+            return {"status": "unavailable", "message": "A pergunta visual não está mais disponível."}
+        options = list(item.get("options") or [])
+        index = self._quiz_answer_index(answer, options)
+        if index is None:
+            return {"status": "ambiguous", "message": "Não identifiquei a alternativa. Diga, por exemplo, alternativa B ou segunda opção."}
+        return self._commit_quiz_choice(element_id, index, input_method="voice_tool")
+
     def mousePressEvent(self, event) -> None:
         if event.button() != Qt.MouseButton.LeftButton:
             return
@@ -2311,47 +2490,31 @@ class VisualBoardOverlay(QWidget):
             self.hide()
             event.accept()
             return
+        if self._lesson_prev_rect.contains(pos) and self._lesson_timeline:
+            current = self._lesson_manual_position
+            if current is None:
+                current = next((i for i, beat in enumerate(self._lesson_timeline)
+                                if int(beat.get("index", i + 1)) == self._lesson_timeline_index), 0)
+            self._lesson_set_manual_position(current - 1)
+            event.accept()
+            return
+        if self._lesson_next_rect.contains(pos) and self._lesson_timeline:
+            current = self._lesson_manual_position
+            if current is None:
+                current = next((i for i, beat in enumerate(self._lesson_timeline)
+                                if int(beat.get("index", i + 1)) == self._lesson_timeline_index), 0)
+            self._lesson_set_manual_position(current + 1)
+            event.accept()
+            return
+        if self._lesson_live_rect.contains(pos) and self._lesson_timeline:
+            self._lesson_return_to_live()
+            event.accept()
+            return
         for element_id, option_index, option_rect in self._quiz_rects:
             if option_rect.contains(pos):
-                groups = (self._payload.get("elements", []),
-                          self._payload.get("_annotation_elements", []))
-                for group in groups:
-                    for item in group:
-                        if item.get("id") == element_id:
-                            previous = item.get("selected")
-                            if previous == option_index:
-                                event.accept()
-                                return
-                            item["selected"] = option_index
-                            options = list(item.get("options") or [])
-                            choice = str(options[option_index]) if 0 <= option_index < len(options) else ""
-                            answer = str(item.get("answer") or "").strip()
-                            if answer:
-                                letter = answer.upper().strip(" .)")
-                                if len(letter) == 1 and letter in "ABCD":
-                                    correct = (ord(letter) - ord("A")) == option_index
-                                else:
-                                    correct = choice.strip().casefold() == answer.casefold()
-                            else:
-                                correct = None
-                            attempts = int(item.get("_answer_attempts", 0)) + 1
-                            item["_answer_attempts"] = attempts
-                            question = str(
-                                item.get("title") or item.get("heading")
-                                or item.get("text") or "Questão visual"
-                            )[:180]
-                            self.quiz_answered.emit({
-                                "element_id": str(element_id),
-                                "attempt": attempts,
-                                "question": question,
-                                "choice": choice[:120],
-                                "answer": answer[:120],
-                                "correct": correct,
-                                "explanation": str(item.get("explanation") or "")[:240],
-                            })
-                            self.update()
-                            event.accept()
-                            return
+                self._commit_quiz_choice(element_id, option_index, input_method="click")
+                event.accept()
+                return
         if self._interactive_kind == "right_triangle":
             if getattr(self, "_play_rect", QRectF()).contains(pos):
                 self._animating = not self._animating

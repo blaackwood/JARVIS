@@ -1363,3 +1363,12 @@ EN_TO_PT.update({
     "Update download cancelled. Nothing was installed.":
         "Download cancelado. Nenhuma atualizacao foi instalada.",
 })
+
+
+EN_TO_PT.update({
+    "GEMINI API": "API GEMINI",
+    "Add or replace the Gemini API key used by this installation.":
+        "Adicione ou altere a chave de API Gemini usada nesta instalação.",
+    "ADD / CHANGE API KEY  →": "ADICIONAR / ALTERAR CHAVE API  →",
+    "RETRY / GENERATE PAIRING KEY": "TENTAR NOVAMENTE / GERAR CHAVE DE ACESSO",
+})

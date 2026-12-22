@@ -142,6 +142,51 @@ def _color(raw, spec):
     return color if color in _COLORS else spec["color"]
 
 
+
+def _append_quiz(lesson: dict, source: dict) -> dict:
+    """Attach a validated, clickable comprehension check to the final beat."""
+    beats = lesson.get("beats") or []
+    if not beats or any(
+        isinstance(item, dict) and item.get("type") == "quiz"
+        for beat in beats for item in (beat.get("elements") or [])
+    ):
+        return lesson
+    raw = source.get("quiz")
+    if not isinstance(raw, dict):
+        return lesson
+    question = " ".join(str(raw.get("question") or "").split())[:180]
+    options = [" ".join(str(v or "").split())[:100] for v in (raw.get("options") or [])[:4]]
+    options = [v for v in options if v]
+    if not question or len(options) < 2:
+        return lesson
+    answer = " ".join(str(raw.get("answer") or "").split())[:100]
+    if answer:
+        letter = answer.upper().strip(" .)")
+        if len(letter) == 1 and letter in "ABCD":
+            answer = letter if ord(letter) - ord("A") < len(options) else ""
+        elif not any(v.casefold() == answer.casefold() for v in options):
+            answer = ""
+    try:
+        difficulty = max(1, min(5, int(raw.get("study_difficulty", 3))))
+    except (TypeError, ValueError):
+        difficulty = 3
+    subject = " ".join(str(raw.get("study_subject") or "").split())[:100]
+    topic = " ".join(str(raw.get("study_topic") or "").split())[:160]
+    item = {
+        "type": "quiz", "id": "lesson-comprehension-check",
+        "x": 67, "y": 70, "width": 30, "height": 27,
+        "title": "Verificação rápida", "text": question,
+        "options": options, "answer": answer,
+        "explanation": " ".join(str(raw.get("explanation") or "").split())[:240],
+        "study_subject": subject if subject and topic else "",
+        "study_topic": topic if subject and topic else "",
+        "study_source": "Aula holográfica JARVIS",
+        "study_difficulty": difficulty,
+    }
+    beats[-1].setdefault("elements", []).append(item)
+    return lesson
+
+
 def compile_lesson(data: dict) -> dict | None:
     """Semantic lesson -> {"title", "beats":[{"say","elements":[model3d]}]}. None if unusable."""
     beats_in = [b for b in (data.get("beats") or []) if isinstance(b, dict)]
@@ -177,7 +222,7 @@ def compile_lesson(data: dict) -> dict | None:
             normalized_beats.append(normalized)
         result = dict(data)
         result["beats"] = normalized_beats
-        return result
+        return _append_quiz(result, data)
     kind = str(data.get("archetype") or "anatomy").lower()
     parts = _collect(beats_in)
     if len(parts) < 3:
@@ -250,7 +295,8 @@ def compile_lesson(data: dict) -> dict | None:
         })
     if len(out_beats) < 3 or not all(b["say"] for b in out_beats):
         return None
-    return {"title": str(data.get("title") or "Aula")[:72], "beats": out_beats}
+    result = {"title": str(data.get("title") or "Aula")[:72], "beats": out_beats}
+    return _append_quiz(result, data)
 
 
 

@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import hashlib
 import json
 import os
@@ -43,11 +45,11 @@ MAX_VALUE_LENGTH = 380
 # Everything above the core stays on disk and is fetched on demand by the
 # recall_memory tool — see search_memory() and format_memory_for_prompt().
 MEMORY_MAX_CHARS  = 200_000
-PROMPT_CORE_CHARS = 1800
+PROMPT_CORE_CHARS = 32000
 PROMPT_INDEX_CHARS = 600
 # Most entries any one category may contribute to the core block, so a person
 # with forty stored preferences still gets their sister into the prompt.
-PROMPT_MAX_PER_CATEGORY = 6
+PROMPT_MAX_PER_CATEGORY = 30
 
 def _empty_memory() -> dict:
     return {
@@ -1017,6 +1019,9 @@ _CATEGORY_LABELS = {
     "relationships": "People in their life",
     "wishes":        "Wishes / plans",
     "notes":         "Notes",
+    "education":     "Studies / exam preparation",
+    "career":        "Career",
+    "interests":     "Interests",
 }
 
 _IDENTITY_FIELDS = ["name", "age", "birthday", "city", "job",

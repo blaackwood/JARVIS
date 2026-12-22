@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Jarvis · Segundo Cérebro</title>
+<style>
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;background:#000;color:#e9ebf2;font:12px/1.45 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;overflow:hidden}
+canvas{position:fixed;inset:0;cursor:grab}#g{pointer-events:none}canvas.d{cursor:grabbing}
+.pill{position:fixed;padding:4px 11px;border-radius:99px;background:#0c0c0fcc;border:1px solid #ffffff14;color:#cfd2dc;font-size:9px;cursor:pointer;backdrop-filter:blur(8px);user-select:none}
+.pill:hover{color:#fff;border-color:#ffffff30}
+#top{top:12px;left:50%;transform:translateX(-50%)}#pg{top:12px;right:16px}
+#ttl{position:fixed;top:12px;left:16px;pointer-events:none;font-weight:600;font-size:9px}
+#ttl span{display:block;font-weight:400;color:#5d6170;font-size:8px}
+#dock{position:fixed;bottom:14px;left:50%;transform:translateX(-50%);display:flex;gap:2px;padding:4px;border-radius:99px;background:#0c0c0fcc;border:1px solid #ffffff14}
+#dock b{width:24px;height:20px;display:grid;place-items:center;border-radius:99px;cursor:pointer;color:#8a8e9c;font-weight:400;font-size:12px}
+#dock b:hover{background:#ffffff14;color:#fff}
+#tip{position:fixed;display:none;pointer-events:none;padding:5px 9px;border-radius:8px;background:#0c0c0ff0;border:1px solid #ffffff1c;max-width:260px}
+#tip small{display:block;color:#7d8190}
+#pn{position:fixed;top:54px;right:14px;width:min(330px,88vw);max-height:calc(100vh - 110px);overflow:auto;padding:16px;border-radius:14px;background:#0a0a0df2;border:1px solid #ffffff16;transform:translateX(125%);transition:transform .35s;backdrop-filter:blur(10px)}
+#pn.o{transform:none}#pn h2{font-size:15px;margin:6px 0 8px}#pn p{color:#bfc3d0;white-space:pre-wrap}
+#pn .x{position:absolute;top:10px;right:14px;cursor:pointer;color:#777b89;font-size:17px}
+#pn h3,.sec{font-size:10px;letter-spacing:.09em;color:#666a78;margin:14px 0 6px;text-transform:uppercase;font-weight:500}
+.nb{padding:6px 8px;border-radius:7px;cursor:pointer;color:#cdd0dc}.nb:hover{background:#ffffff10}
+.sm{color:#7d8190;font-size:10px}
+#md{position:fixed;inset:0;background:#000000b8;display:none;align-items:flex-start;justify-content:center;padding-top:7vh;backdrop-filter:blur(3px)}
+#md.o{display:flex}
+#cd{width:min(740px,94vw);max-height:84vh;overflow:auto;border-radius:16px;background:#0a0a0d;border:1px solid #ffffff16;padding:16px}
+#q{width:100%;padding:10px 14px;border-radius:10px;border:1px solid #ffffff22;background:#ffffff08;color:#fff;outline:none;font-size:13px}
+#q:focus{border-color:#ffffff55}
+.k{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:14px 0}
+.k div{padding:10px 12px;border-radius:10px;background:#ffffff07;border:1px solid #ffffff12}.k b{font-size:24px;display:block;font-weight:600}
+.br{display:grid;grid-template-columns:100px 1fr 34px;gap:8px;align-items:center;margin:5px 0;font-size:11px;color:#bfc3d0}
+.br i{display:block;height:5px;border-radius:9px;background:#ffffff10;overflow:hidden}.br i u{display:block;height:100%;background:#dfe3f0;border-radius:9px}
+#ht{position:fixed;left:50%;top:50%;transform:translate(-50%,120px);text-align:center;color:#7d8190;max-width:360px;display:none}
+#ht button{margin-top:10px;padding:6px 14px;border-radius:99px;border:1px solid #ffffff30;background:none;color:#ddd;cursor:pointer}
+@media(max-width:560px){#ttl{display:none}.k{grid-template-columns:repeat(2,1fr)}}
+</style>
+</head>
+<body>
+<canvas id="g"></canvas><canvas id="c"></canvas>
+<div id="ttl">Jarvis<span id="sub">carregando…</span></div>
+<div class="pill" id="top">Home</div><div class="pill" id="pg">Painel</div>
+<div id="dock"><b id="bm">−</b><b id="bp">+</b><b id="br" title="Girar / parar">⟳</b><b id="bf" title="Tela cheia">⤢</b></div>
+<div id="tip"></div><div id="pn"></div>
+<div id="md"><div id="cd"><input id="q" placeholder="Buscar em todas as memórias…" autocomplete="off"><div id="rs"></div><div id="st"></div></div></div>
+<div id="ht">Nenhuma memória carregada.<br>Abra pelo <b>jarvis_galaxia.py</b> (ele lê a memória do Jarvis e serve esta página) ou carregue um JSON.<br><button id="ld">Carregar JSON</button></div>
+<input type="file" id="fl" accept=".json" hidden>
+<script>
+const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const cv=$('#c'),ctx=cv.getContext('2d'),gc=$('#g'),gl=gc.getContext('webgl',{antialias:false,alpha:false,powerPreference:'high-performance'});
+const RC=420,RH=46,D=1400;
+let W,H,DPR,last=0;
+const cam={yaw:.5,pb:.05,pit:.05,zm:1,z0:1,zoom:1,px:0,py:0,auto:true};
+function resize(){DPR=Math.min(devicePixelRatio||1,1.5);W=innerWidth;H=innerHeight;for(const c of[cv,gc]){c.width=Math.round(W*DPR);c.height=Math.round(H*DPR)}ctx.setTransform(DPR,0,0,DPR,0,0);if(gl)gl.viewport(0,0,gc.width,gc.height);cam.z0=.46*Math.min(H,W*.85)/RC}
+addEventListener('resize',resize);resize();
+let seed=5;const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647,gs=()=>(rnd()+rnd()+rnd()+rnd()-2)*1.73;
+let CY,SY,CP,SP,ZM;
+const pr=(x,y,z,o)=>{const x1=x*CY+z*SY,z1=-x*SY+z*CY,y1=y*CP-z1*SP,z2=y*SP+z1*CP,k=ZM*D/(D+z2);o[0]=W/2+cam.px+x1*k;o[1]=H/2+cam.py+y1*k;o[2]=z2;o[3]=k;return o};
+
+/* ---------- cenário fixo (não são memórias) ---------- */
+const dust=[];for(let i=0;i<3400;i++){const x=gs(),y=gs(),z=gs(),l=Math.hypot(x,y,z)||1,r=RC*(.27+.73*Math.pow(rnd(),.75));
+  dust.push({p:[x/l*r,y/l*r,z/l*r*.38],a:.1+.55*Math.pow(rnd(),2.1),s:rnd()<.04?1:0,tw:rnd()*6.3})}
+const orbs=[];for(let i=0;i<9;i++){let n=[gs(),gs(),gs()];const l=Math.hypot(...n);n=n.map(v=>v/l);
+  let u=[n[1],-n[0],0];const ul=Math.hypot(...u)||1;u=u.map(v=>v/ul);const v=[n[1]*u[2]-n[2]*u[1],n[2]*u[0]-n[0]*u[2],n[0]*u[1]-n[1]*u[0]];
+  orbs.push({u,v,R:RC*(1.12+rnd()*.95),w:(rnd()<.5?-1:1)*(.00004+rnd()*.0001),th:rnd()*6.283,tail:.5+rnd()*.9,ring:i<3})}
+const orbPt=(c,a,o)=>{const ca=Math.cos(a)*c.R,sa=Math.sin(a)*c.R;return pr(c.u[0]*ca+c.v[0]*sa,c.u[1]*ca+c.v[1]*sa,c.u[2]*ca+c.v[2]*sa,o)};
+
+/* ---------- WebGL ---------- */
+const QV='attribute vec2 p;void main(){gl_Position=vec4(p,0.,1.);}';
+const BG2=`precision mediump float;uniform vec2 R;uniform float t;
+float hs(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+float vn(vec2 p){vec2 i=floor(p),f=fract(p);vec2 u=f*f*(3.-2.*f);return mix(mix(hs(i),hs(i+vec2(1.,0.)),u.x),mix(hs(i+vec2(0.,1.)),hs(i+vec2(1.,1.)),u.x),u.y);}
+void main(){vec2 uv=gl_FragCoord.xy/R;vec2 q=vec2(uv.x*R.x/R.y,uv.y);
+ float c=exp(-dot(q-vec2(.12,.18),q-vec2(.12,.18))/.09)*.9+exp(-dot(q-vec2(.45,.1),q-vec2(.45,.1))/.12)*.5+exp(-dot(q-vec2(.1,.8),q-vec2(.1,.8))/.08)*.4;
+ float n=.55+.45*vn(q*4.+t*.00002);float v=.055*c*n;gl_FragColor=vec4(vec3(v*.95,v,v*1.05),1.);}`;
+const PT_VS='attribute vec2 a;attribute vec2 b;uniform vec2 R;varying float va;void main(){gl_Position=vec4(a.x/R.x*2.-1.,1.-a.y/R.y*2.,0.,1.);gl_PointSize=b.x;va=b.y;}';
+const PT_FS='precision mediump float;varying float va;uniform vec3 col;void main(){float r=length(gl_PointCoord-.5)*2.;float a=pow(clamp(1.-r,0.,1.),1.7)*va;gl_FragColor=vec4(col*a,a);}';
+const LN_VS='attribute vec3 a;uniform vec2 R;varying float va;void main(){gl_Position=vec4(a.x/R.x*2.-1.,1.-a.y/R.y*2.,0.,1.);va=a.z;}';
+const LN_FS='precision mediump float;varying float va;uniform vec3 col;void main(){gl_FragColor=vec4(col*va,va);}';
+const BH_FS=`precision highp float;uniform vec2 C;uniform float U,th,t;
+float hs(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+float vn(vec2 p){vec2 i=floor(p),f=fract(p);vec2 u=f*f*(3.-2.*f);return mix(mix(hs(i),hs(i+vec2(1.,0.)),u.x),mix(hs(i+vec2(0.,1.)),hs(i+vec2(1.,1.)),u.x),u.y);}
+float sm(float a,float b,float x){float k=clamp((x-a)/(b-a),0.,1.);return k*k*(3.-2.*k);}
+void main(){
+  vec2 q=(gl_FragCoord.xy-C)/U;float x=q.x,y=q.y,b=length(q);
+  if(b<.985){float k=exp(-(1.-b)*4.);vec3 in_=vec3(.075,.056,.04)*(.35+.65*k)*(.7+.5*max(0.,-y));gl_FragColor=vec4(in_,1.);return;}
+  float e=b-1.;vec3 c=vec3(0.);
+  float wa=t*.00022*pow(b,-1.5),ca=cos(wa),sa=sin(wa);
+  float xr=x*ca+y*sa,yr=-x*sa+y*ca;
+  float str=.8+.2*sin(b*60.+4.*vn(vec2(xr,yr)*2.2))*(.5+.5*vn(vec2(xr,yr)*9.));
+  float dop=max(.45,1.-.4*x/b);
+  float ring=exp(-e*e/.0035)*1.6+.9*exp(-e/.08)+.1*exp(-(b-1.32)*(b-1.32)/.003)+.06*exp(-(b-1.62)*(b-1.62)/.004);
+  float halo=exp(-e/.2)*.5+exp(-e/.8)*.09;
+  float wt=.3+.7*pow(abs(y)/b,.7);
+  float I=(ring*.85+halo*str)*dop*wt;float hA=exp(-e*1.4);
+  c+=vec3(I,I*(.5+.45*hA),I*(.16+.6*hA*hA));
+  float sT=sin(th),Z=y/sT,rd=length(vec2(x,Z));
+  const float RIN=1.3,ROUT=3.8;
+  if(rd>RIN*.85&&rd<ROUT){
+    float ang=atan(Z,x)-.0007*pow(rd,-1.5)*t;vec2 dr=vec2(cos(ang),sin(ang));
+    float n1=vn(vec2(rd*5.,dr.x*2.)+3.),n2=vn(vec2(rd*5.+5.,dr.y*2.)),n3=vn(vec2(rd*70.,dr.x*14.+dr.y*14.));
+    float tx=.55+.75*(.5*n1+.5*n2)*(.45+1.1*n3);
+    float dd=max(.3,1.-.65*x/rd);
+    float Id=pow(RIN/rd,1.6)*2.1*dd*dd*sm(RIN*.85,RIN*1.12,rd)*sm(ROUT,ROUT*.62,rd)*tx;
+    float hd=min(1.,pow(RIN/rd,1.2)*1.1);
+    c+=vec3(Id,Id*(.5+.46*hd),Id*(.2+.62*hd*hd))*vec3(.9,.88,.85);
+  }
+  float ax=abs(x);
+  if(ax>1.){
+    float sg=.045+.026*ax;
+    float glw=pow(1.35/max(ax,1.35),1.45)*sm(4.7,2.3,ax)*exp(-y*y/(2.*sg*sg))*1.25*max(.5,1.-.4*x/ax)*clamp(1.-th*2.6,0.,1.);
+    float hh=min(1.,1.6/ax);
+    c+=vec3(glw,glw*(.42+.5*hh),glw*(.14+.55*hh*hh));
+  }
+  c+=vec3(1.,.68,.4)*.13*exp(-e/.9);
+  c*=.92+.16*hs(gl_FragCoord.xy+floor(t/90.));
+  c=1.-exp(-c*vec3(1.25,1.3,1.45));
+  gl_FragColor=vec4(c,0.);
+}`;
+let P={},vb,qb;
+if(gl){try{
+  const sh=(t,s)=>{const o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);if(!gl.getShaderParameter(o,gl.COMPILE_STATUS))throw gl.getShaderInfoLog(o);return o};
+  const pg=(v,f,at)=>{const p=gl.createProgram();gl.attachShader(p,sh(gl.VERTEX_SHADER,v));gl.attachShader(p,sh(gl.FRAGMENT_SHADER,f));at.forEach((n,i)=>gl.bindAttribLocation(p,i,n));gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw gl.getProgramInfoLog(p);
+    p.u=n=>(p['_'+n]??=gl.getUniformLocation(p,n));return p};
+  P.bg=pg(QV,BG2,['p']);P.pt=pg(PT_VS,PT_FS,['a','b']);P.ln=pg(LN_VS,LN_FS,['a']);P.bh=pg(QV,BH_FS,['p']);
+  vb=gl.createBuffer();qb=gl.createBuffer();
+}catch(err){console.error(err);$('#ht').style.display='block';$('#sub').textContent='WebGL falhou: '+String(err).slice(0,120)}}
+const quad=(x0,y0,x1,y1)=>{gl.bindBuffer(gl.ARRAY_BUFFER,qb);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([x0,y0,x1,y0,x0,y1,x1,y1]),gl.STREAM_DRAW);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,8,0);gl.drawArrays(gl.TRIANGLE_STRIP,0,4)};
+function dPts(a,n){if(!n)return;gl.useProgram(P.pt);gl.uniform2f(P.pt.u('R'),W,H);gl.uniform3f(P.pt.u('col'),.88,.92,1);gl.bindBuffer(gl.ARRAY_BUFFER,vb);gl.bufferData(gl.ARRAY_BUFFER,a.subarray(0,n*4),gl.STREAM_DRAW);
+  gl.enableVertexAttribArray(0);gl.enableVertexAttribArray(1);gl.vertexAttribPointer(0,2,gl.FLOAT,false,16,0);gl.vertexAttribPointer(1,2,gl.FLOAT,false,16,8);gl.drawArrays(gl.POINTS,0,n);gl.disableVertexAttribArray(1)}
+function dLines(a,n,mode,col){if(n<2)return;gl.useProgram(P.ln);gl.uniform2f(P.ln.u('R'),W,H);gl.uniform3f(P.ln.u('col'),col[0],col[1],col[2]);gl.bindBuffer(gl.ARRAY_BUFFER,vb);gl.bufferData(gl.ARRAY_BUFFER,a.subarray(0,n*3),gl.STREAM_DRAW);
+  gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,12,0);gl.drawArrays(mode,0,n)}
+
+/* ---------- memórias reais ---------- */
+let G=[],M=[],L=[],byId={},actG=null,query='',hov=null,sel=null,loaded=false;
+function build(d){
+  seed=5;const gi={};
+  G=d.groups.map((g,i)=>({...g,i,n:0}));G.forEach(g=>gi[g.id]=g);
+  M=d.memories.filter(m=>gi[m.group]).map((m,i)=>({...m,i,g:gi[m.group],links:m.links||[],s:[0,0,0,1],hit:true}));
+  byId={};M.forEach(m=>byId[m.id]=m);
+  M.forEach(m=>m.g.n++);G=G.filter(g=>g.n);G.forEach((g,i)=>g.i=i);
+  G.forEach((g,i)=>{const a=-Math.PI/2+i/G.length*6.283+.35,ar=RC*(.5+.1*rnd());g.c=[Math.cos(a)*ar,Math.sin(a)*ar,0];g.sp=RC*(.15+.13*Math.min(1,g.n/160))});
+  M.forEach(m=>{const g=m.g;m.p=[g.c[0]+gs()*g.sp,g.c[1]+gs()*g.sp,gs()*RC*.09];m.sz=.7+rnd()*1.3;m.tw=rnd()*6.3});
+  L=[];const seen=new Set(),add=(a,b)=>{if(!a||!b||a===b)return;const k=Math.min(a.i,b.i)+'-'+Math.max(a.i,b.i);if(seen.has(k))return;seen.add(k);L.push([a,b])};
+  M.forEach(m=>m.links.forEach(id=>add(m,byId[id])));
+  G.forEach(g=>{const ms=M.filter(m=>m.g===g);ms.forEach((m,j)=>{ // vizinhos próximos formam as "constelações"
+    let best=null,bd=1e9;for(let t=0;t<6;t++){const o=ms[(rnd()*ms.length)|0];if(o===m)continue;const d=(o.p[0]-m.p[0])**2+(o.p[1]-m.p[1])**2+(o.p[2]-m.p[2])**2;if(d<bd){bd=d;best=o}}add(m,best);if(rnd()<.25)add(m,ms[(rnd()*ms.length)|0])})});
+  M.forEach(m=>m.nb=[]);L.forEach(([a,b])=>{a.nb.push(b);b.nb.push(a)});
+  loaded=true;$('#ht').style.display=M.length?'none':'block';
+  $('#sub').textContent='Segundo cérebro · '+M.length+' memórias · '+G.length+' grupos';filter();
+}
+function filter(){const q=query.trim().toLowerCase();M.forEach(m=>m.hit=(!actG||m.g===actG)&&(!q||(m.title+' '+(m.text||'')).toLowerCase().includes(q)))}
+
+
+/* ---------- desenho ---------- */
+const o1=[0,0,0,0];let labels=[],homeR=null,FA,NA,LA,HA,OA=new Float32Array(100*3);
+function frame(t){
+  requestAnimationFrame(frame);if(!gl||!P.bh)return;
+  const dt=Math.min(50,t-last);last=t;
+  /* camera fixa: sem rotacao automatica */
+  cam.pit=Math.max(-1.3,Math.min(1.3,cam.pb));
+  cam.zoom=cam.z0*cam.zm;CY=Math.cos(cam.yaw);SY=Math.sin(cam.yaw);CP=Math.cos(cam.pit);SP=Math.sin(cam.pit);ZM=cam.zoom;
+  const cx=W/2+cam.px,cy=H/2+cam.py,Rs=RH*ZM*1.02;
+  const need=(3400+M.length+40)*4;if(!FA||FA.length<need){FA=new Float32Array(need);NA=new Float32Array(need)}
+  if(!LA||LA.length<L.length*6+6){LA=new Float32Array(L.length*6+6);HA=new Float32Array(400*6)}
+  let nf=0,nn=0;
+  for(const s of dust){pr(s.p[0],s.p[1],s.p[2],o1);const z=o1[2],al=s.a*3.2*(.78-z/1700)*(.8+.2*Math.sin(t*.002+s.tw)),sz=(2.2+s.s*1.4)*DPR;
+    if(z>0){NA[nn++]=o1[0];NA[nn++]=o1[1];NA[nn++]=sz;NA[nn++]=al}else{FA[nf++]=o1[0];FA[nf++]=o1[1];FA[nf++]=sz;FA[nf++]=al}}
+  nf/=4;nn/=4;let fi=nf*4,ni=nn*4;
+  for(const m of M){pr(m.p[0],m.p[1],m.p[2],m.s);const[x,y,z,k]=m.s;let a=(.8-z/1500)*(.8+.2*Math.sin(t*.002+m.tw)),h=(.9+m.sz*.55)*(k/ZM)*Math.min(1.3,Math.max(.8,ZM*2));
+    if(!m.hit){a=.05;h*=.6}if(m===hov||m===sel){a=1;h*=2.2}a=Math.min(1,a*1.25);
+    if(z>0){NA[ni++]=x;NA[ni++]=y;NA[ni++]=h*2*DPR;NA[ni++]=a}else{FA[fi++]=x;FA[fi++]=y;FA[fi++]=h*2*DPR;FA[fi++]=a}}
+  // comet heads (in front pass)
+  for(const c of orbs){c.th+=dt*c.w;if(!c.ring){const p=orbPt(c,c.th,o1);NA[ni++]=p[0];NA[ni++]=p[1];NA[ni++]=9*DPR;NA[ni++]=.9}}
+  gl.disable(gl.DEPTH_TEST);gl.enable(gl.BLEND);gl.clearColor(0,0,0,1);gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.blendFunc(gl.ONE,gl.ONE);
+  gl.useProgram(P.bg);gl.uniform2f(P.bg.u('R'),gc.width,gc.height);gl.uniform1f(P.bg.u('t'),t);quad(-1,-1,1,1);
+  // ligações
+  const hl=sel||hov;let nl=0;
+  for(const[a,b]of L)if(a.hit&&b.hit&&a!==hl&&b!==hl){LA[nl++]=a.s[0];LA[nl++]=a.s[1];LA[nl++]=.05;LA[nl++]=b.s[0];LA[nl++]=b.s[1];LA[nl++]=.05}
+  dLines(LA,nl/3,gl.LINES,[.72,.78,1]);
+  if(hl){let nh=0;for(const n of hl.nb.slice(0,390)){HA[nh++]=hl.s[0];HA[nh++]=hl.s[1];HA[nh++]=.85;HA[nh++]=n.s[0];HA[nh++]=n.s[1];HA[nh++]=.85}dLines(HA,nh/3,gl.LINES,[1,.84,.63])}
+  dPts(FA,nf);
+  // buraco negro (GPU)
+  const th=.30,Cx=(W/2)*DPR,Cy=(H-H/2)*DPR,U=RH*cam.z0*1.02*DPR,GW=gc.width,GH=gc.height; /* buraco negro parado: ignora camera, mouse e zoom */
+  gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);gl.useProgram(P.bh);
+  gl.uniform2f(P.bh.u('C'),Cx,Cy);gl.uniform1f(P.bh.u('U'),U);gl.uniform1f(P.bh.u('th'),th);gl.uniform1f(P.bh.u('t'),t);
+  quad((Cx-6.6*U)/GW*2-1,(Cy-4.2*U)/GH*2-1,(Cx+6.6*U)/GW*2-1,(Cy+4.2*U)/GH*2-1);
+  gl.blendFunc(gl.ONE,gl.ONE);
+  // órbitas / cometas
+  for(const c of orbs){const n=c.ring?90:18,span=c.ring?6.283:c.tail;let k=0;
+    for(let j=0;j<=n;j++){const p=orbPt(c,c.th-span+span*j/n,o1);OA[k++]=p[0];OA[k++]=p[1];OA[k++]=c.ring?.11:.8*Math.pow(j/n,1.6)}
+    dLines(OA,k/3,gl.LINE_STRIP,[.85,.88,.95])}
+  dPts(NA,ni/4);
+  // sobreposição 2D: rótulos, Home, destaque
+  ctx.clearRect(0,0,W,H);ctx.textAlign='center';labels=[];
+  for(const gr of G){if(actG&&gr!==actG)continue;pr(gr.c[0],gr.c[1],gr.c[2],o1);const al=Math.max(.45,Math.min(1,.95-o1[2]/1200));ctx.globalAlpha=al;
+    ctx.fillStyle='#fff';ctx.font='600 9px system-ui';ctx.fillText(gr.name,o1[0],o1[1]);ctx.fillStyle='#6d7180';ctx.font='7px system-ui';ctx.fillText(gr.n+' memórias',o1[0],o1[1]+9);labels.push([gr,o1[0],o1[1]])}
+  const hy=cy+Rs*1.55;homeR=[cx-18,hy-7,36,14];ctx.globalAlpha=1;ctx.fillStyle='rgba(10,10,12,.88)';ctx.strokeStyle='rgba(255,255,255,.2)';ctx.lineWidth=1;
+  ctx.beginPath();ctx.roundRect(cx-18,hy-7,36,14,7);ctx.fill();ctx.stroke();ctx.fillStyle='#d6d9e3';ctx.font='8px system-ui';ctx.fillText('Home',cx,hy+3);
+  if(hl){ctx.strokeStyle='rgba(255,255,255,.7)';ctx.beginPath();ctx.arc(hl.s[0],hl.s[1],9,0,6.283);ctx.stroke()}
+}
+
+/* ---------- interação ---------- */
+let drag=null,moved=0;const tip=$('#tip');
+const pick=(x,y)=>{let b=null,bd=196;for(const m of M){if(!m.hit)continue;const d=(m.s[0]-x)**2+(m.s[1]-y)**2;if(d<bd){bd=d;b=m}}return b};
+cv.addEventListener('pointerdown',e=>{drag={x:e.clientX,y:e.clientY};moved=0;cv.classList.add('d');cv.setPointerCapture(e.pointerId)});
+cv.addEventListener('pointermove',e=>{
+  if(drag){const dx=e.clientX-drag.x,dy=e.clientY-drag.y;moved+=Math.abs(dx)+Math.abs(dy);if(e.shiftKey){cam.px+=dx;cam.py+=dy}else{cam.yaw+=dx*.005;cam.pb=Math.max(-1.3,Math.min(1.3,cam.pb+dy*.004))}drag.x=e.clientX;drag.y=e.clientY;tip.style.display='none';return}
+  hov=pick(e.clientX,e.clientY);
+  if(hov){tip.style.display='block';tip.style.left=Math.min(e.clientX+14,W-270)+'px';tip.style.top=e.clientY+14+'px';tip.innerHTML=esc(hov.title)+'<small>'+esc(hov.g.name)+'</small>';cv.style.cursor='pointer'}else{tip.style.display='none';cv.style.cursor='grab'}});
+cv.addEventListener('pointerup',e=>{cv.classList.remove('d');if(moved<5){const x=e.clientX,y=e.clientY;
+  if(homeR&&x>homeR[0]&&x<homeR[0]+homeR[2]&&y>homeR[1]&&y<homeR[1]+homeR[3])return home();
+  const m=pick(x,y);if(m)return select(m);
+  for(const[g,lx,ly]of labels)if(Math.abs(x-lx)<42&&y>ly-12&&y<ly+14){actG=actG===g?null:g;filter();return}
+  closePn()}drag=null});
+cv.addEventListener('wheel',e=>{e.preventDefault();cam.zm=Math.max(.35,Math.min(4,cam.zm*Math.exp(-e.deltaY*.0012)))},{passive:false});
+function home(){cam.zm=1;cam.px=cam.py=0;actG=null;query='';$('#q').value='';filter();closePn()}
+$('#top').onclick=home;$('#bm').onclick=()=>cam.zm=Math.max(.35,cam.zm/1.25);$('#bp').onclick=()=>cam.zm=Math.min(4,cam.zm*1.25);
+$('#br').onclick=()=>cam.auto=!cam.auto;$('#bf').onclick=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen();
+function select(m){sel=m;const p=$('#pn');
+  p.innerHTML='<span class="x" onclick="closePn()">×</span><span class="sm">'+esc(m.g.name)+(m.date?' · '+esc(m.date):'')+'</span><h2>'+esc(m.title)+'</h2><p>'+esc(m.text||'')+'</p>'+
+  (m.nb.length?'<h3>Conexões ('+m.nb.length+')</h3>'+m.nb.slice(0,10).map(n=>'<div class="nb" data-i="'+n.i+'">'+esc(n.title)+'</div>').join(''):'');
+  p.querySelectorAll('.nb').forEach(e=>e.onclick=()=>select(M[+e.dataset.i]));p.classList.add('o')}
+function closePn(){sel=null;$('#pn').classList.remove('o')}window.closePn=closePn;
+function openMd(){const wk=Date.now()-7*864e5,mx=Math.max(1,...G.map(g=>g.n));
+  $('#st').innerHTML='<div class="k">'+[[M.length,'Memórias'],[G.length,'Grupos'],[L.length,'Conexões'],[M.filter(m=>m.date&&new Date(m.date)>wk).length,'Atualizadas (7 dias)']].map(k=>'<div><b>'+k[0]+'</b><span class="sm">'+k[1]+'</span></div>').join('')+'</div><div class="sec">Memórias por grupo</div>'+
+   G.slice().sort((a,b)=>b.n-a.n).map(g=>'<div class="br"><span>'+esc(g.name)+'</span><i><u style="width:'+g.n/mx*100+'%"></u></i><span>'+g.n+'</span></div>').join('');
+  $('#md').classList.add('o');$('#q').focus()}
+$('#pg').onclick=openMd;$('#md').onclick=e=>{if(e.target.id==='md')$('#md').classList.remove('o')};
+addEventListener('keydown',e=>{if(e.key==='Escape'){closePn();$('#md').classList.remove('o')}else if(e.key==='/'&&!$('#md').classList.contains('o')){e.preventDefault();openMd()}});
+$('#q').addEventListener('input',e=>{query=e.target.value;filter();const r=M.filter(m=>m.hit).slice(0,query.trim()?10:0);
+  $('#rs').innerHTML=r.map(m=>'<div class="nb" data-i="'+m.i+'">'+esc(m.title)+' <span class="sm">· '+esc(m.g.name)+'</span></div>').join('');
+  $('#rs').querySelectorAll('.nb').forEach(x=>x.onclick=()=>{$('#md').classList.remove('o');select(M[+x.dataset.i])})});
+
+/* ---------- carregar dados ---------- */
+window.JARVIS_SET_MEMORIES=d=>{if(d&&d.groups&&d.memories)build(d)};
+$('#ld').onclick=()=>$('#fl').click();
+$('#fl').onchange=async e=>{try{JARVIS_SET_MEMORIES(JSON.parse(await e.target.files[0].text()))}catch(x){alert('JSON inválido')}};
+const fetchData=()=>fetch('memories.json',{cache:'no-store'}).then(r=>{if(!r.ok)throw 0;return r.json()}).then(d=>{if(!loaded||d.memories.length!==M.length)build(d)}).catch(()=>{if(!loaded){$('#sub').textContent='sem dados';$('#ht').style.display='block'}});
+fetchData();setInterval(fetchData,60000);requestAnimationFrame(frame);
+</script>
+</body>
+</html>

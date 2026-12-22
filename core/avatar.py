@@ -479,17 +479,13 @@ class HoloAvatar:
 
     def paint(self, p: QPainter, cx: float, cy: float, r: float,
               primary: QColor, accent: QColor, bg: QColor | None = None) -> None:
-        """Draw the avatar with its head centre at (cx, cy).
-
-        `r` is the head's half-height in pixels — the caller owns the layout, so
-        the HUD can fit the head to whatever room the status line leaves it.
-        """
+        """Draw the complete animated avatar at its current pose."""
         if bg is None:
             bg = QColor(0, 0, 0)
         amp = self._glow
         verts, norms = self._pose()
 
-        # ── aura ────────────────────────────────────────────────────────────
+        # Holographic aura
         ar = r * 1.95
         grad = QRadialGradient(cx, cy, ar)
         grad.setColorAt(0.00, _c(primary, 34 + 66 * amp))
@@ -499,7 +495,7 @@ class HoloAvatar:
         p.setBrush(QBrush(grad))
         p.drawEllipse(QRectF(cx - ar, cy - ar, ar * 2, ar * 2))
 
-        # ── project ─────────────────────────────────────────────────────────
+        # Perspective projection of the live head pose (gaze and sway retained).
         w = _CAM_D - verts[:, 2]
         np.maximum(w, 0.35, out=w)
         k = (_CAM_D / w) * r
@@ -569,10 +565,24 @@ class HoloAvatar:
         # the antialiased wireframe drawn afterwards covers the outline.
         p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
         p.setPen(Qt.PenStyle.NoPen)
-        for q, sh in zip(tris, shade):
+        # The triangles are already sorted back-to-front. Batch only *adjacent*
+        # facets with the same shade, preserving the original painter order
+        # exactly while replacing hundreds of Python→Qt calls with a handful
+        # of drawConvexPolygons calls. Grouping all shades globally would alter
+        # occlusion at the nose, lips and neck seam, so runs are intentional.
+        start = 0
+        ntri = len(tris)
+        while start < ntri:
+            sh = shade[start]
+            end = start + 1
+            while end < ntri and shade[end] == sh:
+                end += 1
+            polygons = [QPolygonF([QPointF(q[0], q[1]), QPointF(q[2], q[3]),
+                                   QPointF(q[4], q[5])])
+                        for q in tris[start:end]]
             p.setBrush(lut[sh])
-            p.drawPolygon(QPolygonF([QPointF(q[0], q[1]), QPointF(q[2], q[3]),
-                                     QPointF(q[4], q[5])]))
+            p.drawConvexPolygons(polygons)
+            start = end
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
     def _paint_wire(self, p: QPainter, xs, ys, norms, verts,

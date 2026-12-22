@@ -171,9 +171,9 @@ class JARVISWorkspace(QWidget):
         signature_row.addWidget(signature)
         root.addLayout(signature_row)
         if self.embedded:
-            # Main HUD keeps its own brand, tabs, command capsule and signature.
+            # Keep the HUD brand/signature, but leave the settings module
+            # navigation visible so REMOTE/AUDIO/ENGINE remain reachable.
             top_container.hide()
-            nav_frame.hide()
             signature.hide()
         self._build_overview()
         self.set_page("overview")
@@ -275,6 +275,16 @@ class JARVISWorkspace(QWidget):
         self.status.setText(status_text)
         self.status.setProperty("_jarvis_i18n_last_text", status_text)
         self.status.setStyleSheet(f"color:{CYAN};font-size:9px;font-weight:700;letter-spacing:1px;")
+
+    def _refresh_page(self, key: str) -> None:
+        """Rebuild one lazy-loaded page so transient services can be retried."""
+        old_page = self._pages.pop(key, None)
+        if old_page is not None:
+            self.stack.removeWidget(old_page)
+            old_page.deleteLater()
+        self._panels.pop(key, None)
+        self._build_panel_page(key)
+        self.set_page(key)
 
     def set_language(self, language: str) -> None:
         """Refresh every static label in the current live settings workspace."""
@@ -492,6 +502,7 @@ class JARVISWorkspace(QWidget):
             self._card("IDENTITY", identity_detail, "CUSTOMIZE JARVIS  →", "identity", "#77b9ff"),
             self._card("IOT ECOSYSTEM", "Home Assistant, MQTT, ESP32, Raspberry Pi, smart lights, switches and sensors.", "MANAGE DEVICES  →", "iot", CYAN),
             self._card("REMOTE ACCESS", "Secure access session and device pairing.", "OPEN REMOTE  →", "remote", "#ff829d"),
+            self._card("GEMINI API", "Add or replace the Gemini API key used by this installation.", "ADD / CHANGE API KEY  →", "setup", CYAN),
         ]
         for i, card in enumerate(cards):
             grid.addWidget(card, i // 3, i % 3)
@@ -518,12 +529,9 @@ class JARVISWorkspace(QWidget):
         title, detail = titles[key]
         body, inner = self._make_page(key, title, detail)
 
-        back = QPushButton("←  VOLTAR ÀS CONFIGURAÇÕES" if self.embedded else "←  BACK TO SYSTEM")
+        back = QPushButton("←  VOLTAR À VISÃO GERAL" if self.embedded else "←  BACK TO SYSTEM")
         self._style_action(back, VIOLET)
-        if self.embedded:
-            back.clicked.connect(self._close)
-        else:
-            back.clicked.connect(lambda: self.set_page("overview"))
+        back.clicked.connect(lambda: self.set_page("overview"))
         body.addWidget(back, 0, Qt.AlignmentFlag.AlignLeft)
         if key == "plugins":
             setup = QPushButton("CONFIGURE EXTENSION SETTINGS  →")
@@ -920,6 +928,7 @@ class JARVISWorkspace(QWidget):
         from core.audio_devices import list_devices, DEFAULT_LABEL, get_output_volume, set_output_volume
         from memory.config_manager import (
             get_input_device, get_output_device, save_input_device, save_output_device,
+            get_speech_volume,
         )
         frame, root = self._module_frame(
             parent, "Voice and audio",
@@ -976,6 +985,28 @@ class JARVISWorkspace(QWidget):
             slider.sliderReleased.connect(lambda s=slider, cb=out: self._save_output_volume(s.value(), cb.currentData() or "", out_status))
             form.addWidget(slider)
             form.addWidget(label)
+
+        # This gain is applied to JARVIS PCM itself, so it also works when
+        # macOS/Waves cannot adjust the app's PortAudio stream volume.
+        card, form = self._section_card(
+            root, "JARVIS voice volume",
+            "Adjust only JARVIS speech. This does not change macOS volume or other apps."
+        )
+        speech_slider = QSlider(Qt.Orientation.Horizontal)
+        speech_slider.setRange(0, 100)
+        speech_value = get_speech_volume()
+        speech_slider.setValue(speech_value)
+        speech_label = QLabel(str(speech_value) + "%")
+        speech_label.setStyleSheet(f"color:{CYAN};font-weight:700;background:transparent;")
+        speech_slider.valueChanged.connect(lambda v: speech_label.setText(str(v) + "%"))
+        speech_status = self._status_label("Changes are saved when you release the slider.")
+        speech_slider.sliderReleased.connect(
+            lambda s=speech_slider, st=speech_status: self._save_speech_volume(s.value(), st)
+        )
+        form.addWidget(speech_slider)
+        form.addWidget(speech_label)
+        form.addWidget(speech_status)
+
         status = self._status_label("Applying device changes reconnects the conversation. Your transcript and memory remain saved.")
         root.addWidget(status)
         row = QHBoxLayout()
@@ -1018,6 +1049,16 @@ class JARVISWorkspace(QWidget):
                 self._set_i18n_text(status, "The selected output does not expose a software volume control.")
         except Exception as exc:
             self._set_i18n_text(status, "Could not change output level: " + str(exc)[:140])
+
+    def _save_speech_volume(self, value, status):
+        try:
+            from memory.config_manager import save_speech_volume
+            save_speech_volume(value)
+            self._set_i18n_text(status, f"JARVIS voice volume saved: {int(value)}%.")
+            status.setStyleSheet(f"color:{CYAN};background:transparent;")
+        except Exception as exc:
+            self._set_i18n_text(status, "Could not save JARVIS voice volume: " + str(exc)[:140])
+            status.setStyleSheet(f"color:{DANGER};background:transparent;")
 
     def _save_audio_devices(self, inp, out, status):
         try:
@@ -1714,6 +1755,9 @@ class JARVISWorkspace(QWidget):
         if not result:
             card, body = self._section_card(root, "Dashboard unavailable")
             body.addWidget(self._status_label("The remote dashboard is not running or has not started yet. Start JARVIS again or enable its dashboard integration."))
+            retry = self._action_button("RETRY / GENERATE PAIRING KEY", CYAN, True)
+            retry.clicked.connect(lambda: self._refresh_page("remote"))
+            body.addWidget(retry)
             return frame
         url, secret = str(result[0]), str(result[1])
         auto = result[2] if len(result) >= 3 else ""
