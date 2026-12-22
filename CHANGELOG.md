@@ -2,6 +2,15 @@
 
 All notable changes to JARVIS are documented here.
 
+## [0.3.8] - 2026-12-22
+
+### Added
+- Added a visible UPDATE button directly to the embedded Settings workspace navigation, available from Initial setup and every other settings page.
+- Added a UI regression check ensuring the real embedded workspace exposes and wires the updater action.
+
+### Fixed
+- Placed the update action in the settings interface that users actually see; the underlying holographic settings canvas is covered by the embedded workspace.
+
 ## [0.3.7] - 2026-12-22
 
 ### Added

@@ -52,9 +52,10 @@ before asking JARVIS to inspect the desktop.
 
 ## In-app updates and starter satellites
 
-The Settings screen includes a JARVIS update card. Selecting **Check** invokes
-the same signed-update flow as the tray menu. When a newer release is available,
-the user can choose Download and update inside JARVIS.
+The embedded Settings workspace has a visible **UPDATE** button in its
+navigation bar, including on the Initial setup, Audio, Memory and other pages.
+Selecting it invokes the same signed-update flow as the tray menu. When a newer
+release is available, the user can choose Download and update inside JARVIS.
 
 When no real background tasks exist, the home galaxy shows the three original
 starter satellites: weekly news summary, Downloads organization, and voice

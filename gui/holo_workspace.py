@@ -160,6 +160,40 @@ class JARVISWorkspace(QWidget):
             b.clicked.connect(lambda _=False, k=key: self.set_page(k))
             self._nav[key] = b
             nav.addWidget(b)
+
+        # This is the actual embedded settings navigation shown over the live
+        # HUD. Keep the updater action here, not only in the settings canvas
+        # underneath this workspace, so it remains visible on every settings page.
+        self.update_button = QPushButton("UPDATE")
+        self.update_button.setObjectName("JarvisWorkspaceUpdateButton")
+        self.update_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.update_button.setToolTip("Check for JARVIS updates")
+        self.update_button.setMinimumHeight(35)
+        self.update_button.setFixedWidth(72)
+        self.update_button.setStyleSheet(f"""
+            QPushButton#JarvisWorkspaceUpdateButton {{
+                color: {CYAN};
+                background: rgba(60,255,200,16);
+                border: 1px solid rgba(85,231,222,145);
+                border-radius: 10px;
+                padding: 0 7px;
+                font-size: 8px;
+                font-weight: 900;
+                letter-spacing: .55px;
+            }}
+            QPushButton#JarvisWorkspaceUpdateButton:hover {{
+                color: white;
+                background: rgba(55,205,199,55);
+                border-color: {CYAN};
+            }}
+            QPushButton#JarvisWorkspaceUpdateButton:pressed {{
+                background: rgba(55,205,199,90);
+            }}
+        """)
+        self.update_button.clicked.connect(
+            lambda _=False: self.win._check_for_updates(manual=True)
+        )
+        nav.addWidget(self.update_button, 0)
         root.addWidget(nav_frame)
 
         self.stack = QStackedWidget()

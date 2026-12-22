@@ -189,9 +189,13 @@ class SingleVisualSkinTests(unittest.TestCase):
 
     def test_settings_exposes_a_manual_in_app_update_button(self):
         skin = (ROOT / "visual_novo" / "live_skin.py").read_text(encoding="utf-8-sig")
+        workspace = (ROOT / "gui" / "holo_workspace.py").read_text(encoding="utf-8-sig")
         self.assertIn('op("updates", "Atualização do JARVIS"', skin)
         self.assertIn("lambda: w._check_for_updates(manual=True)", skin)
         self.assertIn('items[0]["lbl"] = self._tr("VERIFICAR")', skin)
+        self.assertIn('QPushButton("UPDATE")', workspace)
+        self.assertIn("self.win._check_for_updates(manual=True)", workspace)
+        self.assertIn("nav.addWidget(self.update_button, 0)", workspace)
 
     def test_original_galaxy_stars_comets_and_task_orbits_remain_the_default_visual(self):
         holo = (ROOT / "visual_novo" / "holo_ui.py").read_text(encoding="utf-8-sig")
