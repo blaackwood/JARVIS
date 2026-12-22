@@ -19,8 +19,9 @@ an administrator service or elevate the application.
 
 The user can say “revoke full computer access” or ask JARVIS to run
 `desktop_access(action="revoke")`. Revocation is immediate for new tool
-dispatches and stops an active screen stream at its next safety check. Chat,
-study features, memory and web research remain available.
+dispatches, stops an active screen stream at its next safety check, and
+stops the focus-mode foreground-window monitor. Chat, study features, memory
+and web research remain available.
 
 ## Live screen observation
 

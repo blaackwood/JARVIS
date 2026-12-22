@@ -213,9 +213,19 @@ def collect_snapshot(
     """Return a fresh, non-persistent snapshot with explicitly requested detail.
 
     Visual capture implies a screen observation, but sends a frame to the
-    configured vision model only when include_visual=True.
+    configured vision model only when include_visual=True. Screen, process and
+    network details require the user's persistent full-desktop grant.
     """
     include_screen = bool(include_screen or include_screen_text or include_visual)
+    if include_screen or include_processes or include_network:
+        from core.desktop_access import is_granted
+        if not is_granted():
+            raise PermissionError(
+                "DESKTOP_ACCESS_REQUIRED: screen, process and network observations "
+                "require the user's persistent full-computer permission. Ask the user "
+                "to grant it with desktop_access(action='grant') and wait for the HUD "
+                "confirmation before retrying."
+            )
     snapshot = {
         "captured_at": datetime.now().astimezone().isoformat(timespec="seconds"),
         "platform": platform.platform(),

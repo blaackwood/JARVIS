@@ -103,7 +103,8 @@ def desktop_access(parameters: dict, player=None) -> str:
             return (
                 "FULL_DESKTOP_ACCESS_REVOKED: local desktop tools are now locked. "
                 "An active screen-observation stream will stop at its next safety "
-                "check. Voice, chat, study tools and web research remain available."
+                "check, and the focus-mode window monitor has been stopped. Voice, "
+                "chat, study tools and web research remain available."
             )
         return "FULL_DESKTOP_ACCESS_ALREADY_DISABLED: no desktop permission was active."
 

@@ -45,6 +45,12 @@ DESKTOP_ACTIONS = frozenset({
     "opencode_agent",
     "desktop_control",
     "game_updater",
+    "focus_mode",
+    "highlight_screen_target",
+    "wait_for_guidance_click",
+    "inspect_screen_marks",
+    "show_screen_marks",
+    "edit_screen_marks",
 })
 
 
@@ -144,6 +150,11 @@ def revoke() -> dict:
         }
         _write_state(state)
     _audit("desktop_access_revoked", "deny", "full")
+    try:
+        from actions.focus_mode import stop_for_desktop_revocation
+        stop_for_desktop_revocation()
+    except Exception:
+        pass
     return state
 
 

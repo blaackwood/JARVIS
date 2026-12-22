@@ -82,6 +82,11 @@ def _shutdown():
         manager.stop()
 
 
+def stop_for_desktop_revocation():
+    """Stop foreground-window monitoring when full desktop access is revoked."""
+    _shutdown()
+
+
 atexit.register(_shutdown)
 
 

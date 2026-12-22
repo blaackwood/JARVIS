@@ -2686,14 +2686,23 @@ class JarvisLive:
                         )
                         print(f"[Vision] capture cancelled/failed: {capture_exc!r}")
                     else:
-                        self._pending_vision = (img_b, mime_t, user_text, angle)
-                        # Attach the image to this same exchange so Gemini sees it before answering.
-                        result = (
-                            f"[VISION_ACTIVE] {_stall.capitalize()} captured and attached to this "
-                            f"same exchange. Do not acknowledge and do not answer yet — the image "
-                            f"is arriving with this result. Reply once, from what you actually see "
-                            f"in it."
-                        )
+                        from core import desktop_access
+                        if angle != "camera" and not desktop_access.is_granted():
+                            self._vision_busy = False
+                            self._pending_vision = None
+                            result = (
+                                "DESKTOP_ACCESS_REVOKED: permission was removed during screen "
+                                "capture. The captured frame was discarded and not sent to the model."
+                            )
+                        else:
+                            self._pending_vision = (img_b, mime_t, user_text, angle)
+                            # Attach the image to this same exchange so Gemini sees it before answering.
+                            result = (
+                                f"[VISION_ACTIVE] {_stall.capitalize()} captured and attached to this "
+                                f"same exchange. Do not acknowledge and do not answer yet — the image "
+                                f"is arriving with this result. Reply once, from what you actually see "
+                                f"in it."
+                            )
 
             elif name == "close_camera":
                 if self._perception_stream_active and self._perception_stream_mode == "camera":
