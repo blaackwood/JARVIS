@@ -2,6 +2,15 @@
 
 All notable changes to JARVIS are documented here.
 
+## [0.3.5] - 2026-12-22
+
+### Fixed
+- Fixed Windows startup when the holographic visual folder was missing from the packaged installer.
+- Included the runtime visual_novo assets in the Windows package and added build-time checks for the required holographic files.
+- Made startup diagnostics use the operating system's temporary directory instead of Unix-only /tmp paths.
+
+### Reliability
+- Added regression tests for Windows visual packaging and cross-platform startup diagnostics.
 ## [0.3.4] - 2026-12-21
 
 ### Added
