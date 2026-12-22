@@ -138,6 +138,19 @@ class SingleVisualSkinTests(unittest.TestCase):
         self.assertIn('def _iot_mqtt_add_watch(self):', workspace)
         self.assertIn('def _iot_mqtt_remove_watch(self):', workspace)
 
+    def test_windows_installer_bundles_the_runtime_visual_directory(self):
+        script = (ROOT / "installer_build.ps1").read_text(encoding="utf-8")
+        self.assertIn('--add-data "$P\\visual_novo;visual_novo"', script)
+        self.assertIn('$RequiredVisualFiles = @("live_skin.py", "holo_ui.py", "preview.py")', script)
+        self.assertIn('$BundledVisual = Join-Path $Out "visual_novo"', script)
+        self.assertIn("The JARVIS holographic visual file was not included", script)
+
+    def test_startup_diagnostics_use_the_platform_temp_directory(self):
+        source = (ROOT / "gui" / "window.py").read_text(encoding="utf-8")
+        self.assertIn("tempfile.gettempdir()", source)
+        self.assertNotIn('open("/tmp/jarvis-', source)
+        self.assertNotIn("open('/tmp/jarvis-", source)
+        self.assertEqual(source.count("_append_startup_trace("), 5)
     def test_macos_installer_is_manual_only_until_release_preparation(self):
         workflow = (ROOT / ".github" / "workflows" / "macos-installer.yml").read_text(encoding="utf-8")
         self.assertIn("workflow_dispatch:", workflow)

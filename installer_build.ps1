@@ -17,6 +17,16 @@ if ($env:JARVIS_VERSION -and $env:JARVIS_VERSION.TrimStart('v') -ne $PackageVers
 }
 $env:JARVIS_VERSION = $PackageVersion
 
+# The holographic skin is loaded from disk at runtime, not only from PyInstaller's
+# embedded Python module archive. Fail early if its physical source files are absent.
+$VisualSource = Join-Path $P "visual_novo"
+$RequiredVisualFiles = @("live_skin.py", "holo_ui.py", "preview.py")
+foreach ($VisualFile in $RequiredVisualFiles) {
+    if (-not (Test-Path (Join-Path $VisualSource $VisualFile) -PathType Leaf)) {
+        throw "Required JARVIS visual source file is missing: $VisualFile"
+    }
+}
+
 # A reproducible build environment: Python 3.13 is the tested release target.
 if (-not (Test-Path $Py)) {
     if (-not (Get-Command py -ErrorAction SilentlyContinue)) {
@@ -73,7 +83,7 @@ if (-not $HeadlessExecutable -or -not $HeadlessLicense) {
 }
 
 Write-Host "Building JARVIS desktop application..."
-& $Py -m PyInstaller --noconfirm --clean --onedir --windowed --name JARVIS --contents-directory . --distpath "$D\main" --workpath "$W\main" --specpath $B --icon "$P\config\jarvis.ico" --add-data "$P\actions;actions" --add-data "$P\agents;agents" --add-data "$P\plugins;plugins" --add-data "$P\providers;providers" --add-data "$P\dashboard;dashboard" --add-data "$P\tools;tools" --add-data "$P\.agents;.agents" --add-data "$P\core\prompt.txt;core" --add-data "$P\core\face_model.obj;core" --add-data "$P\config\jarvis.ico;config" --collect-all google.genai --collect-all openwakeword --collect-all cv2 --collect-all keyring --collect-submodules keyring.backends --collect-submodules core --collect-submodules memory --collect-submodules gui --collect-submodules visual_novo --hidden-import win32timezone --hidden-import pywintypes --hidden-import pythoncom main.py
+& $Py -m PyInstaller --noconfirm --clean --onedir --windowed --name JARVIS --contents-directory . --distpath "$D\main" --workpath "$W\main" --specpath $B --icon "$P\config\jarvis.ico" --add-data "$P\actions;actions" --add-data "$P\agents;agents" --add-data "$P\plugins;plugins" --add-data "$P\providers;providers" --add-data "$P\dashboard;dashboard" --add-data "$P\tools;tools" --add-data "$P\visual_novo;visual_novo" --add-data "$P\.agents;.agents" --add-data "$P\core\prompt.txt;core" --add-data "$P\core\face_model.obj;core" --add-data "$P\config\jarvis.ico;config" --collect-all google.genai --collect-all openwakeword --collect-all cv2 --collect-all keyring --collect-submodules keyring.backends --collect-submodules core --collect-submodules memory --collect-submodules gui --collect-submodules visual_novo --hidden-import win32timezone --hidden-import pywintypes --hidden-import pythoncom main.py
 if ($LASTEXITCODE -ne 0) { throw "JARVIS application build failed ($LASTEXITCODE)" }
 
 Write-Host "Building isolated wake-word/tray process..."
@@ -85,6 +95,12 @@ Write-Host "Building isolated background-task process..."
 if ($LASTEXITCODE -ne 0) { throw "Task worker build failed ($LASTEXITCODE)" }
 
 Copy-Item "$D\main\JARVIS\*" $Out -Recurse -Force
+$BundledVisual = Join-Path $Out "visual_novo"
+foreach ($VisualFile in $RequiredVisualFiles) {
+    if (-not (Test-Path (Join-Path $BundledVisual $VisualFile) -PathType Leaf)) {
+        throw "The JARVIS holographic visual file was not included in the Windows package: $VisualFile"
+    }
+}
 Copy-Item "$D\wake\JARVIS-Wake.exe" $Out -Force
 Copy-Item "$D\tasks\JARVIS-Tasks.exe" $Out -Force
 $BundledBrowserDir = Join-Path $Out "ms-playwright"

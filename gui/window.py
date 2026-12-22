@@ -28,6 +28,18 @@ def _wdbg(msg):
     except Exception:
         pass
 
+
+def _append_startup_trace(filename: str, line: str) -> None:
+    """Write optional startup diagnostics to the platform's temporary directory."""
+    try:
+        import tempfile
+        trace_path = Path(tempfile.gettempdir()) / filename
+        with trace_path.open("a", encoding="utf-8") as trace_file:
+            trace_file.write(line)
+    except Exception:
+        # Diagnostics must never prevent the desktop UI from starting.
+        pass
+
 _wdbg(f"gui/window.py loaded from {__file__}")
 
 from PyQt6.QtCore import (
@@ -240,11 +252,9 @@ class MainWindow(QMainWindow):
                         if _skin is None:
                             raise RuntimeError("The bundled JARVIS visual could not be attached.")
                         _instance._win._holo_skin = _skin
-                        with open("/tmp/jarvis-live-skin-path.txt", "a", encoding="utf-8") as _f:
-                            _f.write(f"loaded {_skin_module.__file__} loader={type(getattr(_skin_module, '__spec__', None) and _skin_module.__spec__.loader).__name__} has_trace={hasattr(_skin_module, '_mac_ui_trace')} cached={getattr(_skin_module, '__cached__', None)} cls={type(_skin).__module__}\n")
+                        _append_startup_trace("jarvis-live-skin-path.txt", f"loaded {_skin_module.__file__} loader={type(getattr(_skin_module, '__spec__', None) and _skin_module.__spec__.loader).__name__} has_trace={hasattr(_skin_module, '_mac_ui_trace')} cached={getattr(_skin_module, '__cached__', None)} cls={type(_skin).__module__}\n")
                     _jarvis_ui._attach_holo_skin = _attach_bundled_holo_skin
-                with open("/tmp/jarvis-live-skin-path.txt", "a", encoding="utf-8") as _f:
-                    _f.write(f"ui={_ui_module.__file__} visual={_visual_dir}\n")
+                _append_startup_trace("jarvis-live-skin-path.txt", f"ui={_ui_module.__file__} visual={_visual_dir}\n")
         except Exception as _path_error:
             print(f"[UI] Could not resolve bundled visual directory: {_path_error!r}")
         # Add the per-user optional dependencies before the live engine starts.
@@ -273,8 +283,7 @@ class MainWindow(QMainWindow):
             print(f"[UI] JarvisUI facade bridge unavailable: {_facade_error}")
 
         try:
-            with open('/tmp/jarvis-mainwindow-init.txt', 'a', encoding='utf-8') as _f:
-                _f.write('MainWindow init from ' + __file__ + '\n')
+            _append_startup_trace("jarvis-mainwindow-init.txt", 'MainWindow init from ' + __file__ + '\n')
         except Exception:
             pass
         self._face_path = face_path
@@ -782,8 +791,7 @@ class MainWindow(QMainWindow):
             self._update_poll_timer.start(12 * 60 * 60 * 1000 + 120_000)
 
         try:
-            with open('/tmp/jarvis-mainwindow-init.txt', 'a', encoding='utf-8') as _f:
-                _f.write('MainWindow init COMPLETE from ' + __file__ + '\n')
+            _append_startup_trace("jarvis-mainwindow-init.txt", 'MainWindow init COMPLETE from ' + __file__ + '\n')
         except Exception:
             pass
 
