@@ -169,6 +169,42 @@ jobs:
           if ($expectedDelta -ne $actualDelta) { throw "Windows delta archive failed SHA-256 verification." }
           Write-Host "Created $deltaName ($((Get-Item $deltaPath).Length) bytes)."
 
+          # Publish a cumulative migration delta for the oldest supported baseline.
+          # This lets a user on v0.3.4 upgrade directly without the full Setup.exe.
+          $compatVersion = "0.3.4"
+          if ([version]$compatVersion -lt [version]$targetVersion -and $baseVersion -ne $compatVersion) {
+            $compatTag = "v$compatVersion"
+            $compatRelease = Invoke-RestMethod -Uri "https://api.github.com/repos/blaackwood/JARVIS/releases/tags/$compatTag" -Headers $headers
+            $compatSetup = $compatRelease.assets | Where-Object { $_.name -eq "JARVIS-Setup.exe" } | Select-Object -First 1
+            if (-not $compatSetup -or -not $compatSetup.digest -or $compatSetup.size -le 0) {
+              throw "The compatibility baseline $compatTag has no verified Windows installer."
+            }
+            $compatWork = Join-Path $env:RUNNER_TEMP "jarvis-delta-$compatVersion"
+            $compatDir = Join-Path $compatWork "installed"
+            New-Item -ItemType Directory -Force -Path $compatWork,$compatDir | Out-Null
+            $compatSetupPath = Join-Path $compatWork "JARVIS-Setup.exe"
+            Invoke-WebRequest -Uri $compatSetup.browser_download_url -OutFile $compatSetupPath
+            $compatExpected = ([string]$compatSetup.digest -replace '^sha256:', '').ToLowerInvariant()
+            $compatActual = (Get-FileHash $compatSetupPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($compatExpected -notmatch '^[0-9a-f]{64}$' -or $compatActual -ne $compatExpected) {
+              throw "Compatibility baseline $compatTag failed SHA-256 verification."
+            }
+            $compatInstall = Start-Process -FilePath $compatSetupPath -ArgumentList @(
+              "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/DIR=$compatDir"
+            ) -Wait -PassThru
+            if ($compatInstall.ExitCode -ne 0 -or -not (Test-Path (Join-Path $compatDir "JARVIS.exe"))) {
+              throw "Could not unpack the $compatTag Windows baseline (exit $($compatInstall.ExitCode))."
+            }
+            $compatDeltaName = "JARVIS-$targetVersion-from-$compatVersion-windows-x64.delta.zip"
+            $compatDeltaPath = Join-Path "installer_build\release" $compatDeltaName
+            & .venv\Scripts\python.exe scripts\build_delta_update.py --base-dir $compatDir --current-dir installer_build\package --output $compatDeltaPath --from-version $compatVersion --to-version $targetVersion --platform windows --architecture x86_64
+            if ($LASTEXITCODE -ne 0) { throw "Cumulative Windows delta from $compatVersion failed ($LASTEXITCODE)." }
+            $compatDeltaExpected = ((Get-Content "$compatDeltaPath.sha256" -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
+            $compatDeltaActual = (Get-FileHash $compatDeltaPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($compatDeltaExpected -ne $compatDeltaActual) { throw "Cumulative Windows delta failed SHA-256 verification." }
+            Write-Host "Created compatibility delta $compatDeltaName ($((Get-Item $compatDeltaPath).Length) bytes)."
+          }
+
           # Save this build as the next release's delta base. The Actions cache
           # stores installer_build/previous-package at the end of this job.
           $nextBasePackage = Join-Path $env:GITHUB_WORKSPACE "installer_build\previous-package"

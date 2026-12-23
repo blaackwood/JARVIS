@@ -2,6 +2,19 @@
 
 All notable changes to JARVIS are documented here.
 
+## [0.4.1] - 2026-12-22
+
+### Added
+- A cumulative Windows incremental package from v0.3.4, allowing existing v0.3.4 installations to upgrade directly without downloading the full Setup.exe.
+- Resumable update downloads, verified against the release SHA-256 digest before installation.
+- Live update progress with transferred megabytes, percentage and transfer speed.
+- A visible cyan pointer in the browser automation window and gradual cursor movement before browser clicks and typing.
+- Cooperative emergency-stop checks during long desktop typing and cancellation of pending browser automation calls.
+
+### Improved
+- Manual update checks are no longer silently dropped while an automatic check is in progress.
+- Desktop activity messages can identify the active app/action without logging typed content or form values.
+
 ## [0.3.9] - 2026-12-22
 
 ### Fixed

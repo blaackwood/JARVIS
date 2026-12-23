@@ -1,3 +1,3 @@
 """Single source of truth for the packaged JARVIS release version."""
 
-APP_VERSION = "0.4.0"
+APP_VERSION = "0.4.1"

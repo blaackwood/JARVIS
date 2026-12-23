@@ -671,6 +671,8 @@ class _BrowserSession:
         # profile had to be used instead. The difference is every sign-in they
         # have, so it is reported rather than only printed.
         self.profile_kind: str = ""
+        self._active_futures = set()
+        self._future_lock = threading.Lock()
 
     def start(self):
         if self._thread and self._thread.is_alive():
@@ -701,7 +703,22 @@ class _BrowserSession:
         if not self._loop:
             raise RuntimeError(f"Session for '{self.browser_name}' not started.")
         future = asyncio.run_coroutine_threadsafe(coro, self._loop)
-        return future.result(timeout=timeout)
+        with self._future_lock:
+            self._active_futures.add(future)
+        try:
+            return future.result(timeout=timeout)
+        finally:
+            with self._future_lock:
+                self._active_futures.discard(future)
+
+    def cancel_pending(self) -> int:
+        with self._future_lock:
+            pending = list(self._active_futures)
+        cancelled = 0
+        for future in pending:
+            if future.cancel():
+                cancelled += 1
+        return cancelled
 
     def close(self):
         if self._loop:
@@ -754,7 +771,7 @@ class _BrowserSession:
             )
             kwargs: dict = {
                 "headless":    False,
-                "slow_mo":     0,
+                "slow_mo":     120,
                 "viewport":    None,
                 "no_viewport": True,
                 "timeout":     25_000,
@@ -778,7 +795,7 @@ class _BrowserSession:
             Path(safari_profile).mkdir(parents=True, exist_ok=True)
             kwargs = {
                 "headless":    False,
-                "slow_mo":     0,
+                "slow_mo":     120,
                 "viewport":    None,
                 "no_viewport": True,
                 "timeout":     25_000,
@@ -792,7 +809,7 @@ class _BrowserSession:
 
         kwargs = {
             "headless":    False,
-            "slow_mo":     0,
+            "slow_mo":     120,
             "viewport":    None,
             "no_viewport": True,
             "timeout":     25_000,
@@ -863,12 +880,57 @@ class _BrowserSession:
             raise RuntimeError(f"Could not launch {self.browser_name}: {e2}") from e2
 
 
+    async def _install_visible_pointer(self, page: Page) -> None:
+        if not getattr(self, "_visual_pointer_installed", False):
+            script = """
+            (() => {
+              const install = () => {
+                if (!document.documentElement || document.getElementById('__jarvis_visible_pointer')) return;
+                const style = document.createElement('style');
+                style.textContent = '#__jarvis_visible_pointer{position:fixed;left:0;top:0;width:18px;height:18px;margin:-9px 0 0 -9px;border:2px solid rgba(88,255,220,.98);border-radius:50%;background:rgba(88,255,220,.18);box-shadow:0 0 0 5px rgba(88,255,220,.12),0 0 18px rgba(88,255,220,.9);pointer-events:none;z-index:2147483647;opacity:0}#__jarvis_visible_pointer.jarvis-down{background:rgba(88,255,220,.38);transform:scale(.72)}';
+                document.documentElement.appendChild(style);
+                const dot = document.createElement('div');
+                dot.id = '__jarvis_visible_pointer';
+                dot.style.transform = 'translate(-100px,-100px)';
+                document.documentElement.appendChild(dot);
+                document.addEventListener('mousemove', e => {
+                  dot.style.transform = 'translate(' + e.clientX + 'px,' + e.clientY + 'px)';
+                  dot.style.opacity = '1';
+                }, true);
+                document.addEventListener('mousedown', () => dot.classList.add('jarvis-down'), true);
+                document.addEventListener('mouseup', () => dot.classList.remove('jarvis-down'), true);
+              };
+              if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', install, {once:true});
+              else install();
+            })();
+            """
+            await self._context.add_init_script(script)
+            try:
+                await page.evaluate(script)
+            except Exception:
+                pass
+            self._visual_pointer_installed = True
+
+    async def _visible_move_to(self, page: Page, locator) -> None:
+        """Move a visible cyan pointer smoothly to the real element."""
+        try:
+            box = await locator.bounding_box(timeout=2500)
+            if box:
+                await page.mouse.move(
+                    box["x"] + box["width"] / 2,
+                    box["y"] + box["height"] / 2,
+                    steps=12,
+                )
+        except Exception:
+            # Locator click still performs its own safe actionability check.
+            pass
+
     async def _get_page(self) -> Page:
         await self._launch()
-        # If somehow page got closed, open a fresh one
         if self._page is None or self._page.is_closed():
             self._page = await self._context.new_page()
             await asyncio.sleep(0.2)
+        await self._install_visible_pointer(self._page)
         return self._page
 
     async def go_to(self, url: str) -> str:
@@ -946,10 +1008,14 @@ class _BrowserSession:
             if text:
                 if _purchase_blocked(text):
                     return outcome.failed("browser_control", "PURCHASE_BLOCKED: purchase/checkout controls cannot be clicked.")
-                await page.get_by_text(text, exact=False).first.click(timeout=8_000)
+                target = page.get_by_text(text, exact=False).first
+                await self._visible_move_to(page, target)
+                await target.click(timeout=8_000)
                 return f"Clicked text: '{text}'"
             if selector:
-                await page.click(selector, timeout=8_000)
+                target = page.locator(selector).first
+                await self._visible_move_to(page, target)
+                await target.click(timeout=8_000)
                 return f"Clicked selector: {selector}"
             return outcome.failed("browser_control",
                                   "no element was named to click")
@@ -966,6 +1032,8 @@ class _BrowserSession:
         page = await self._get_page()
         try:
             el = page.locator(selector).first if selector else page.locator(":focus")
+            await self._visible_move_to(page, el)
+            await el.click(timeout=5_000)
             if clear_first:
                 await el.clear()
             await el.type(text, delay=50)
@@ -979,6 +1047,7 @@ class _BrowserSession:
         page = await self._get_page()
         try:
             y = amount if direction == "down" else -amount
+            await page.mouse.move(24, 24, steps=6)
             await page.mouse.wheel(0, y)
             return f"Scrolled {direction}."
         except Exception as e:
@@ -1010,6 +1079,8 @@ class _BrowserSession:
         for selector, value in fields.items():
             try:
                 el = page.locator(selector).first
+                await self._visible_move_to(page, el)
+                await el.click(timeout=5_000)
                 await el.clear()
                 await el.type(str(value), delay=40)
                 results.append(f"✓ {selector}")
@@ -1025,20 +1096,23 @@ class _BrowserSession:
             try:
                 loc = page.get_by_role(role, name=description)
                 if await loc.count() > 0:
+                    await self._visible_move_to(page, loc.first)
                     await loc.first.click(timeout=5_000)
                     return f"Clicked ({role}): '{description}'"
             except Exception:
                 pass
-        for attempt in (
-            lambda: page.get_by_text(description, exact=False).first.click(timeout=5_000),
-            lambda: page.get_by_placeholder(description, exact=False).first.click(timeout=5_000),
-            lambda: page.locator(
+        fallbacks = (
+            page.get_by_text(description, exact=False).first,
+            page.get_by_placeholder(description, exact=False).first,
+            page.locator(
                 f'[alt*="{description}" i],[title*="{description}" i],'
                 f'[aria-label*="{description}" i]'
-            ).first.click(timeout=5_000),
-        ):
+            ).first,
+        )
+        for loc in fallbacks:
             try:
-                await attempt()
+                await self._visible_move_to(page, loc)
+                await loc.click(timeout=5_000)
                 return f"Clicked: '{description}'"
             except Exception:
                 pass
@@ -1058,6 +1132,8 @@ class _BrowserSession:
                 el = loc.first
                 if await el.count() == 0:
                     continue
+                await self._visible_move_to(page, el)
+                await el.click(timeout=5_000)
                 await el.clear()
                 await el.type(text, delay=50)
                 return f"Typed into ({method}): '{description}'"
@@ -1183,6 +1259,11 @@ class _SessionRegistry:
                 self._active_browser = ""
             return f"{browser_name} closed."
         return f"No active session for: {browser_name}"
+
+    def cancel_pending(self) -> int:
+        with self._lock:
+            sessions = list(self._sessions.values())
+        return sum(session.cancel_pending() for session in sessions)
 
     def close_all(self) -> str:
         with self._lock:

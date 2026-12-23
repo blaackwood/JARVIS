@@ -235,9 +235,30 @@ class ActionRegistry:
                        "desktop_control", operation_ref)
                 try:
                     try:
+                        safe_target = (
+                            parameters.get("description")
+                            or parameters.get("target")
+                            or parameters.get("app_name")
+                            or parameters.get("title")
+                            or parameters.get("selector")
+                            or ""
+                        )
+                        if name == "browser_control" and parameters.get("url"):
+                            from urllib.parse import urlsplit
+                            safe_target = urlsplit(str(parameters.get("url"))).hostname or "página"
+                        if operation in {"type", "smart_type", "paste", "fill_form"}:
+                            raw_text = parameters.get("text")
+                            char_count = len(str(raw_text or "")) if raw_text is not None else 0
+                            safe_target = (
+                                f"texto ({char_count} caracteres)"
+                                if operation != "fill_form" else "campos do formulário"
+                            )
+                        safe_target = str(safe_target or "").replace("\n", " ")[:72]
+                        target_note = f" — {safe_target}" if safe_target else ""
                         self._logger(
                             f"SYS: JARVIS computer control active — "
-                            f"{desktop_control.MODE_LABELS.get(desktop_control.current_mode(), desktop_control.current_mode())}: {operation}."
+                            f"{desktop_control.MODE_LABELS.get(desktop_control.current_mode(), desktop_control.current_mode())}: "
+                            f"{name}/{operation}{target_note}. Acompanhando a ação na tela."
                         )
                     except Exception:
                         pass

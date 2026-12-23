@@ -200,6 +200,7 @@ class MainWindow(QMainWindow):
     _update_check_result_sig = pyqtSignal(object)
     _update_check_error_sig = pyqtSignal(object)
     _update_progress_sig = pyqtSignal(int)
+    _update_transfer_sig = pyqtSignal(object)
     _update_download_done_sig = pyqtSignal(str)
     _update_download_error_sig = pyqtSignal(str)
     _update_download_cancelled_sig = pyqtSignal()
@@ -652,10 +653,12 @@ class MainWindow(QMainWindow):
         self._update_check_result_sig.connect(self._on_update_check_result)
         self._update_check_error_sig.connect(self._on_update_check_error)
         self._update_progress_sig.connect(self._on_update_download_progress)
+        self._update_transfer_sig.connect(self._on_update_transfer_detail)
         self._update_download_done_sig.connect(self._on_update_download_done)
         self._update_download_error_sig.connect(self._on_update_download_error)
         self._update_download_cancelled_sig.connect(self._on_update_download_cancelled)
         self._update_check_active = False
+        self._update_manual_pending = False
         self._update_prompted_version = ""
         self._update_progress_dialog = None
         self._update_cancel_event = None
@@ -820,6 +823,8 @@ class MainWindow(QMainWindow):
             return
 
         if getattr(self, "_update_check_active", False):
+            if manual:
+                self._update_manual_pending = True
             return
         self._update_check_active = True
 
@@ -839,7 +844,12 @@ class MainWindow(QMainWindow):
 
     def _on_update_check_result(self, payload):
         info, manual = payload
+        rerun_manual = bool(getattr(self, "_update_manual_pending", False))
+        self._update_manual_pending = False
         self._update_check_active = False
+        if rerun_manual:
+            QTimer.singleShot(0, lambda: self._check_for_updates(manual=True))
+            return
         if info is None:
             if manual:
                 QMessageBox.information(
@@ -886,7 +896,12 @@ class MainWindow(QMainWindow):
 
     def _on_update_check_error(self, payload):
         message, manual = payload
+        rerun_manual = bool(getattr(self, "_update_manual_pending", False))
+        self._update_manual_pending = False
         self._update_check_active = False
+        if rerun_manual:
+            QTimer.singleShot(0, lambda: self._check_for_updates(manual=True))
+            return
         if manual:
             QMessageBox.warning(
                 self, _tr("Could not check for updates"), str(message)[:1200]
@@ -896,10 +911,11 @@ class MainWindow(QMainWindow):
         self._pending_update_version = info.version
         self._pending_update_info = info
         self._update_cancel_event = threading.Event()
+        size_mb = info.size / (1024 * 1024)
         download_message = (
-            "Downloading only the changed JARVIS files..."
+            f"Downloading only changed JARVIS files ({size_mb:.1f} MB)..."
             if info.package_kind == "delta"
-            else "Downloading and verifying the complete JARVIS update package..."
+            else f"Downloading complete JARVIS update package ({size_mb:.1f} MB)..."
         )
         dialog = QProgressDialog(
             _tr(download_message),
@@ -920,6 +936,7 @@ class MainWindow(QMainWindow):
                 path = download_release_installer(
                     info,
                     progress=self._update_progress_sig.emit,
+                    progress_detail=lambda received, total, speed: self._update_transfer_sig.emit((received, total, speed)),
                     cancel_event=self._update_cancel_event,
                 )
                 self._update_download_done_sig.emit(str(path))
@@ -940,6 +957,21 @@ class MainWindow(QMainWindow):
         dialog = self._update_progress_dialog
         if dialog is not None and not dialog.wasCanceled():
             dialog.setValue(max(0, min(100, int(value))))
+
+    def _on_update_transfer_detail(self, payload):
+        dialog = self._update_progress_dialog
+        if dialog is None or dialog.wasCanceled():
+            return
+        try:
+            received, total, speed = payload
+            mb = 1024 * 1024
+            percent = min(99, int(int(received) * 100 / max(1, int(total))))
+            dialog.setLabelText(
+                f"JARVIS update: {int(received) / mb:.1f} / {int(total) / mb:.1f} MB "
+                f"({percent}%)  •  {float(speed) / mb:.2f} MB/s"
+            )
+        except Exception:
+            pass
 
     def _close_update_progress(self):
         dialog = self._update_progress_dialog
@@ -978,7 +1010,7 @@ class MainWindow(QMainWindow):
     def _on_update_download_cancelled(self):
         self._close_update_progress()
         self._tray.showMessage(
-            "JARVIS", _tr("Update download cancelled. Nothing was installed.")
+            "JARVIS", _tr("Update paused. The downloaded part was kept; press UPDATE again to resume.")
         )
     def _restore_from_tray(self):
         self._bg_hidden = False

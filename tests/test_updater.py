@@ -13,10 +13,12 @@ from core import updater
 
 
 class FakeResponse:
-    def __init__(self, body: bytes, url: str = "https://api.github.com/repos/blaackwood/JARVIS/releases/latest"):
+    def __init__(self, body: bytes, url: str = "https://api.github.com/repos/blaackwood/JARVIS/releases/latest", status: int = 200, headers: dict | None = None):
         self._body = body
         self._offset = 0
         self._url = url
+        self.status = status
+        self.headers = headers or {}
 
     def __enter__(self):
         return self
@@ -253,7 +255,7 @@ def test_download_rejects_bad_digest_and_removes_partial_file(tmp_path: Path):
     assert not list(tmp_path.glob("*.part"))
 
 
-def test_download_cancellation_removes_partial_file(tmp_path: Path):
+def test_download_cancellation_keeps_partial_file_for_resume(tmp_path: Path):
     import threading
 
     content = b"installer"
@@ -268,7 +270,34 @@ def test_download_cancellation_removes_partial_file(tmp_path: Path):
             cancel_event=cancel,
             opener=lambda *_args, **_kwargs: response,
         )
-    assert not list(tmp_path.glob("*.part"))
+    partials = list(tmp_path.glob("*.part"))
+    assert len(partials) == 1
+    assert partials[0].read_bytes() == b""
+
+
+def test_download_resumes_a_valid_partial_file(tmp_path: Path):
+    content = b"trusted installer bytes for resume"
+    info = _update_info(content)
+    partial = tmp_path / "JARVIS-Update-0.3.1.exe.part"
+    prefix = content[:12]
+    partial.write_bytes(prefix)
+    response = FakeResponse(
+        content[len(prefix):],
+        "https://release-assets.githubusercontent.com/JARVIS-Setup.exe",
+        status=206,
+        headers={"Content-Range": f"bytes {len(prefix)}-{len(content) - 1}/{len(content)}"},
+    )
+    requests = []
+    def opener(request, **_kwargs):
+        requests.append(request)
+        return response
+
+    result = updater.download_release_installer(
+        info, destination_dir=tmp_path, opener=opener
+    )
+    assert result.read_bytes() == content
+    assert requests[0].get_header("Range") == f"bytes {len(prefix)}-"
+    assert not partial.exists()
 
 
 def test_download_rejects_untrusted_redirect_host(tmp_path: Path):

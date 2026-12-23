@@ -54,6 +54,10 @@ class UpdateCancelled(UpdateError):
     """The user cancelled an update download."""
 
 
+class UpdateInterrupted(UpdateError):
+    """The connection ended early; a partial file can be resumed safely."""
+
+
 @dataclass(frozen=True)
 class UpdateInfo:
     version: str
@@ -291,6 +295,7 @@ def download_release_installer(
     *,
     destination_dir: Path | str | None = None,
     progress: Callable[[int], None] | None = None,
+    progress_detail: Callable[[int, int, float], None] | None = None,
     cancel_event: threading.Event | None = None,
     opener=None,
 ) -> Path:
@@ -341,14 +346,44 @@ def download_release_installer(
                     )
                 if progress:
                     progress(100)
+                if progress_detail:
+                    progress_detail(info.size, info.size, 0.0)
                 return target
         except OSError:
             pass
         target.unlink(missing_ok=True)
 
-    request = Request(info.installer_url, headers={"User-Agent": USER_AGENT})
+    # Resume a partially downloaded package when the CDN honours HTTP Range.
+    offset = partial.stat().st_size if partial.is_file() else 0
+    if offset > info.size:
+        partial.unlink(missing_ok=True)
+        offset = 0
+    if offset == info.size and offset > 0:
+        complete_digest = _file_sha256(partial)
+        if complete_digest == info.sha256:
+            if info.package_kind == "delta":
+                from core.incremental_updater import validate_delta_archive
+                validate_delta_archive(
+                    partial, version=info.version,
+                    from_version=info.from_version or "",
+                    system=info.system or platform.system(),
+                    machine=info.machine or None,
+                )
+            os.replace(partial, target)
+            if progress:
+                progress(100)
+            if progress_detail:
+                progress_detail(info.size, info.size, 0.0)
+            return target
+        partial.unlink(missing_ok=True)
+        offset = 0
+    headers = {"User-Agent": USER_AGENT}
+    if offset:
+        headers["Range"] = f"bytes={offset}-"
+    request = Request(info.installer_url, headers=headers)
     digest = hashlib.sha256()
-    received = 0
+    received = offset
+    transfer_started = time.monotonic()
     try:
         with _open(request, timeout=30, opener=opener) as response:
             final_url = urlsplit(str(response.geturl()))
@@ -360,7 +395,29 @@ def download_release_installer(
             ):
                 raise UpdateError("GitHub redirected the installer to an untrusted host.")
 
-            with partial.open("wb") as output:
+            status = getattr(response, "status", None)
+            if status is None:
+                getcode = getattr(response, "getcode", None)
+                status = getcode() if callable(getcode) else 200
+            if offset and status == 206:
+                response_headers = getattr(response, "headers", None)
+                content_range = response_headers.get("Content-Range", "") if response_headers is not None else ""
+                match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", str(content_range).strip())
+                if not match or int(match.group(1)) != offset or int(match.group(3)) != info.size:
+                    raise UpdateError("The update server returned an invalid resume range.")
+                with partial.open("rb") as existing:
+                    for old_chunk in iter(lambda: existing.read(1024 * 1024), b""):
+                        digest.update(old_chunk)
+                mode = "ab"
+            elif status == 200:
+                mode = "wb"
+                received = 0
+                offset = 0
+                digest = hashlib.sha256()
+            else:
+                raise UpdateError(f"The update server returned unexpected HTTP status {status}.")
+
+            with partial.open(mode) as output:
                 while True:
                     if cancel_event is not None and cancel_event.is_set():
                         raise UpdateCancelled("The update download was cancelled.")
@@ -374,12 +431,16 @@ def download_release_installer(
                     digest.update(chunk)
                     if progress:
                         progress(min(99, int(received * 100 / info.size)))
+                    if progress_detail:
+                        elapsed = max(0.001, time.monotonic() - transfer_started)
+                        progress_detail(received, info.size, max(0.0, (received - offset) / elapsed))
 
         if cancel_event is not None and cancel_event.is_set():
             raise UpdateCancelled("The update download was cancelled.")
         if received != info.size:
-            raise UpdateError(
-                f"The installer download is incomplete ({received} of {info.size} bytes)."
+            raise UpdateInterrupted(
+                f"The download was interrupted ({received} of {info.size} bytes). "
+                "The partial file was kept; the next attempt will resume it."
             )
         if digest.hexdigest() != info.sha256:
             raise UpdateError("The installer SHA-256 checksum does not match GitHub's digest.")
@@ -396,9 +457,17 @@ def download_release_installer(
         if progress:
             progress(100)
         return target
-    except Exception:
+    except (UpdateCancelled, UpdateInterrupted):
+        raise
+    except UpdateError:
         partial.unlink(missing_ok=True)
         raise
+    except Exception as exc:
+        raise UpdateInterrupted(
+            f"Connection interrupted after {received} of {info.size} bytes. "
+            "The partial file was kept; the next attempt will resume it. "
+            f"Details: {exc}"
+        ) from exc
 
 
 def _find_macos_app_bundle() -> Path:

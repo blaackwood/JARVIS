@@ -179,8 +179,11 @@ def _user_profile() -> dict:
 
 def _type(text: str, interval: float = 0.03) -> str:
     _require_pyautogui()
-    time.sleep(0.3)
-    pyautogui.typewrite(text, interval=interval)
+    for start in range(0, len(text), 32):
+        from core.desktop_control import is_stopped
+        if is_stopped():
+            return "DESKTOP_EMERGENCY_STOP: typing interrupted; no further keys were sent."
+        pyautogui.typewrite(text[start:start + 32], interval=interval)
     return f"Typed: {text[:60]}{'…' if len(text) > 60 else ''}"
 
 
@@ -217,6 +220,12 @@ def _purchase_label(description: str) -> bool:
 def _click(x=None, y=None, button: str = "left", clicks: int = 1) -> str:
     _require_pyautogui()
     if x is not None and y is not None:
+        from core.desktop_control import is_stopped
+        if is_stopped():
+            return "DESKTOP_EMERGENCY_STOP: click cancelled before mouse movement."
+        pyautogui.moveTo(x, y, duration=0.35)
+        if is_stopped():
+            return "DESKTOP_EMERGENCY_STOP: click cancelled before mouse press."
         pyautogui.click(x, y, button=button, clicks=clicks)
         return f"{'Double-c' if clicks == 2 else 'C'}licked ({x}, {y}) [{button}]"
     pyautogui.click(button=button, clicks=clicks)
@@ -268,7 +277,12 @@ def _move(x: int, y: int, duration: float = 0.3) -> str:
 
 def _drag(x1: int, y1: int, x2: int, y2: int, duration: float = 0.5) -> str:
     _require_pyautogui()
-    pyautogui.moveTo(x1, y1, duration=0.2)
+    from core.desktop_control import is_stopped
+    if is_stopped():
+        return "DESKTOP_EMERGENCY_STOP: drag cancelled."
+    pyautogui.moveTo(x1, y1, duration=0.35)
+    if is_stopped():
+        return "DESKTOP_EMERGENCY_STOP: drag cancelled before button press."
     pyautogui.dragTo(x2, y2, duration=duration, button="left")
     return f"Dragged ({x1},{y1}) → ({x2},{y2})"
 

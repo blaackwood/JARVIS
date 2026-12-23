@@ -185,6 +185,18 @@ def emergency_stop(reason: str = "user_interrupt") -> dict:
     except Exception:
         pass
 
+    # Cancel in-flight browser automation without closing the visible browser.
+    browser_actions_cancelled = 0
+    try:
+        import sys
+        browser_module = sys.modules.get("actions.browser_control")
+        registry = getattr(browser_module, "_registry", None) if browser_module else None
+        cancel_pending = getattr(registry, "cancel_pending", None)
+        if callable(cancel_pending):
+            browser_actions_cancelled = int(cancel_pending() or 0)
+    except Exception:
+        pass
+
     # Pause persisted mission workers as well as blocking their next tool call.
     paused = 0
     try:
@@ -207,6 +219,7 @@ def emergency_stop(reason: str = "user_interrupt") -> dict:
         "active_operations": active,
         "active_total": active_total,
         "missions_paused": paused,
+        "browser_actions_cancelled": browser_actions_cancelled,
         "reason": _STOP_REASON,
     }
 
