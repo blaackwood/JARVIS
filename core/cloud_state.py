@@ -53,6 +53,7 @@ _LOCAL_KEYS = {
 _FILE_NAMES = {
     "memory/user_profile_dossier.md",
     "memory/news_history.json",
+    "config/jarvis.ico",
 }
 _SQLITE_FILES = {"memory/study_engine.sqlite3"}
 _TASK_FILE = re.compile(r"^[A-Za-z0-9_.-]{1,180}\.json$")
@@ -189,6 +190,18 @@ def _file_matches_snapshot(path: Path, snapshot: dict | None, *, sqlite=False,
     return hashlib.sha256(current).hexdigest() == expected
 
 
+def _portable_file_target(root: Path, relative: str):
+    """Resolve only explicitly portable, non-executable user files."""
+    if relative in _FILE_NAMES or relative in _SQLITE_FILES:
+        return root / relative
+    path = Path(relative)
+    if relative.startswith("agents/") and path.name == relative.split("/", 1)[1] and path.suffix.lower() == ".md":
+        return root / "agents" / path.name
+    if relative.startswith("reports/") and path.name == relative.split("/", 1)[1] and path.suffix.lower() == ".md":
+        return root / "reports" / path.name
+    return None
+
+
 def _routine_snapshot(data_root: Path) -> dict:
     path = data_root / "memory" / "routines.json"
     source = _json_read(path, {})
@@ -283,6 +296,15 @@ def collect_app_state() -> dict:
         path = root / relative
         if path.is_file():
             files[relative] = _compressed_file(_sqlite_snapshot(path))
+
+    agent_dir = root / "agents"
+    if agent_dir.is_dir():
+        for path in sorted(agent_dir.glob("*.md")):
+            try:
+                raw = _sanitized_text_bytes(path.read_bytes())
+            except (OSError, UnicodeDecodeError):
+                continue
+            files["agents/" + path.name] = _compressed_file(raw)
 
     reports = root / "reports"
     if reports.is_dir():
@@ -503,19 +525,17 @@ def apply_app_state(state: dict | None, base_state: dict | None = None) -> dict:
         for relative, encoded in files.items():
             if not isinstance(relative, str):
                 continue
-            if relative in _FILE_NAMES or relative in _SQLITE_FILES:
-                target = root / relative
-            elif relative.startswith("reports/") and Path(relative).name == relative.split("/", 1)[1]:
-                target = root / "reports" / Path(relative).name
-            else:
+            target = _portable_file_target(root, relative)
+            if target is None:
                 continue
             base_files = base_state.get("files") if isinstance(base_state, dict) else None
             base_file = base_files.get(relative) if isinstance(base_files, dict) else None
             is_sqlite = relative in _SQLITE_FILES
+            is_text = relative.endswith(".md") and not is_sqlite
             if not _file_matches_snapshot(
                 target, base_file, sqlite=is_sqlite,
                 sanitize_json=relative.endswith(".json"),
-                sanitize_text=relative.endswith(".md"),
+                sanitize_text=is_text,
             ):
                 continue
             raw = _decode_file(encoded)
@@ -528,4 +548,27 @@ def apply_app_state(state: dict | None, base_state: dict | None = None) -> dict:
             elif not target.is_file() or target.read_bytes() != raw:
                 _atomic_write(target, raw)
                 changed["files"] += 1
+
+        # Deletions propagate only when the local file is byte-for-byte the
+        # version this desktop uploaded. Local edits in flight are never removed.
+        base_files = base_state.get("files") if isinstance(base_state, dict) else None
+        if isinstance(base_files, dict):
+            for relative, base_file in base_files.items():
+                if relative in files:
+                    continue
+                target = _portable_file_target(root, relative)
+                if target is None:
+                    continue
+                is_sqlite = relative in _SQLITE_FILES
+                is_text = relative.endswith(".md") and not is_sqlite
+                if _file_matches_snapshot(
+                    target, base_file, sqlite=is_sqlite,
+                    sanitize_json=relative.endswith(".json"),
+                    sanitize_text=is_text,
+                ):
+                    try:
+                        target.unlink(missing_ok=True)
+                        changed["files"] += 1
+                    except OSError:
+                        pass
     return changed

@@ -36,6 +36,12 @@ class CloudStateTests(unittest.TestCase):
                      "options": {"jarvis_reminder": {"scheduler_id": "OS_ONLY"}}}
                 ]
             }), encoding="utf-8")
+            agents = root / "agents"
+            agents.mkdir()
+            (agents / "study_coach.md").write_text(
+                "Use the saved rubric. API key: NEVER_SYNC_THIS", encoding="utf-8"
+            )
+            (root / "config" / "jarvis.ico").write_bytes(b"custom-icon")
             tasks = root / "memory" / "tasks"
             tasks.mkdir()
             (tasks / "t1.json").write_text(json.dumps({
@@ -56,6 +62,12 @@ class CloudStateTests(unittest.TestCase):
             self.assertNotIn("api_key", json.dumps(snapshot))
             self.assertEqual(list(snapshot["routines"]["items"]), ["routine:r1"])
             self.assertNotIn("OS_ONLY", json.dumps(snapshot))
+            self.assertIn("agents/study_coach.md", snapshot["files"])
+            self.assertIn("config/jarvis.ico", snapshot["files"])
+            agent_text = gzip.decompress(
+                __import__("base64").b64decode(snapshot["files"]["agents/study_coach.md"]["data"])
+            ).decode()
+            self.assertNotIn("NEVER_SYNC_THIS", agent_text)
             task_payload = snapshot["tasks"]["t1.json"]
             unpacked = gzip.decompress(__import__("base64").b64decode(task_payload["data"])).decode()
             self.assertNotIn("abcdefghijklmnopqrstuvwxyz", unpacked)
@@ -91,7 +103,12 @@ class CloudStateTests(unittest.TestCase):
                 "tasks": {"t1.json": encoded},
                 "history": [{"timestamp": "2026-12-23T12:00:00Z", "session_id": "s1",
                              "speaker": "user", "text": "hello"}],
-                "files": {}
+                "files": {
+                    "agents/study_coach.md": cloud_state._compressed_file(
+                        b"Shared study coach instructions"
+                    ),
+                    "config/jarvis.ico": cloud_state._compressed_file(b"shared-custom-icon"),
+                }
             }
             local_routines_hash = cloud_state._canonical_hash(
                 json.loads((memory / "routines.json").read_text(encoding="utf-8"))
@@ -111,9 +128,31 @@ class CloudStateTests(unittest.TestCase):
             self.assertEqual(saved["input_device"], "Local microphone")
             self.assertEqual({r["id"] for r in routines["routines"]}, {"rem1", "r2"})
             self.assertEqual((memory / "tasks" / "t1.json").read_bytes(), task_raw)
+            self.assertEqual((root / "agents" / "study_coach.md").read_text(), "Shared study coach instructions")
+            self.assertEqual((root / "config" / "jarvis.ico").read_bytes(), b"shared-custom-icon")
             self.assertEqual(changed["tasks"], 1)
+            self.assertEqual(changed["files"], 2)
             history = (memory / "conversations" / "history.jsonl").read_text(encoding="utf-8")
             self.assertIn("hello", history)
+
+
+    def test_agent_file_deletions_propagate_without_erasing_inflight_edits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            agents = root / "agents"
+            agents.mkdir()
+            target = agents / "general.md"
+            target.write_text("original prompt", encoding="utf-8")
+            with patch.object(cloud_state, "app_data_dir", return_value=root):
+                baseline = cloud_state.collect_app_state()
+                remote = json.loads(json.dumps(baseline))
+                remote["files"].pop("agents/general.md")
+                target.write_text("local edit in flight", encoding="utf-8")
+                cloud_state.apply_app_state(remote, base_state=baseline)
+                self.assertTrue(target.exists())
+                target.write_text("original prompt", encoding="utf-8")
+                cloud_state.apply_app_state(remote, base_state=baseline)
+                self.assertFalse(target.exists())
 
 
     def test_study_database_sync_uses_consistent_snapshot_and_keeps_inflight_local_writes(self):

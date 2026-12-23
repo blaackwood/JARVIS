@@ -10,7 +10,7 @@ JARVIS can synchronize portable state between macOS and Windows installations th
 - The conversation archive (up to the latest 5,000 archived user/assistant entries).
 - Portable application preferences, such as assistant name, voice name, interface style and language.
 - The study engine SQLite database, captured through SQLite's online backup API so committed WAL data is included consistently.
-- The user profile dossier, news history and Markdown task reports.
+- The user profile dossier, news history, Markdown task reports, custom agent prompt files and the custom JARVIS icon.
 
 Phone/desktop reminders continue to use the dedicated /api/reminders endpoint. Local OS scheduler IDs are not copied between Windows and macOS; each installation keeps its own scheduler integration.
 
@@ -18,7 +18,7 @@ Phone/desktop reminders continue to use the dedicated /api/reminders endpoint. L
 
 API keys, provider credentials, passwords, Worker tokens, pair codes, plugin credentials, native credential-vault entries, microphone/speaker selections, OS identifiers, display/window geometry and other machine-bound settings remain local. This prevents credentials from being placed in D1 and avoids copying macOS device IDs into Windows or vice versa.
 
-The semantic search index is derived from long-term memory and is not authoritative. The authorization store, caches, application binaries, plugins' executable code and arbitrary workspace files are also local.
+The semantic search index is derived from long-term memory and is not authoritative. The authorization store, caches, application binaries, plugins' executable code, arbitrary workspace files and backup copies are also local. Custom agent prompts are data files and are synchronized; executable plugin code remains version/platform-specific.
 
 ## Pairing order
 
