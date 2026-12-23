@@ -98,3 +98,24 @@ def test_action_registry_closes_journal_entry_when_dispatch_raises(tmp_path, mon
             (tmp_path / "actions.jsonl").read_text(encoding="utf-8").splitlines()]
     assert rows[-1]["status"] == "exception"
     assert "private exception detail" not in json.dumps(rows)
+
+
+def test_action_journal_does_not_store_full_target_paths_or_window_titles(tmp_path, monkeypatch):
+    path = tmp_path / "actions.jsonl"
+    monkeypatch.setattr(action_journal, "_PATH", path)
+    action_id = action_journal.start_action(
+        "screen_perception",
+        {
+            "action": "inspect",
+            "target": r"C:\\Users\\person\\Documents\\private.docx",
+            "window_title": "Private patient records - private.docx",
+        },
+    )
+    action_journal.finish_action(action_id, "returned", 1)
+
+    serialized = path.read_text(encoding="utf-8")
+    rows = [json.loads(line) for line in serialized.splitlines()]
+    assert rows[0]["arguments"]["target_name"] == "private.docx"
+    assert "window_title" not in rows[0]["arguments"]
+    assert "C:\\\\Users\\\\person" not in serialized
+    assert "Private patient records" not in serialized

@@ -283,6 +283,8 @@ def create_file(path: str, name: str = "", content: str = "") -> str:
         target = (base / name) if name else base
         if not _is_safe_path(target):
             return f"Access denied: {target}"
+        if target.is_symlink():
+            return "Symbolic links are not overwritten automatically; no change was made."
         target.parent.mkdir(parents=True, exist_ok=True)
         existed = target.exists()
         previous = None
@@ -337,6 +339,8 @@ def delete_file(path: str, name: str = "") -> str:
         target = (base / name) if name else base
         if not _is_safe_path(target):
             return f"Access denied: {target}"
+        if target.is_symlink():
+            return "Symbolic links are not deleted automatically; no change was made."
         if not target.exists():
             return f"Not found: {target.name}"
 
@@ -508,6 +512,8 @@ def write_file(path: str, name: str = "", content: str = "",
         target = (base / name) if name else base
         if not _is_safe_path(target):
             return f"Access denied: {target}"
+        if target.is_symlink():
+            return "Symbolic links are not overwritten automatically; no change was made."
         target.parent.mkdir(parents=True, exist_ok=True)
 
         # A persisted before-image makes text writes reversible across

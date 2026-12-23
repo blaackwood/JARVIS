@@ -26,6 +26,7 @@ from core.app_paths import app_data_dir
 MAX_DEPTH = 10
 MAX_FINGERPRINT_ENTRIES = 3000
 MAX_HASH_BYTES = 5 * 1024 * 1024
+MAX_TREE_HASH_BYTES = 50 * 1024 * 1024
 
 _STORE_DIR = app_data_dir() / "memory" / "undo"
 _STATE_PATH = _STORE_DIR / "stack.json"
@@ -44,9 +45,33 @@ _stack: list[_Entry] = []
 _lock = threading.RLock()
 
 
-def _safe_path(raw: str | Path) -> Path | None:
+def _stored_path(raw: str | Path) -> Path | None:
+    """Validate a persisted absolute path without granting access to it."""
     try:
-        target = Path(raw).expanduser().resolve(strict=False)
+        candidate = Path(raw).expanduser()
+        if not candidate.is_absolute():
+            return None
+        absolute = Path(os.path.abspath(str(candidate)))
+        if not absolute.is_absolute():
+            return None
+        # Never follow a symlink in the target path or any parent component.
+        # Otherwise a path that was safe when recorded could be redirected
+        # elsewhere before an undo is replayed after restart.
+        probe = absolute
+        while probe != probe.parent:
+            if probe.is_symlink():
+                return None
+            probe = probe.parent
+        return absolute.resolve(strict=False)
+    except Exception:
+        return None
+
+
+def _safe_path(raw: str | Path) -> Path | None:
+    target = _stored_path(raw)
+    if target is None:
+        return None
+    try:
         home = Path.home().resolve()
         if target == home or target.is_relative_to(home):
             return target
@@ -69,24 +94,24 @@ def _fingerprint(path: str | Path) -> dict | None:
             return {"exists": False}
         if target.is_file():
             stat = target.stat()
-            result = {
+            if stat.st_size > MAX_HASH_BYTES:
+                return None
+            digest = hashlib.sha256()
+            with target.open("rb") as stream:
+                for chunk in iter(lambda: stream.read(128 * 1024), b""):
+                    digest.update(chunk)
+            return {
                 "exists": True, "kind": "file",
                 "size": int(stat.st_size), "mtime_ns": int(stat.st_mtime_ns),
+                "sha256": digest.hexdigest(),
             }
-            if stat.st_size <= MAX_HASH_BYTES:
-                digest = hashlib.sha256()
-                with target.open("rb") as stream:
-                    for chunk in iter(lambda: stream.read(128 * 1024), b""):
-                        digest.update(chunk)
-                result["sha256"] = digest.hexdigest()
-            return result
         if target.is_dir():
             digest = hashlib.sha256()
             entries = 0
             total_bytes = 0
+            hashed_bytes = 0
             for root, dirs, files in os.walk(target, followlinks=False):
-                dirs[:] = sorted(d for d in dirs
-                                 if not (Path(root) / d).is_symlink())
+                dirs[:] = sorted(dirs)
                 for name in sorted(dirs + files):
                     child = Path(root) / name
                     if child.is_symlink():
@@ -94,7 +119,19 @@ def _fingerprint(path: str | Path) -> dict | None:
                     stat = child.stat()
                     rel = child.relative_to(target).as_posix()
                     kind = "d" if child.is_dir() else "f"
-                    item = f"{kind}|{rel}|{stat.st_size}|{stat.st_mtime_ns}\n"
+                    content_hash = ""
+                    if child.is_file():
+                        if stat.st_size > MAX_HASH_BYTES:
+                            return None
+                        hashed_bytes += int(stat.st_size)
+                        if hashed_bytes > MAX_TREE_HASH_BYTES:
+                            return None
+                        file_digest = hashlib.sha256()
+                        with child.open("rb") as stream:
+                            for chunk in iter(lambda: stream.read(128 * 1024), b""):
+                                file_digest.update(chunk)
+                        content_hash = file_digest.hexdigest()
+                    item = f"{kind}|{rel}|{stat.st_size}|{stat.st_mtime_ns}|{content_hash}\n"
                     digest.update(item.encode("utf-8", "surrogatepass"))
                     entries += 1
                     total_bytes += int(stat.st_size) if child.is_file() else 0
@@ -277,13 +314,13 @@ def _load_persistent() -> None:
 def _validate_loaded_descriptor(desc: dict) -> bool:
     kind = desc.get("kind")
     if kind in {"remove_created", "remove_copy"}:
-        return _safe_path(desc.get("path", "")) is not None and isinstance(desc.get("fingerprint"), dict)
+        return _stored_path(desc.get("path", "")) is not None and isinstance(desc.get("fingerprint"), dict)
     if kind == "move_back":
-        return (_safe_path(desc.get("source", "")) is not None
-                and _safe_path(desc.get("moved", "")) is not None
+        return (_stored_path(desc.get("source", "")) is not None
+                and _stored_path(desc.get("moved", "")) is not None
                 and isinstance(desc.get("fingerprint"), dict))
     if kind == "restore_file":
-        if _safe_path(desc.get("path", "")) is None or not isinstance(desc.get("after_fingerprint"), dict):
+        if _stored_path(desc.get("path", "")) is None or not isinstance(desc.get("after_fingerprint"), dict):
             return False
         if desc.get("before_exists"):
             return (_backup_path(desc.get("backup_name", "")) is not None
@@ -293,11 +330,11 @@ def _validate_loaded_descriptor(desc: dict) -> bool:
         entries = desc.get("entries")
         return (isinstance(entries, list) and 0 < len(entries) <= 1000
                 and all(isinstance(x, dict)
-                        and _safe_path(x.get("source", "")) is not None
-                        and _safe_path(x.get("moved", "")) is not None
+                        and _stored_path(x.get("source", "")) is not None
+                        and _stored_path(x.get("moved", "")) is not None
                         and isinstance(x.get("fingerprint"), dict)
                         for x in entries)
-                and all(_safe_path(x) is not None for x in desc.get("created_dirs", [])))
+                and all(_stored_path(x) is not None for x in desc.get("created_dirs", [])))
     return False
 
 
@@ -350,7 +387,7 @@ def _run_descriptor(desc: dict) -> str:
     if kind in {"remove_created", "remove_copy"}:
         target = _safe_path(desc.get("path", ""))
         if target is None:
-            return "Undo blocked: the original filesystem permission is no longer active."
+            return "Undo blocked: the original filesystem permission is inactive, or a path now resolves through a symbolic link."
         if not target.exists():
             return f"'{target.name}' is already gone."
         if not _matches(target, desc.get("fingerprint")):
@@ -370,8 +407,10 @@ def _run_descriptor(desc: dict) -> str:
         source = _safe_path(desc.get("source", ""))
         moved = _safe_path(desc.get("moved", ""))
         if source is None or moved is None:
-            return "Undo blocked: the original filesystem permission is no longer active."
+            return "Undo blocked: the original filesystem permission is inactive, or a path now resolves through a symbolic link."
         if not moved.exists():
+            if source.exists() and _matches(source, desc.get("fingerprint")):
+                return f"'{source.name}' was already restored to its original location."
             return f"'{moved.name}' is no longer at the moved location."
         if source.exists():
             return f"'{source.name}' already exists at the original location; no file was overwritten."
@@ -384,22 +423,39 @@ def _run_descriptor(desc: dict) -> str:
     if kind == "restore_file":
         target = _safe_path(desc.get("path", ""))
         if target is None:
-            return "Undo blocked: the original filesystem permission is no longer active."
+            return "Undo blocked: the original filesystem permission is inactive, or a path now resolves through a symbolic link."
+
+        backup_data = None
+        before_digest = ""
+        if desc.get("before_exists"):
+            backup = _backup_path(desc.get("backup_name", ""))
+            if backup is None or not backup.is_file():
+                return "The saved pre-change copy is missing; the current file was left untouched."
+            backup_data = backup.read_bytes()
+            before_digest = hashlib.sha256(backup_data).hexdigest()
+            if before_digest != desc.get("before_sha256"):
+                return "The saved pre-change copy failed its integrity check; nothing was overwritten."
+            if target.exists() and target.is_file():
+                current = _fingerprint(target)
+                if current and current.get("sha256") == before_digest:
+                    return f"'{target.name}' was already restored to its previous contents."
+        elif not target.exists():
+            return f"'{target.name}' was already removed; it did not exist before the operation."
+
         if not target.exists() or not target.is_file():
             return f"'{target.name}' is no longer a file; nothing was overwritten."
         if not _matches(target, desc.get("after_fingerprint")):
             return f"'{target.name}' changed after the write; leaving the newer contents untouched."
         if desc.get("before_exists"):
-            backup = _backup_path(desc.get("backup_name", ""))
-            if backup is None or not backup.is_file():
-                return "The saved pre-change copy is missing; the current file was left untouched."
-            data = backup.read_bytes()
-            digest = hashlib.sha256(data).hexdigest()
-            if digest != desc.get("before_sha256"):
-                return "The saved pre-change copy failed its integrity check; nothing was overwritten."
             temporary = target.with_name(target.name + ".jarvis-undo-" + uuid.uuid4().hex)
-            temporary.write_bytes(data)
-            os.replace(temporary, target)
+            try:
+                temporary.write_bytes(backup_data or b"")
+                os.replace(temporary, target)
+            finally:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
             return f"Restored the previous contents of '{target.name}'."
         target.unlink()
         return f"Removed '{target.name}' — it did not exist before the operation."
@@ -407,22 +463,36 @@ def _run_descriptor(desc: dict) -> str:
     if kind == "move_many_back":
         restored = 0
         skipped = 0
+        resolved_entries = []
         for item in desc.get("entries", []):
             source = _safe_path(item.get("source", ""))
             moved = _safe_path(item.get("moved", ""))
-            if source is None or moved is None or not moved.exists() or source.exists():
-                skipped += 1
+            if source is None or moved is None:
+                return "Undo blocked: the original filesystem permission is no longer active or a path now resolves through a symbolic link."
+            resolved_entries.append((item, source, moved))
+        resolved_dirs = []
+        for raw in desc.get("created_dirs", []):
+            folder = _safe_path(raw)
+            if folder is None:
+                return "Undo blocked: the original filesystem permission is no longer active or a folder path now resolves through a symbolic link."
+            resolved_dirs.append(folder)
+
+        for item, source, moved in resolved_entries:
+            if not moved.exists():
+                if source.exists() and _matches(source, item.get("fingerprint")):
+                    restored += 1
+                else:
+                    skipped += 1
                 continue
-            if not _matches(moved, item.get("fingerprint")):
+            if source.exists() or not _matches(moved, item.get("fingerprint")):
                 skipped += 1
                 continue
             source.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(moved), str(source))
             restored += 1
-        for raw in desc.get("created_dirs", []):
-            folder = _safe_path(raw)
+        for folder in resolved_dirs:
             try:
-                if folder is not None and folder.is_dir() and not any(folder.iterdir()):
+                if folder.is_dir() and not any(folder.iterdir()):
                     folder.rmdir()
             except OSError:
                 pass
@@ -432,45 +502,68 @@ def _run_descriptor(desc: dict) -> str:
 
 
 def undo_last() -> str:
-    """Reverse the newest tracked action; verify its after-state before changes."""
+    """Reverse the newest tracked action and retain it until execution returns.
+
+    The stack lock is held during the inverse so a concurrent action cannot be
+    inserted ahead of it. If the process dies mid-undo, the durable descriptor
+    remains on disk; its inverse operations are idempotent and can be resumed.
+    """
     started = time.perf_counter()
     with _lock:
-        entry = _stack.pop() if _stack else None
-        if entry is not None:
-            _persist_locked()
-
-    action_id = ""
-    try:
-        from core.action_journal import start_action
-        action_id = start_action(
-            "undo_manager",
-            {"action": "undo", "target": entry.label if entry else "nothing to undo"},
-        )
-    except Exception:
-        pass
-
-    if entry is None:
-        result = ("There is nothing to undo. I only track changes I made myself "
-                  "and have a safe inverse for.")
-    else:
+        entry = _stack[-1] if _stack else None
+        action_id = ""
         try:
-            detail = (_run_descriptor(entry.descriptor) if entry.descriptor is not None
-                      else entry.undo() if entry.undo is not None else "") or ""
-            result = (detail if str(detail).startswith("UNDO_UNAVAILABLE:")
-                      else f"Undone: {entry.label}." + (f" {detail}" if detail else ""))
-        except Exception as exc:
-            result = f"Could not undo '{entry.label}': {exc}"
-        finally:
-            _remove_backup(entry.descriptor)
-
-    if action_id:
-        try:
-            from core.action_journal import finish_action, classify_result
-            finish_action(action_id, classify_result(result),
-                          (time.perf_counter() - started) * 1000)
+            from core.action_journal import start_action
+            action_id = start_action(
+                "undo_manager",
+                {"action": "undo", "target": entry.label if entry else "nothing to undo"},
+            )
         except Exception:
             pass
-    return result
+
+        if entry is None:
+            result = ("There is nothing to undo. I only track changes I made myself "
+                      "and have a safe inverse for.")
+        else:
+            try:
+                detail = (_run_descriptor(entry.descriptor) if entry.descriptor is not None
+                          else entry.undo() if entry.undo is not None else "") or ""
+                result = (detail if str(detail).startswith("UNDO_UNAVAILABLE:")
+                          else f"Undone: {entry.label}." + (f" {detail}" if detail else ""))
+                retryable_block = str(detail).startswith(
+                    "Undo blocked: the original filesystem permission"
+                )
+                if retryable_block:
+                    result += " The undo remains saved; restore the required permission and try again."
+                else:
+                    # Keep the entry until the inverse has returned. If the process
+                    # crashes before this point, restart can safely recognize an
+                    # already-applied inverse and finish the stack update.
+                    _stack.pop()
+                    try:
+                        _persist_locked()
+                    except Exception as persist_error:
+                        _stack.append(entry)
+                        result += (
+                            " The change was applied, but the undo journal could not "
+                            f"be updated ({type(persist_error).__name__}); it remains "
+                            "tracked for a safe retry."
+                        )
+                    else:
+                        _remove_backup(entry.descriptor)
+            except Exception as exc:
+                # Keep the entry and any before-image: the next attempt can
+                # inspect what changed and continue without losing recovery.
+                result = f"Could not finish undo for '{entry.label}': {exc}"
+
+        if action_id:
+            try:
+                from core.action_journal import finish_action, classify_result
+                finish_action(action_id, classify_result(result),
+                              (time.perf_counter() - started) * 1000)
+            except Exception:
+                pass
+        return result
 
 
 def clear() -> None:
@@ -490,4 +583,25 @@ def clear() -> None:
         _persist_locked()
 
 
+def _cleanup_orphan_backups() -> None:
+    """Remove snapshots left behind by a crash before/after a stack update."""
+    try:
+        referenced = {
+            str(entry.descriptor.get("backup_name") or "")
+            for entry in _stack if isinstance(entry.descriptor, dict)
+        }
+        if not _BACKUP_DIR.is_dir():
+            return
+        for item in _BACKUP_DIR.iterdir():
+            if (item.suffix == ".bak" and not item.is_symlink()
+                    and item.name not in referenced and item.is_file()):
+                try:
+                    item.unlink()
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+
 _load_persistent()
+_cleanup_orphan_backups()

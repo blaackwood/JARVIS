@@ -44,10 +44,13 @@ def _safe_arguments(parameters: dict) -> dict:
     if action:
         safe["action"] = action
 
-    for key in ("app_name", "process_name", "window_title", "target"):
+    for key in ("app_name", "process_name"):
         value = _short(params.get(key), 100)
         if value:
             safe[key] = value
+    target_label = _leaf(params.get("target"))
+    if target_label:
+        safe["target_name"] = target_label
 
     for key in ("path", "file_path", "destination", "name", "new_name"):
         value = _leaf(params.get(key))

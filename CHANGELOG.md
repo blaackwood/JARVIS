@@ -7,7 +7,8 @@ All notable changes to JARVIS are documented here.
 ### Added
 - A privacy-minimal append-only action journal that records tool start, result category and duration without storing passwords, message bodies, form values, file contents or full filesystem paths.
 - A read-only action_history capability so JARVIS can report recent work from its own journal.
-- Restart-safe undo descriptors for supported file creation, copy, move, rename, write and desktop-organization operations, with before-image integrity checks.
+- Restart-safe undo descriptors for supported file creation, copy, move, rename, write and desktop-organization operations, with before-image integrity checks and idempotent recovery after interruption.
+- File undo now rejects symlink paths and uses bounded content hashes rather than trusting file size and modification time alone.
 - Mission postcondition checks for visible text and the expected foreground application/window, using the operating-system accessibility tree.
 
 ### Improved
