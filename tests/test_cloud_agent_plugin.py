@@ -13,6 +13,7 @@ class CloudAgentPluginTests(unittest.TestCase):
             ("_worker_config", {"return_value": None}),
             ("_worker_request", {"side_effect": AssertionError("Unexpected cloud request")}),
             ("start_reminder_sync", {"return_value": False}),
+            ("sync_memory_snapshot", {"return_value": (False, "not configured")}),
         ):
             patcher = patch.object(cloud_agent, name, **kwargs)
             patcher.start()
@@ -232,12 +233,17 @@ class CloudAgentPluginTests(unittest.TestCase):
                   {"ok": True, "setup_profile_url": "https://jarvis.test/setup/JARVIS.mobileconfig",
                    "credentials_url": "https://jarvis.test/setup", "username": "jarvis"}
               ]) as request,
-              patch.object(cloud_agent, "start_reminder_sync", return_value=True)):
+              patch.object(cloud_agent, "start_reminder_sync", return_value=True),
+              patch.object(cloud_agent, "sync_memory_snapshot",
+                            return_value=(True, "personal and project memory synchronized through Cloudflare")),
+              patch("memory.config_manager.save_plugin_config") as save_config):
             ok, detail = cloud_agent._test_connection({"worker_url": "https://jarvis.test",
                                                        "worker_token": "x" * 48})
         self.assertTrue(ok)
         self.assertIn("JARVIS Cloudflare storage", detail)
         self.assertIn("JARVIS.mobileconfig", detail)
+        self.assertIn("Personal memory: synchronized.", detail)
+        save_config.assert_called_once_with("cloud_agent", {"memory_sync_enabled": True})
         self.assertEqual(request.call_args_list[0].args[:2], ("GET", "api/health"))
         self.assertEqual(request.call_args_list[1].args[:2], ("GET", "api/setup"))
 
@@ -300,6 +306,42 @@ class CloudAgentPluginTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("state must be", detail)
         client.request.assert_not_called()
+
+
+    def test_cloudflare_worker_connection_also_syncs_personal_memory(self):
+        from memory import memory_manager as mm
+        from memory import project_memory as pm
+        from memory import config_manager as cm
+        local_memory = {"identity": {"name": {"value": "Mac user"}}}
+        remote_memory = {"identity": {"name": {"value": "Mac user"}},
+                         "preferences": {"theme": {"value": "dark"}}}
+        responses = [
+            {"ok": True, "server": "jarvis-cloudflare", "memory_sync_version": 1},
+            {"ok": True, "memory": remote_memory, "projects": []},
+        ]
+        with (
+            patch.object(cloud_agent, "_worker_config", return_value=("https://jarvis.test", "x" * 48)),
+            patch.object(cloud_agent, "_worker_request", side_effect=responses) as request,
+            patch.object(cm, "get_plugin_config", return_value={}),
+            patch.object(cm, "save_plugin_config") as save_config,
+            patch.object(mm, "load_memory", return_value=local_memory),
+            patch.object(mm, "save_memory") as save_memory,
+            patch.object(pm, "list_projects", return_value=[]),
+            patch.object(pm, "update_project") as save_project,
+        ):
+            ok, detail = cloud_agent._sync_memory_snapshot_impl()
+
+        self.assertTrue(ok, detail)
+        self.assertEqual(request.call_args_list[0].args[:2], ("GET", "api/health"))
+        self.assertEqual(request.call_args_list[1].args[:2], ("POST", "api/memory_sync"))
+        body = request.call_args_list[1].args[2]
+        self.assertRegex(body["device_id"], r"^[a-f0-9]{32}$")
+        self.assertEqual(body["memory"], local_memory)
+        save_config.assert_called_once()
+        self.assertEqual(save_config.call_args.args[1]["memory_device_id"], body["device_id"])
+        save_memory.assert_called_once_with(remote_memory)
+        save_project.assert_not_called()
+        self.assertIn("Cloudflare", detail)
 
 
 if __name__ == "__main__":

@@ -7,9 +7,11 @@ the cloud routine store; no Telegram token is stored on this computer.
 from __future__ import annotations
 
 from datetime import datetime
+import json
 import re
 import threading
 import time
+import uuid
 
 
 def _pair_code(values=None) -> str:
@@ -95,6 +97,7 @@ def _checked_result(response: dict) -> tuple[bool, str]:
 
 _sync_stop = threading.Event()
 _sync_lock = threading.Lock()
+_memory_sync_lock = threading.Lock()
 _sync_thread = None
 
 
@@ -108,42 +111,47 @@ def _test_connection(values=None) -> tuple[bool, str]:
             setup = _worker_request("GET", "api/setup", values=values)
             detail = "Connected to JARVIS Cloudflare storage."
             detail += (
-                "\n\niPhone - Apple Reminders list JARVIS"
-                f"\nInstall profile: {setup.get('setup_profile_url', '')}"
-                f"\nPrivate setup page: {setup.get('credentials_url', '')}"
-                "\nUse username 'jarvis' and the CalDAV password configured for this Worker."
-            )
-            start_reminder_sync()
-            return True, detail
-
-        client = _client(values)
-        response = client.request("POST", "hello", {}, timeout=12)
-        if response.get("server") != "jarvis-cloud":
-            return False, "The paired endpoint did not identify itself as a JARVIS cloud body."
-        phones = int(response.get("telegram_phones") or 0)
-        configured = bool(response.get("telegram_configured"))
-        name = str(response.get("name") or "JARVIS")
-        detail = f"Connected to {name}'s cloud body."
-        detail += " Telegram is configured." if configured and phones else " Cloud link works, but Telegram has no approved phone yet."
-        try:
-            setup = client.request("POST", "caldav_info", {}, timeout=12)
-        except Exception:
-            setup = {}
-        if setup.get("ok"):
-            detail += (
-                "\n\niPhone - Apple Reminders list JARVIS"
-                f"\nInstall profile: {setup.get('setup_profile_url', '')}"
-                f"\nPrivate account details: {setup.get('credentials_url', '')}"
-                "\nInstall the profile, enable full trust for the JARVIS root certificate, "
-                "then open the private details link to enter the account password when iOS asks."
+                "\\n\\niPhone - Apple Reminders list JARVIS"
+                f"\\nInstall profile: {setup.get('setup_profile_url', '')}"
+                f"\\nPrivate setup page: {setup.get('credentials_url', '')}"
+                "\\nUse username 'jarvis' and the CalDAV password configured for this Worker."
             )
         else:
-            detail += " The cloud endpoint is connected, but its CalDAV setup route is not available yet; update the cloud server."
+            client = _client(values)
+            response = client.request("POST", "hello", {}, timeout=12)
+            if response.get("server") != "jarvis-cloud":
+                return False, "The paired endpoint did not identify itself as a JARVIS cloud body."
+            phones = int(response.get("telegram_phones") or 0)
+            configured = bool(response.get("telegram_configured"))
+            name = str(response.get("name") or "JARVIS")
+            detail = f"Connected to {name}'s cloud body."
+            detail += " Telegram is configured." if configured and phones else " Cloud link works, but Telegram has no approved phone yet."
+            try:
+                setup = client.request("POST", "caldav_info", {}, timeout=12)
+            except Exception:
+                setup = {}
+            if setup.get("ok"):
+                detail += (
+                    "\\n\\niPhone - Apple Reminders list JARVIS"
+                    f"\\nInstall profile: {setup.get('setup_profile_url', '')}"
+                    f"\\nPrivate account details: {setup.get('credentials_url', '')}"
+                    "\\nInstall the profile, enable full trust for the JARVIS root certificate, "
+                    "then open the private details link to enter the account password when iOS asks."
+                )
+            else:
+                detail += " The cloud endpoint is connected, but its CalDAV setup route is not available yet; update the cloud server."
+
         start_reminder_sync()
+        memory_ok, memory_detail = sync_memory_snapshot(values)
+        if memory_ok:
+            from memory.config_manager import save_plugin_config
+            save_plugin_config("cloud_agent", {"memory_sync_enabled": True})
+        detail += "\\n\\nPersonal memory: " + ("synchronized." if memory_ok else memory_detail)
+        if memory_ok:
+            detail += "\\nThis computer is now paired for automatic memory sync."
         return True, detail
     except Exception as exc:
         return False, f"Cloud connection failed: {type(exc).__name__}: {str(exc)[:180]}"
-
 
 
 def sync_reminder_states() -> tuple[bool, str]:
@@ -314,12 +322,107 @@ def sync_reminder_states() -> tuple[bool, str]:
         _sync_lock.release()
 
 
+
+def _sync_memory_snapshot_impl(values=None) -> tuple[bool, str]:
+    """Sync this installation's personal and project memory through the shared cloud."""
+    try:
+        worker = _worker_config(values)
+        if not worker and not _pair_code(values):
+            return False, "configure the same Cloudflare Worker URL and API token on both computers"
+        from memory.config_manager import get_plugin_config, save_plugin_config
+        from memory.memory_manager import load_memory, save_memory
+        from memory.project_memory import list_projects, update_project
+
+        config = get_plugin_config("cloud_agent")
+        device_id = str(config.get("memory_device_id") or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{16,64}", device_id):
+            device_id = uuid.uuid4().hex
+            save_plugin_config("cloud_agent", {"memory_device_id": device_id})
+
+        if worker:
+            health = _worker_request("GET", "api/health", values=values)
+            if health.get("server") != "jarvis-cloudflare" or int(health.get("memory_sync_version") or 0) < 1:
+                return False, "the Cloudflare Worker needs the memory-sync update before sharing memory"
+            send_snapshot = lambda body: _worker_request("POST", "api/memory_sync", body, values=values)
+            cloud_name = "Cloudflare"
+        else:
+            client = _client(values)
+            hello = client.request("POST", "hello", {}, timeout=12)
+            if hello.get("server") != "jarvis-cloud" or int(hello.get("memory_sync_version") or 0) < 1:
+                return False, "the paired JARVIS server needs the memory-sync update"
+            send_snapshot = lambda body: client.request("POST", "memory_sync", body, timeout=30)
+            cloud_name = "private JARVIS cloud"
+
+        response = send_snapshot({
+            "device_id": device_id,
+            "memory": load_memory(),
+            "projects": list_projects(),
+        })
+        if not response.get("ok") or not isinstance(response.get("memory"), dict):
+            return False, "the cloud service did not return a valid memory snapshot"
+
+        local_memory = load_memory()
+        remote_memory = response["memory"]
+        if json.dumps(local_memory, ensure_ascii=False, sort_keys=True) != json.dumps(
+            remote_memory, ensure_ascii=False, sort_keys=True
+        ):
+            save_memory(remote_memory)
+
+        remote_projects = response.get("projects")
+        if isinstance(remote_projects, list):
+            local_projects = {
+                str(item.get("name") or "").strip().casefold(): item
+                for item in list_projects() if isinstance(item, dict)
+            }
+            for project in remote_projects:
+                if not isinstance(project, dict):
+                    continue
+                name = str(project.get("name") or "").strip()
+                if not name:
+                    continue
+                current = local_projects.get(name.casefold()) or {}
+                status = str(project.get("status") or "").strip()
+                fields = ("decisions", "blockers", "next_steps", "notes")
+                updates = {}
+                changed = bool(status and status != str(current.get("status") or "").strip())
+                for field in fields:
+                    remote_items = project.get(field) or []
+                    local_items = current.get(field) or []
+                    if remote_items and remote_items != local_items:
+                        updates[field] = remote_items
+                        changed = True
+                if changed:
+                    update_project(
+                        name,
+                        status=status if status and status != str(current.get("status") or "").strip() else None,
+                        decisions=updates.get("decisions"), blockers=updates.get("blockers"),
+                        next_steps=updates.get("next_steps"), notes=updates.get("notes"),
+                    )
+        return True, f"personal and project memory synchronized through {cloud_name}"
+    except Exception as exc:
+        return False, f"{type(exc).__name__}: {str(exc)[:180]}"
+
+
+
+def sync_memory_snapshot(values=None) -> tuple[bool, str]:
+    """Serialize first sync, startup sync and periodic sync for this installation."""
+    if not _memory_sync_lock.acquire(blocking=False):
+        return True, "memory sync already running"
+    try:
+        return _sync_memory_snapshot_impl(values)
+    finally:
+        _memory_sync_lock.release()
+
+
 def _sync_loop() -> None:
     while not _sync_stop.is_set():
         try:
-            from memory.config_manager import get_plugin_enabled
+            from memory.config_manager import get_plugin_enabled, get_plugin_config
             if get_plugin_enabled("cloud_agent") and _cloud_configured():
                 sync_reminder_states()
+                if (get_plugin_config("cloud_agent").get("memory_sync_enabled")
+                        and (_worker_config() or _pair_code())):
+                    sync_memory_snapshot()
         except Exception:
             pass
         _sync_stop.wait(45.0)
@@ -431,7 +534,7 @@ PLUGIN_SETTINGS = {
     "title": "JARVIS cloud link",
     "fields": [
         {
-            "key": "pair_code", "label": "Legacy pairing code (optional)",
+            "key": "pair_code", "label": "Private JARVIS pair code (memory + reminders)",
             "type": "password", "placeholder": "jarvis://host:port/secret#certificate-fingerprint",
         },
         {

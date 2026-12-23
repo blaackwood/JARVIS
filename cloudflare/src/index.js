@@ -1,3 +1,4 @@
+import { syncMemoryReplica } from "./memory_sync.js";
 const DAV_ROOT = "/dav";
 const PRINCIPAL = "/dav/principals/jarvis/";
 const HOME = "/dav/calendars/jarvis/";
@@ -613,7 +614,7 @@ async function handleApi(request, env, url) {
   if (!bearerOk(request, env)) return jsonResponse(401, { error: "Unauthorized" });
   if (url.pathname === "/api/health" && request.method === "GET") {
     if (!env.DB) return jsonResponse(503, { error: "D1 database binding is missing." });
-    return jsonResponse(200, { ok: true, server: "jarvis-cloudflare", name: "JARVIS", storage: "D1" });
+    return jsonResponse(200, { ok: true, server: "jarvis-cloudflare", name: "JARVIS", storage: "D1", memory_sync_version: 1 });
   }
   if (url.pathname === "/api/setup" && request.method === "GET") {
     const token = String(env.SETUP_TOKEN || "");
@@ -628,6 +629,12 @@ async function handleApi(request, env, url) {
       setup_profile_url: url.origin + "/setup/" + token + "/JARVIS.mobileconfig",
       credentials_url: url.origin + "/setup/" + token
     });
+  }
+  if (url.pathname === "/api/memory_sync" && request.method === "POST") {
+    let body;
+    try { body = await request.json(); } catch { return jsonResponse(400, { error: "Invalid JSON." }); }
+    try { return jsonResponse(200, await syncMemoryReplica(env.DB, body)); }
+    catch (error) { const message = String(error?.message || "Memory sync failed."); return jsonResponse(/too large/i.test(message) ? 413 : 400, { error: message.slice(0, 220) }); }
   }
   if (url.pathname === "/api/reminders" && request.method === "GET") {
     const rows = await listReminders(env.DB, true);

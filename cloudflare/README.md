@@ -1,6 +1,6 @@
 # JARVIS Reminders on Cloudflare
 
-This folder contains the Cloudflare Worker + D1 implementation of the JARVIS CalDAV endpoint. It is independent of the old Python/Radicale server, so the user's PC does not need to stay online for Apple Reminders to reach the cloud calendar.
+This folder contains the Cloudflare Worker + D1 implementation of the JARVIS cloud link. It provides the HTTPS CalDAV endpoint for Apple Reminders and the authenticated memory-replication endpoint used by Windows/macOS JARVIS installs. It is independent of the old Python/Radicale server, so the computer does not need to stay online for the cloud copy to be available.
 
 ## What it provides
 
@@ -77,4 +77,20 @@ The profile intentionally does not contain the password. The setup links contain
 
 ## Free-plan notes
 
-Cloudflare Free limits apply. The Worker and D1 data persist between requests, but daily request/query limits are enforced. D1 free limits include 5 million rows read/day, 100,000 rows written/day, and 500 MB maximum per database. Monitor usage in Cloudflare; this is a starter deployment, not an SLA or an uptime guarantee.
+Cloudflare Workers Free costs $0/month and includes 100,000 requests/day across the account, with 10 ms CPU time per invocation. D1 is available on the Free plan and includes 5 million rows read/day, 100,000 rows written/day, and 5 GB of total storage. This memory sync uses only Workers + D1: no Workers Paid plan, Durable Objects, Workers AI, or paid add-on is required. For a dual-boot computer with Windows and macOS installed, only one JARVIS instance is running at a time. Even assuming that active instance syncs continuously every 45 seconds all day, that is about 1,920 memory syncs/day, roughly 3,840 D1 row writes/day, and about 5,760 combined Worker requests/day including reminder polling and health checks. Normal use is substantially lower. If a Free quota is reached, syncing may pause until the quota resets; do not upgrade to Workers Paid for this feature. Check total account usage in the Cloudflare dashboard.
+
+
+## Cross-device personal memory
+
+The Worker stores one canonical JARVIS memory snapshot and a last-synced baseline per JARVIS installation (Windows and macOS are separate installations even when they are on the same dual-boot computer). Only the currently booted OS needs to be online. Apply the new D1 migration and redeploy the Worker:
+
+```powershell
+npx wrangler d1 migrations apply jarvis-reminders --remote
+npm run deploy
+```
+
+On Windows and macOS, open Settings → Plugin Settings → JARVIS cloud link and use the same Worker HTTPS URL and private API token (the value of JARVIS_ADMIN_TOKEN). Each installation creates its own private device ID automatically.
+
+Memory sync stays disabled until a successful Test connection on a device. First open JARVIS in the OS that currently contains the complete memory (the Mac installation), enter the shared Worker URL and token, and run Test connection there. This seeds the canonical snapshot. Only after it reports memory synchronized should you reboot into Windows, enter the same Worker URL and token, and run Test connection there. The systems do not need to run simultaneously. Independent changes are merged; simultaneous edits to the same fact become reviewable memory conflicts. Project notes and decisions are included.
+
+Do not share the API token in chat or commit it to source control.

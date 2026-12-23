@@ -706,6 +706,7 @@ class CloudState:
         self._events = _Doc(d / "desk_events.json", {"seq": 0, "items": []})
         self._jobs = _Doc(d / "jobs.json", {})          # before core/tasks: history, read only
         self._deltas = _Doc(d / "memory_deltas.json", {"seq": 0, "items": []})
+        self._memory_replicas = _Doc(d / "memory_replicas.json", {})
         self._history = _Doc(d / "history.json", {})
         self._mobile_devices = _Doc(d / "mobile_devices.json", {})
         self._mobile_events = _Doc(d / "mobile_events.json", {"seq": 0, "items": []})
@@ -936,6 +937,33 @@ class CloudState:
     def memory_deltas_after(self, seq: int) -> tuple:
         doc = self._deltas.read()
         return [d for d in doc["items"] if d["seq"] > seq], doc["seq"]
+
+    def memory_replica_snapshot(self, device_id: str) -> dict:
+        item = self._memory_replicas.read().get(str(device_id or ""))
+        if not isinstance(item, dict):
+            return {}
+        snapshot = item.get("snapshot")
+        return json.loads(json.dumps(snapshot, ensure_ascii=False)) if isinstance(snapshot, dict) else {}
+
+    def save_memory_replica_snapshot(self, device_id: str, snapshot: dict) -> None:
+        device_id = str(device_id or "")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{16,64}", device_id):
+            raise ValueError("Invalid memory sync device ID.")
+        safe_snapshot = json.loads(json.dumps(snapshot, ensure_ascii=False))
+        now = time.time()
+
+        def update(doc):
+            doc[device_id] = {"snapshot": safe_snapshot, "updated": now}
+            if len(doc) > 8:
+                oldest = sorted(
+                    (key for key in doc if key != device_id),
+                    key=lambda key: float((doc.get(key) or {}).get("updated") or 0),
+                )
+                for key in oldest[: max(0, len(doc) - 8)]:
+                    doc.pop(key, None)
+
+        self._memory_replicas.update(update)
+
 
     # conversation history
     def history(self, conv: str) -> list:
@@ -2179,8 +2207,13 @@ def serve(runtime, host: str, port: int, cert: Path, key: Path):
     def mobile_unpair(body):
         return {"ok": bool(state.unpair_mobile_device(body.get("_mobile_device_id")))}
 
+    def memory_sync(body):
+        return runtime.sync_memory_replica(
+            body.get("device_id"), body.get("memory"), body.get("projects"),
+        )
+
     routes = {"hello": lambda b: runtime.hello(), "caldav_info": caldav_info,
-              "sync": runtime.apply_sync, "poll": poll,
+              "memory_sync": memory_sync, "sync": runtime.apply_sync, "poll": poll,
               "output": output, "delegate": delegate, "jobs": jobs, "schedule": schedule,
               "telegram": telegram, "bye": bye, "diag": diag,
               "reminder_button": button, "briefing": briefing,
@@ -2866,7 +2899,7 @@ class Runtime:
 
     def hello(self) -> dict:
         from core import gemini
-        return {"server": "jarvis-cloud", "name": _assistant_name(), "host": platform.node(),
+        return {"server": "jarvis-cloud", "memory_sync_version": 1, "name": _assistant_name(), "host": platform.node(),
                 "desktop_online": self.state.desktop_online(),
                 "telegram_configured": self.telegram.configured(),
                 "telegram_running": self.telegram.running(),
@@ -2933,6 +2966,223 @@ class Runtime:
                     else normalise_briefing(self.state.brief.read()))
         return {"ok": True, "telegram": tg_out, "memory_seq": self.state.memory_deltas_after(0)[1],
                 "briefing": briefing, "hello": self.hello()}
+
+
+    def sync_memory_replica(self, device_id: str, incoming: dict, incoming_projects=None) -> dict:
+        """Merge one desktop's memory without letting a stale replica erase another."""
+        from copy import deepcopy
+        from memory.memory_manager import (
+            _complete_memory_shape, _entry_provenance, _entry_value,
+            _record_pending_memory_conflict, load_memory, save_memory,
+        )
+        from memory.project_memory import get_project, list_projects, update_project
+
+        device_id = str(device_id or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{16,64}", device_id):
+            raise ValueError("A stable per-installation memory sync ID is required.")
+        if not isinstance(incoming, dict):
+            raise ValueError("The incoming memory snapshot is invalid.")
+
+        normalized, malformed = _complete_memory_shape(deepcopy(incoming))
+        if malformed:
+            raise ValueError("The incoming memory snapshot contains malformed sections.")
+        replica = self.state.memory_replica_snapshot(device_id)
+        baseline = replica.get("memory") if isinstance(replica, dict) else None
+        baseline = baseline if isinstance(baseline, dict) else None
+        merged = deepcopy(load_memory())
+        missing = object()
+        memory_changed = False
+
+        def stable(value):
+            if value is missing:
+                return "<MISSING>"
+            return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+        def same(left, right):
+            return stable(left) == stable(right)
+
+        def record_conflict(category, key, existing, proposed):
+            nonlocal memory_changed
+            existing_value = _entry_value(existing) if existing is not missing else ""
+            proposed_value = _entry_value(proposed) if proposed is not missing else ""
+            existing_source = (
+                _entry_provenance(existing).get("source", "legacy_unknown")
+                if existing is not missing else "legacy_unknown"
+            )
+            proposed_source = (
+                _entry_provenance(proposed).get("source", "legacy_unknown")
+                if proposed is not missing else "user_confirmed"
+            )
+            _record_pending_memory_conflict(
+                merged, str(category), str(key),
+                existing_value or "[removed]",
+                proposed_value or "[removed on another device]",
+                existing_source, proposed_source,
+            )
+            memory_changed = True
+
+        categories = set(normalized)
+        if baseline is not None:
+            categories |= set(baseline)
+        for category in ("sessions", "conflicts"):
+            base_items = (baseline or {}).get(category, [])
+            incoming_items = normalized.get(category, [])
+            current_items = merged.setdefault(category, [])
+            if not isinstance(base_items, list):
+                base_items = []
+            if not isinstance(incoming_items, list):
+                incoming_items = []
+            if not isinstance(current_items, list):
+                current_items = []
+                merged[category] = current_items
+
+            if category == "sessions":
+                additions = incoming_items if baseline is None else [
+                    item for item in incoming_items
+                    if not any(same(item, old) for old in base_items)
+                ]
+                for item in additions:
+                    if not any(same(item, old) for old in current_items):
+                        current_items.append(deepcopy(item))
+                        memory_changed = True
+                merged[category] = current_items[-200:]
+                continue
+
+            def conflict_key(item):
+                if isinstance(item, dict) and item.get("id"):
+                    return "id:" + str(item["id"])
+                return "raw:" + stable(item)
+
+            base_index = {conflict_key(item): item for item in base_items}
+            incoming_index = {conflict_key(item): item for item in incoming_items}
+            current_index = {conflict_key(item): item for item in current_items}
+            keys = set(incoming_index)
+            if baseline is not None:
+                keys |= set(base_index)
+            for item_key in keys:
+                before = base_index.get(item_key, missing)
+                incoming_item = incoming_index.get(item_key, missing)
+                current_item = current_index.get(item_key, missing)
+                if baseline is None:
+                    if current_item is missing and incoming_item is not missing:
+                        current_index[item_key] = deepcopy(incoming_item)
+                        memory_changed = True
+                    continue
+                if same(incoming_item, before):
+                    continue
+                if same(current_item, before) or same(current_item, incoming_item):
+                    if incoming_item is missing:
+                        current_index.pop(item_key, None)
+                    else:
+                        current_index[item_key] = deepcopy(incoming_item)
+                    memory_changed = True
+                # Concurrent resolutions keep the first server-side result;
+                # never replace a resolution made by another desktop silently.
+            merged[category] = list(current_index.values())[-200:]
+
+        for category in categories:
+            if category in {"sessions", "conflicts", "monitors"}:
+                continue
+            base_map = (baseline or {}).get(category, {}) if baseline is not None else {}
+            incoming_map = normalized.get(category, {})
+            current_map = merged.get(category, {})
+            if not isinstance(base_map, dict) or not isinstance(incoming_map, dict):
+                continue
+            if not isinstance(current_map, dict):
+                current_map = {}
+                merged[category] = current_map
+            keys = set(incoming_map)
+            if baseline is not None:
+                keys |= set(base_map)
+            for key in keys:
+                base_value = base_map.get(key, missing)
+                incoming_value = incoming_map.get(key, missing)
+                current_value = current_map.get(key, missing)
+                if baseline is None:
+                    if current_value is missing:
+                        if incoming_value is not missing:
+                            current_map[key] = deepcopy(incoming_value)
+                            memory_changed = True
+                    elif incoming_value is not missing and not same(current_value, incoming_value):
+                        record_conflict(category, key, current_value, incoming_value)
+                    continue
+                if same(incoming_value, base_value):
+                    continue
+                if same(current_value, base_value) or same(current_value, incoming_value):
+                    if incoming_value is missing:
+                        current_map.pop(key, None)
+                    else:
+                        current_map[key] = deepcopy(incoming_value)
+                    memory_changed = True
+                else:
+                    record_conflict(category, key, current_value, incoming_value)
+
+        base_projects_raw = (replica or {}).get("projects", []) if baseline is not None else []
+        if not isinstance(base_projects_raw, list):
+            base_projects_raw = []
+        incoming_projects = incoming_projects if isinstance(incoming_projects, list) else []
+        base_projects = {
+            str(p.get("name") or "").strip().casefold(): p
+            for p in base_projects_raw if isinstance(p, dict) and str(p.get("name") or "").strip()
+        }
+        project_changed = False
+        for incoming_project in incoming_projects:
+            if not isinstance(incoming_project, dict):
+                continue
+            name = str(incoming_project.get("name") or "").strip()[:100]
+            if not name:
+                continue
+            slug = name.casefold()
+            base_project = base_projects.get(slug) or {}
+            current_project = get_project(name) or {}
+            list_updates = {}
+            for field in ("decisions", "blockers", "next_steps", "notes"):
+                before = base_project.get(field) or []
+                after = incoming_project.get(field) or []
+                if not isinstance(before, list):
+                    before = []
+                if not isinstance(after, list):
+                    after = []
+                additions = after if baseline is None else [item for item in after if item not in before]
+                if additions:
+                    existing = current_project.get(field) or []
+                    list_updates[field] = [item for item in additions if item not in existing]
+            incoming_status = str(incoming_project.get("status") or "").strip()
+            base_status = str(base_project.get("status") or "").strip()
+            current_status = str(current_project.get("status") or "").strip()
+            status_update = None
+            if incoming_status and (baseline is None or incoming_status != base_status):
+                if not current_project or not current_status or current_status == base_status or current_status == incoming_status:
+                    status_update = incoming_status
+                else:
+                    record_conflict(
+                        "projects", f"{slug}.status",
+                        {"value": current_status, "provenance": {"source": "user_imported"}},
+                        {"value": incoming_status, "provenance": {"source": "user_imported"}},
+                    )
+            if not current_project or status_update or any(list_updates.values()):
+                update_project(
+                    name, status=status_update,
+                    decisions=list_updates.get("decisions"), blockers=list_updates.get("blockers"),
+                    next_steps=list_updates.get("next_steps"), notes=list_updates.get("notes"),
+                )
+                project_changed = True
+
+        if memory_changed:
+            save_memory(merged)
+        canonical_memory = load_memory()
+        canonical_projects = list_projects()
+        self.state.save_memory_replica_snapshot(device_id, {
+            "memory": canonical_memory,
+            "projects": canonical_projects,
+        })
+        return {
+            "ok": True,
+            "device_id": device_id,
+            "memory": canonical_memory,
+            "projects": canonical_projects,
+            "changed": bool(memory_changed or project_changed),
+        }
 
     def _merge_memory(self, desk: dict, acked: int) -> None:
         """The desk's memory is the base; what the cloud learnt since the desk last
