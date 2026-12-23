@@ -31,11 +31,21 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up Python
+        id: setup-python
         uses: actions/setup-python@v5
         with:
           python-version: "3.13"
           cache: pip
           cache-dependency-path: requirements.txt
+
+      - name: Restore macOS PyInstaller build cache
+        id: macos-build-cache
+        uses: actions/cache@v4
+        with:
+          path: installer_macos/build/work
+          key: jarvis-macos-pyinstaller-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-python.outputs.python-version }}-${{ hashFiles('requirements.txt', 'installer_macos/build.sh') }}-${{ github.sha }}
+          restore-keys: |
+            jarvis-macos-pyinstaller-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-python.outputs.python-version }}-${{ hashFiles('requirements.txt', 'installer_macos/build.sh') }}-
 
       - name: Install native audio dependency
         run: brew install portaudio

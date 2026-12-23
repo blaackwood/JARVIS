@@ -12,7 +12,7 @@ ZIP="$OUT/JARVIS-$VERSION-macOS-$ARCH.zip"
 
 case "$ARCH" in arm64|x86_64) ;; *) echo "Use arm64 or x86_64." >&2; exit 2;; esac
 for tool in python3 brew iconutil hdiutil; do command -v "$tool" >/dev/null || { echo "$tool is required." >&2; exit 2; }; done
-mkdir -p "$B" "$OUT"; rm -rf "$DIST" "$WORK" "$STAGING" "$TASK_DIST" "$B/JARVIS.spec" "$B/JARVIS-Tasks.spec"
+mkdir -p "$B" "$OUT"; rm -rf "$DIST" "$STAGING" "$TASK_DIST" "$B/JARVIS.spec" "$B/JARVIS-Tasks.spec"
 rm -f "$DMG" "$DMG.sha256" "$ZIP" "$ZIP.sha256"
 CODE_VERSION="$(sed -nE 's/^APP_VERSION = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' "$ROOT/core/version.py")"
 [[ -n "$CODE_VERSION" && "$VERSION" == "$CODE_VERSION" ]] || { echo "JARVIS_VERSION ($VERSION) does not match core/version.py ($CODE_VERSION)." >&2; exit 1; }
@@ -29,6 +29,52 @@ if [[ "${JARVIS_BUILD_DEPS_READY:-0}" != "1" ]]; then
 else
   echo "Using the verified Python build environment prepared by CI."
 fi
+
+# Restore timestamps for unchanged tracked inputs so PyInstaller can reuse
+# its Analysis cache across ephemeral GitHub runners.
+python3 - "$ROOT" "$WORK/jarvis-source-mtimes.json" <<'PYTHON'
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+manifest_path = Path(sys.argv[2])
+try:
+    previous = json.loads(manifest_path.read_text(encoding="utf-8"))
+except (OSError, ValueError, TypeError):
+    previous = {}
+
+tracked = subprocess.run(
+    ["git", "ls-files", "-z"], cwd=root, check=True, stdout=subprocess.PIPE
+).stdout.split(b"\0")
+current = {}
+restored = 0
+for raw_name in tracked:
+    if not raw_name:
+        continue
+    name = os.fsdecode(raw_name)
+    path = root / name
+    if not path.is_file() or path.is_symlink():
+        continue
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    old = previous.get(name)
+    stat = path.stat()
+    if isinstance(old, dict) and old.get("sha256") == digest:
+        try:
+            os.utime(path, ns=(stat.st_atime_ns, int(old["mtime_ns"])))
+            stat = path.stat()
+            restored += 1
+        except (OSError, KeyError, TypeError, ValueError):
+            pass
+    current[name] = {"sha256": digest, "mtime_ns": stat.st_mtime_ns}
+
+manifest_path.parent.mkdir(parents=True, exist_ok=True)
+manifest_path.write_text(json.dumps(current, sort_keys=True), encoding="utf-8")
+print(f"PyInstaller cache: restored stable timestamps for {restored}/{len(current)} unchanged tracked files.")
+PYTHON
 
 # Validate the native Quartz/CoreFoundation bindings and the cross-platform
 # input implementation on the actual macOS build runner (no input permission
@@ -101,7 +147,7 @@ for doc in LICENSE README.md README.pt-BR.md SECURITY.md FEATURES.md SKILLS.md T
 done
 
 echo "Building JARVIS.app ($ARCH)"
-python3 -m PyInstaller --noconfirm --clean --onedir --windowed \
+python3 -m PyInstaller --noconfirm --onedir --windowed \
   --name JARVIS --distpath "$DIST" --workpath "$WORK/main" --specpath "$B" \
   --icon "$B/JARVIS.icns" --osx-bundle-identifier com.blaackwood.jarvis \
   --target-architecture "$ARCH" \
@@ -115,7 +161,7 @@ python3 -m PyInstaller --noconfirm --clean --onedir --windowed \
 test -d "$APP" || { echo "PyInstaller did not create JARVIS.app." >&2; exit 1; }
 
 echo "Building background task worker ($ARCH)"
-python3 -m PyInstaller --noconfirm --clean --onefile \
+python3 -m PyInstaller --noconfirm --onefile \
   --name JARVIS-Tasks --distpath "$TASK_DIST" --workpath "$WORK/task-worker" --specpath "$B" \
   --target-architecture "$ARCH" --collect-submodules core.tasks \
   --collect-submodules core.intelligence --collect-submodules core.routines \
