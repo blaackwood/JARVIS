@@ -112,6 +112,7 @@ def test_observe_action_passes_perception_options_and_marks_external_data_untrus
         "include_screen_text": True,
         "include_visual": True,
         "entity_domain": "light",
+        "include_startup": False,
     }
     assert "<<<UNTRUSTED source=perception-screen>>>" in result
     assert "<<<UNTRUSTED source=perception-visual>>>" in result
@@ -2305,6 +2306,7 @@ def test_mission_observe_unifies_environment_sources_as_untrusted_data(monkeypat
         "include_screen_text": False,
         "include_visual": False,
         "entity_domain": "light",
+        "include_startup": False,
     }
     assert "browser.exe" in result
     assert "light.office" in result
