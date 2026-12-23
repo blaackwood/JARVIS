@@ -2510,13 +2510,13 @@ class JarvisLive:
                 "high":   types.MediaResolution.MEDIA_RESOLUTION_HIGH,
             }[res]
 
-        # Gemini Live 1 uses a named thinking level; the native-audio fallback
-        # still uses the legacy token budget. Keep the setting model-aware.
+        # BidiGenerateContent requires uppercase thinking levels for Gemini Live 1.
+        # The 2.5 Native Audio fallback still uses its legacy token budget.
         if get_thinking_enabled():
-            if "gemini-live-1" in LIVE_MODEL:
-                out["thinking_config"] = types.ThinkingConfig(thinking_level="high")
-            else:
+            if "gemini-2.5-flash-native-audio" in LIVE_MODEL:
                 out["thinking_config"] = types.ThinkingConfig(thinking_budget=-1)
+            else:
+                out["thinking_config"] = types.ThinkingConfig(thinking_level="HIGH")
 
         return out
 
@@ -4842,9 +4842,11 @@ class JarvisLive:
                     tg.create_task(self._send_realtime())
                     tg.create_task(self._listen_audio())
                     tg.create_task(self._receive_audio())
-                    # Use the stable blocking PortAudio writer for speech output.
-                    # Keep the sample-clocked player available for future validation.
-                    tg.create_task(self._play_audio_legacy())
+                    # The sample-clocked consumer is required for FIFO control
+                    # items (CaptionMark and LessonMark) emitted by Live transcripts
+                    # and visual lessons. The legacy bytearray writer cannot consume
+                    # those markers and terminates the Live TaskGroup on playback.
+                    tg.create_task(self._play_audio())
                     tg.create_task(self._run_system_monitor())
                     if self._routines is None:
                         # Routines did not load: the fixed schedules they replaced.
