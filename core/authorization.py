@@ -23,6 +23,7 @@ _LOCK = threading.RLock()
 DEFAULT_POLICY = {
     "version": 1,
     "mode": "observer",
+    "explicit_rules": [],
     "classes": {
         "read_only": "allow",
         "reversible_change": "allow",
@@ -64,13 +65,27 @@ def _read_policy() -> dict:
             for key, value in classes.items():
                 if key in clean and value in ("allow", "confirm", "deny"):
                     clean[key] = value
+            explicit_rules = data.get("explicit_rules", [])
+            if not isinstance(explicit_rules, list):
+                explicit_rules = []
+            explicit_rules = sorted({
+                str(key) for key in explicit_rules if str(key) in clean
+            })
+            # Older policy files stored defaults and user choices identically.
+            # A legacy "allow" for recurring automation is therefore not
+            # considered explicit consent and is tightened on first read.
+            if "persistent_automation" not in explicit_rules:
+                clean["persistent_automation"] = "confirm"
             mode = data.get("mode", "observer")
             # Migrate the former single-mode policy without increasing privilege.
             if mode == "autonomous_balanced":
                 mode = "autonomous"
             if mode not in {"observer", "assisted", "autonomous", "full_access"}:
                 mode = "observer"
-            return {"version": 1, "mode": mode, "classes": clean}
+            return {
+                "version": 1, "mode": mode, "classes": clean,
+                "explicit_rules": explicit_rules,
+            }
         except (OSError, ValueError, TypeError):
             return json.loads(json.dumps(DEFAULT_POLICY))
 
@@ -106,6 +121,9 @@ def set_rule(action_class: str, decision: str) -> dict:
     with _LOCK:
         policy = _read_policy()
         policy["classes"][action_class] = decision
+        explicit_rules = set(policy.get("explicit_rules") or [])
+        explicit_rules.add(action_class)
+        policy["explicit_rules"] = sorted(explicit_rules)
         _POLICY_PATH.parent.mkdir(parents=True, exist_ok=True)
         tmp = _POLICY_PATH.with_suffix(".tmp")
         tmp.write_text(json.dumps(policy, ensure_ascii=False, indent=2) + "\n",

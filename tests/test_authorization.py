@@ -32,6 +32,24 @@ class AuthorizationPolicyTests(unittest.TestCase):
         self.assertEqual(policy["security_bypass"], "deny")
         self.assertEqual(policy["credential_exposure"], "deny")
 
+    def test_legacy_automation_allow_is_not_treated_as_explicit_consent(self):
+        self.policy_path.write_text(json.dumps({
+            "version": 1,
+            "mode": "observer",
+            "classes": {"persistent_automation": "allow"},
+        }), encoding="utf-8")
+
+        policy = authorization.get_policy()
+
+        self.assertEqual(policy["classes"]["persistent_automation"], "confirm")
+        self.assertNotIn("persistent_automation", policy["explicit_rules"])
+
+    def test_explicit_automation_allow_survives_policy_reload(self):
+        authorization.set_rule("persistent_automation", "allow")
+        policy = authorization.get_policy()
+        self.assertEqual(policy["classes"]["persistent_automation"], "allow")
+        self.assertIn("persistent_automation", policy["explicit_rules"])
+
     def test_policy_change_persists_and_is_audited(self):
         authorization.set_rule("read_only", "confirm")
         self.assertEqual(authorization.get_policy()["classes"]["read_only"], "confirm")
