@@ -288,12 +288,23 @@ def create_file(path: str, name: str = "", content: str = "") -> str:
         previous = None
         if existed:
             try:
-                previous = target.read_text(encoding="utf-8", errors="ignore")
-            except Exception:
-                previous = None
+                if not target.is_file() or target.stat().st_size > _UNDO_CONTENT_LIMIT:
+                    return "The existing file is too large or not a regular file; refusing to overwrite it without a recoverable snapshot."
+                previous = target.read_text(encoding="utf-8")
+            except (OSError, UnicodeError):
+                return "The existing file is not readable UTF-8 text; refusing to overwrite it."
         target.write_text(content, encoding="utf-8")
-        push_undo(f"created {target.name}",
-                  _undo_write(target, previous) if existed else _undo_create(target))
+        if existed:
+            push_undo(
+                f"created {target.name}", _undo_write(target, previous),
+                durable={"kind": "restore_file", "path": str(target),
+                         "before_exists": True, "before_text": previous},
+            )
+        else:
+            push_undo(
+                f"created {target.name}", _undo_create(target),
+                durable={"kind": "remove_created", "path": str(target)},
+            )
         return f"File created: {target.name}"
     except Exception as e:
         return f"Could not create file: {e}"
@@ -311,7 +322,10 @@ def create_folder(path: str, name: str = "") -> str:
         # that was already there is not a change, and undoing it would delete a
         # directory the user has had for years.
         if not already:
-            push_undo(f"created folder {target.name}", _undo_create(target))
+            push_undo(
+                f"created folder {target.name}", _undo_create(target),
+                durable={"kind": "remove_created", "path": str(target)},
+            )
         return f"Folder created: {target.name}"
     except Exception as e:
         return f"Could not create folder: {e}"
@@ -355,6 +369,8 @@ def move_file(path: str, name: str = "", destination: str = "") -> str:
 
         if not src.exists():
             return f"Source not found: {src.name}"
+        if src.is_symlink():
+            return "Symbolic links are not moved automatically; no change was made."
         if dst is None:
             return "No destination specified."
         if not _is_safe_path(src):
@@ -365,11 +381,18 @@ def move_file(path: str, name: str = "", destination: str = "") -> str:
         if dst.is_dir():
             dst = dst / src.name
 
+        if dst.exists():
+            return f"Destination already exists: {dst.name}; no file was overwritten."
         dst.parent.mkdir(parents=True, exist_ok=True)
         origin = src.resolve()
         shutil.move(str(src), str(dst))
-        push_undo(f"moved {origin.name} to {dst.parent.name}/",
-                  _undo_move(origin, dst.resolve()))
+        moved_to = dst.resolve()
+        push_undo(
+            f"moved {origin.name} to {dst.parent.name}/",
+            _undo_move(origin, moved_to),
+            durable={"kind": "move_back", "source": str(origin),
+                     "moved": str(moved_to)},
+        )
         return f"Moved: {src.name} → {dst.parent.name}/"
 
     except Exception as e:
@@ -384,6 +407,8 @@ def copy_file(path: str, name: str = "", destination: str = "") -> str:
 
         if not src.exists():
             return f"Source not found: {src.name}"
+        if src.is_symlink():
+            return "Symbolic links are not copied automatically; no change was made."
         if dst is None:
             return "No destination specified."
         if not _is_safe_path(src):
@@ -394,6 +419,8 @@ def copy_file(path: str, name: str = "", destination: str = "") -> str:
         if dst.is_dir():
             dst = dst / src.name
 
+        if dst.exists():
+            return f"Destination already exists: {dst.name}; no file was overwritten."
         dst.parent.mkdir(parents=True, exist_ok=True)
 
         if src.is_dir():
@@ -411,7 +438,10 @@ def copy_file(path: str, name: str = "", destination: str = "") -> str:
             else:
                 _copy.unlink()
             return f"Removed the copy in {_copy.parent.name}/."
-        push_undo(f"copied {src.name} to {dst.parent.name}/", _undo_copy)
+        push_undo(
+            f"copied {src.name} to {dst.parent.name}/", _undo_copy,
+            durable={"kind": "remove_copy", "path": str(_copy)},
+        )
 
         return f"Copied: {src.name} → {dst.parent.name}/"
 
@@ -427,6 +457,8 @@ def rename_file(path: str, name: str = "", new_name: str = "") -> str:
             return f"Access denied: {target}"
         if not target.exists():
             return f"Not found: {target.name}"
+        if target.is_symlink():
+            return "Symbolic links are not renamed automatically; no change was made."
         if not new_name:
             return "No new name provided."
 
@@ -436,8 +468,13 @@ def rename_file(path: str, name: str = "", new_name: str = "") -> str:
 
         old_path = target.resolve()
         target.rename(new_path)
-        push_undo(f"renamed {old_path.name} to {new_name}",
-                  _undo_move(old_path, new_path.resolve()))
+        moved_to = new_path.resolve()
+        push_undo(
+            f"renamed {old_path.name} to {new_name}",
+            _undo_move(old_path, moved_to),
+            durable={"kind": "move_back", "source": str(old_path),
+                     "moved": str(moved_to)},
+        )
         return f"Renamed: {target.name} → {new_name}"
 
     except Exception as e:
@@ -473,30 +510,29 @@ def write_file(path: str, name: str = "", content: str = "",
             return f"Access denied: {target}"
         target.parent.mkdir(parents=True, exist_ok=True)
 
-        # Snapshot before writing. None means "did not exist", which is a
-        # different undo (delete it) from "existed and had this in it".
+        # A persisted before-image makes text writes reversible across
+        # restarts. Refuse to overwrite existing binary/large files rather than
+        # silently perform a change that cannot be safely undone.
+        existed = target.exists()
         previous: str | None = None
-        undoable = True
-        if target.exists():
+        if existed:
             try:
-                if target.stat().st_size > _UNDO_CONTENT_LIMIT:
-                    undoable = False       # too large to hold in memory
-                else:
-                    previous = target.read_text(encoding="utf-8", errors="ignore")
-            except Exception:
-                undoable = False           # binary, locked, unreadable
-
+                if not target.is_file() or target.stat().st_size > _UNDO_CONTENT_LIMIT:
+                    return "The existing file is too large or not a regular file; refusing to write without a recoverable snapshot."
+                previous = target.read_text(encoding="utf-8")
+            except (OSError, UnicodeError):
+                return "The existing file is not readable UTF-8 text; refusing to write."
         mode = "a" if append else "w"
         with open(target, mode, encoding="utf-8") as f:
             f.write(content)
 
         action = "Appended to" if append else "Written to"
-        if undoable:
-            push_undo(f"wrote to {target.name}", _undo_write(target, previous))
-            return f"{action}: {target.name}"
-        return (f"{action}: {target.name}. "
-                f"(Too large to keep a copy of the old contents, so this one "
-                f"cannot be undone.)")
+        push_undo(
+            f"wrote to {target.name}", _undo_write(target, previous),
+            durable={"kind": "restore_file", "path": str(target),
+                     "before_exists": existed, "before_text": previous},
+        )
+        return f"{action}: {target.name}"
     except Exception as e:
         return f"Could not write file: {e}"
 
@@ -604,11 +640,12 @@ def organize_desktop() -> str:
     desktop = _get_desktop()
     moved, skipped = [], []
     journal: list[tuple[Path, Path]] = []   # (where it was, where it went)
+    created_dirs: list[Path] = []
 
     try:
         for item in desktop.iterdir():
             # Leave folders, hidden files and organize-folders untouched
-            if item.is_dir() or item.name.startswith("."):
+            if item.is_dir() or item.is_symlink() or item.name.startswith("."):
                 continue
             if item.name in {k for k in type_map}:
                 continue
@@ -620,7 +657,9 @@ def organize_desktop() -> str:
                     target_dir = desktop / folder
                     break
 
-            target_dir.mkdir(exist_ok=True)
+            if not target_dir.exists():
+                target_dir.mkdir()
+                created_dirs.append(target_dir.resolve())
             new_path = target_dir / item.name
 
             if new_path.exists():
@@ -647,16 +686,26 @@ def organize_desktop() -> str:
                             restored += 1
                     except Exception as e:
                         print(f"[file] undo organize: {moved_to.name}: {e}")
-                # Clear away the folders we created, but only while they are
-                # empty — anything the user put in since stays.
-                for folder in {m.parent for _o, m in entries}:
+                # Clear away only the folders this operation created;
+                # pre-existing user folders are never removed by an undo.
+                for folder in tuple(created_dirs):
                     try:
                         if folder.exists() and folder.is_dir() and not any(folder.iterdir()):
                             folder.rmdir()
                     except Exception:
                         pass
                 return f"{restored} file(s) put back on the desktop."
-            push_undo(f"organized the desktop ({len(journal)} files)", _undo_organize)
+            push_undo(
+                f"organized the desktop ({len(journal)} files)", _undo_organize,
+                durable={
+                    "kind": "move_many_back",
+                    "entries": [
+                        {"source": str(origin), "moved": str(moved_to)}
+                        for origin, moved_to in journal
+                    ],
+                    "created_dirs": [str(path) for path in created_dirs],
+                },
+            )
 
         result = f"Desktop organized: {len(moved)} files moved."
         if moved:

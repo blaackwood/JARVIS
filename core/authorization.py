@@ -193,6 +193,9 @@ def classify_action(tool_name: str, parameters: dict | None = None) -> str:
     params = parameters or {}
     action = str(params.get("action") or "").lower().replace("-", "_").replace(" ", "_")
 
+    if name == "action_history":
+        return "read_only"
+
     if name == "desktop_access":
         if action == "status":
             return "read_only"

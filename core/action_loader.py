@@ -29,6 +29,7 @@ import importlib.util
 import inspect
 import re
 import sys
+import time
 import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -162,6 +163,33 @@ class ActionRegistry:
 
     # -- called by main.py from _execute_tool --
     def run(self, name: str, parameters: dict, ctx: dict | None = None) -> str:
+        started = time.perf_counter()
+        action_id = ""
+        try:
+            from core.action_journal import start_action, finish_action, classify_result
+            action_id = start_action(name, parameters)
+        except Exception:
+            pass
+        try:
+            result = self._run_impl(name, parameters, ctx)
+            if action_id:
+                try:
+                    from core.action_journal import finish_action
+                    status = classify_result(result)
+                    finish_action(action_id, status, (time.perf_counter() - started) * 1000)
+                except Exception:
+                    pass
+            return result
+        except Exception:
+            if action_id:
+                try:
+                    from core.action_journal import finish_action
+                    finish_action(action_id, "exception", (time.perf_counter() - started) * 1000)
+                except Exception:
+                    pass
+            raise
+
+    def _run_impl(self, name: str, parameters: dict, ctx: dict | None = None) -> str:
         rec = self._actions.get(name)
         if rec is None or not rec.valid:
             return f"Action '{name}' is not available."

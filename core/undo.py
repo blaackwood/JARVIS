@@ -1,79 +1,332 @@
+"""Shared undo stack with guarded, restart-safe recovery for file operations.
+
+Handlers still own the meaning of an inverse operation. Closures remain the
+fast in-session path; selected file operations may additionally provide a
+small serializable descriptor so the undo survives an application restart.
+
+A persistent undo is executed only when the affected item still matches the
+post-action fingerprint. If the user or another application has changed it,
+JARVIS refuses to overwrite or delete that newer state.
 """
-core/undo.py — one shared undo stack for every action that changes state.
-
-WHY THIS EXISTS
-    A voice assistant misunderstands. When it does, "sorry" is not a remedy —
-    the file is already in another folder and the brightness is already at 10%.
-    Before this module the only recovery was to fix it by hand.
-
-    The alternative — asking "are you sure?" before everything — is worse. Every
-    confirmation is a round trip to the model and back, and an assistant that
-    checks with you before turning the volume down is one you stop talking to.
-
-    So: act immediately, remember how to reverse it, and let the user say
-    "undo". Confirmation is then reserved for the handful of actions that
-    genuinely cannot be reversed (see core/confirm.py).
-
-HOW AN ACTION OPTS IN
-    Actions do not have to know anything about this file's internals. They
-    capture the "before" state and hand back a zero-argument callable:
-
-        from core.undo import push_undo
-        old = volume_get()
-        volume_set(new)
-        push_undo(f"volume → {new}%", lambda: volume_set(old))
-
-    Only the action itself can know that the reverse of "move A to B" is "move
-    B to A", which is why this cannot be fully centralised. What IS central is
-    the stack, the ordering, the thread safety and the tool the model calls.
-
-COST
-    Pushing is a list append behind a lock: microseconds. Nothing in here runs
-    until the user actually asks to undo something. This module cannot make the
-    assistant slower.
-"""
-
 from __future__ import annotations
 
+import hashlib
+import json
+import os
+import shutil
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Callable
 
-# How many reversible operations we keep. Ten is roughly "this conversation":
-# far enough back to catch a mistake you noticed a few commands later, short
-# enough that a closure holding a file's old contents cannot pile up in RAM.
+from core.app_paths import app_data_dir
+
 MAX_DEPTH = 10
+MAX_FINGERPRINT_ENTRIES = 3000
+MAX_HASH_BYTES = 5 * 1024 * 1024
+
+_STORE_DIR = app_data_dir() / "memory" / "undo"
+_STATE_PATH = _STORE_DIR / "stack.json"
+_BACKUP_DIR = _STORE_DIR / "snapshots"
 
 
 @dataclass
 class _Entry:
-    label:   str                    # human sentence, spoken back to the user
-    undo:    Callable[[], str]      # returns a short result string
-    at:      float = field(default_factory=time.monotonic)
+    label: str
+    undo: Callable[[], str] | None = None
+    descriptor: dict | None = None
+    at: float = field(default_factory=time.time)
 
 
 _stack: list[_Entry] = []
-_lock = threading.Lock()
+_lock = threading.RLock()
 
 
-def push_undo(label: str, undo_fn: Callable[[], str]) -> None:
-    """Record that `label` just happened and `undo_fn()` reverses it.
+def _safe_path(raw: str | Path) -> Path | None:
+    try:
+        target = Path(raw).expanduser().resolve(strict=False)
+        home = Path.home().resolve()
+        if target == home or target.is_relative_to(home):
+            return target
+        # Full filesystem undo is allowed only while the original broad grant
+        # remains active. A persisted descriptor cannot grant itself access.
+        from core.desktop_access import is_granted
+        if is_granted("filesystem"):
+            return target
+    except Exception:
+        return None
+    return None
 
-    Called from action handlers, which run in executor threads — hence the
-    lock. Never raises: a broken undo registration must not take down the
-    action that actually succeeded."""
+
+def _fingerprint(path: str | Path) -> dict | None:
+    target = Path(path)
+    try:
+        if target.is_symlink():
+            return None
+        if not target.exists():
+            return {"exists": False}
+        if target.is_file():
+            stat = target.stat()
+            result = {
+                "exists": True, "kind": "file",
+                "size": int(stat.st_size), "mtime_ns": int(stat.st_mtime_ns),
+            }
+            if stat.st_size <= MAX_HASH_BYTES:
+                digest = hashlib.sha256()
+                with target.open("rb") as stream:
+                    for chunk in iter(lambda: stream.read(128 * 1024), b""):
+                        digest.update(chunk)
+                result["sha256"] = digest.hexdigest()
+            return result
+        if target.is_dir():
+            digest = hashlib.sha256()
+            entries = 0
+            total_bytes = 0
+            for root, dirs, files in os.walk(target, followlinks=False):
+                dirs[:] = sorted(d for d in dirs
+                                 if not (Path(root) / d).is_symlink())
+                for name in sorted(dirs + files):
+                    child = Path(root) / name
+                    if child.is_symlink():
+                        return None
+                    stat = child.stat()
+                    rel = child.relative_to(target).as_posix()
+                    kind = "d" if child.is_dir() else "f"
+                    item = f"{kind}|{rel}|{stat.st_size}|{stat.st_mtime_ns}\n"
+                    digest.update(item.encode("utf-8", "surrogatepass"))
+                    entries += 1
+                    total_bytes += int(stat.st_size) if child.is_file() else 0
+                    if entries > MAX_FINGERPRINT_ENTRIES:
+                        return None
+            stat = target.stat()
+            return {
+                "exists": True, "kind": "directory",
+                "entries": entries, "size": total_bytes,
+                "mtime_ns": int(stat.st_mtime_ns),
+                "tree_sha256": digest.hexdigest(),
+            }
+        return None
+    except (OSError, ValueError):
+        return None
+
+
+def _matches(path: Path, expected: dict | None) -> bool:
+    current = _fingerprint(path)
+    return bool(current is not None and expected is not None and current == expected)
+
+
+def _backup_path(name: str) -> Path | None:
+    value = str(name or "")
+    if not value or Path(value).name != value or not value.endswith(".bak"):
+        return None
+    try:
+        root = _BACKUP_DIR.resolve()
+        target = (_BACKUP_DIR / value).resolve(strict=False)
+        return target if target.parent == root else None
+    except Exception:
+        return None
+
+
+def _remove_backup(descriptor: dict | None) -> None:
+    if not isinstance(descriptor, dict):
+        return
+    backup = _backup_path(descriptor.get("backup_name", ""))
+    if backup is not None:
+        try:
+            backup.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _prepare_descriptor(raw: dict | None) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    desc = dict(raw)
+    kind = str(desc.get("kind") or "")
+
+    if kind in {"remove_created", "remove_copy"}:
+        path = _safe_path(desc.get("path", ""))
+        if path is None:
+            return None
+        fingerprint = _fingerprint(path)
+        if not fingerprint or not fingerprint.get("exists"):
+            return None
+        desc = {"kind": kind, "path": str(path), "fingerprint": fingerprint}
+        return desc
+
+    if kind == "move_back":
+        source = _safe_path(desc.get("source", ""))
+        moved = _safe_path(desc.get("moved", ""))
+        if source is None or moved is None or source == moved:
+            return None
+        fingerprint = _fingerprint(moved)
+        if not fingerprint or not fingerprint.get("exists"):
+            return None
+        desc = {
+            "kind": kind, "source": str(source), "moved": str(moved),
+            "fingerprint": fingerprint,
+        }
+        return desc
+
+    if kind == "restore_file":
+        target = _safe_path(desc.get("path", ""))
+        if target is None or (target.exists() and not target.is_file()):
+            return None
+        fingerprint = _fingerprint(target)
+        if not fingerprint or not fingerprint.get("exists"):
+            return None
+        before_exists = bool(desc.get("before_exists"))
+        prepared = {
+            "kind": kind, "path": str(target),
+            "before_exists": before_exists,
+            "after_fingerprint": fingerprint,
+        }
+        if before_exists:
+            before_text = desc.get("before_text")
+            if not isinstance(before_text, str):
+                return None
+            _BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+            backup_name = uuid.uuid4().hex + ".bak"
+            backup = _BACKUP_DIR / backup_name
+            data = before_text.encode("utf-8")
+            backup.write_bytes(data)
+            prepared["backup_name"] = backup_name
+            prepared["before_sha256"] = hashlib.sha256(data).hexdigest()
+        return prepared
+
+    if kind == "move_many_back":
+        entries = desc.get("entries")
+        if not isinstance(entries, list) or not entries or len(entries) > 1000:
+            return None
+        prepared_entries = []
+        for item in entries:
+            if not isinstance(item, dict):
+                return None
+            source = _safe_path(item.get("source", ""))
+            moved = _safe_path(item.get("moved", ""))
+            if source is None or moved is None or source == moved:
+                return None
+            fingerprint = _fingerprint(moved)
+            if not fingerprint or not fingerprint.get("exists"):
+                return None
+            prepared_entries.append({
+                "source": str(source), "moved": str(moved),
+                "fingerprint": fingerprint,
+            })
+        created_dirs = []
+        for raw_path in desc.get("created_dirs", []):
+            path = _safe_path(raw_path)
+            if path is not None:
+                created_dirs.append(str(path))
+        return {"kind": kind, "entries": prepared_entries,
+                "created_dirs": created_dirs}
+
+    return None
+
+
+def _persist_locked() -> None:
+    """Save only the durable suffix after the newest session-only undo entry."""
+    _STORE_DIR.mkdir(parents=True, exist_ok=True)
+    last_barrier = max(
+        (index for index, entry in enumerate(_stack) if entry.descriptor is None),
+        default=-1,
+    )
+    rows = []
+    for entry in _stack[last_barrier + 1:]:
+        if entry.descriptor is not None:
+            rows.append({
+                "label": entry.label[:120],
+                "at": entry.at,
+                "descriptor": entry.descriptor,
+            })
+    temp = _STATE_PATH.with_suffix(".json.tmp")
+    temp.write_text(json.dumps({"version": 1, "entries": rows[-MAX_DEPTH:]},
+                               ensure_ascii=False, indent=2), encoding="utf-8")
+    with temp.open("rb") as stream:
+        os.fsync(stream.fileno())
+    os.replace(temp, _STATE_PATH)
+
+
+def _load_persistent() -> None:
+    try:
+        raw = json.loads(_STATE_PATH.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict) or raw.get("version") != 1:
+            return
+        rows = raw.get("entries")
+        if not isinstance(rows, list):
+            return
+        loaded = []
+        for row in rows[-MAX_DEPTH:]:
+            if not isinstance(row, dict) or not isinstance(row.get("descriptor"), dict):
+                continue
+            descriptor = row["descriptor"]
+            # Validate paths and the descriptor shape before making it runnable.
+            if _validate_loaded_descriptor(descriptor):
+                loaded.append(_Entry(
+                    label=str(row.get("label") or "previous file change")[:120],
+                    descriptor=descriptor,
+                    at=float(row.get("at") or time.time()),
+                ))
+        _stack.extend(loaded)
+    except (OSError, ValueError, TypeError):
+        return
+
+
+def _validate_loaded_descriptor(desc: dict) -> bool:
+    kind = desc.get("kind")
+    if kind in {"remove_created", "remove_copy"}:
+        return _safe_path(desc.get("path", "")) is not None and isinstance(desc.get("fingerprint"), dict)
+    if kind == "move_back":
+        return (_safe_path(desc.get("source", "")) is not None
+                and _safe_path(desc.get("moved", "")) is not None
+                and isinstance(desc.get("fingerprint"), dict))
+    if kind == "restore_file":
+        if _safe_path(desc.get("path", "")) is None or not isinstance(desc.get("after_fingerprint"), dict):
+            return False
+        if desc.get("before_exists"):
+            return (_backup_path(desc.get("backup_name", "")) is not None
+                    and bool(desc.get("before_sha256")))
+        return True
+    if kind == "move_many_back":
+        entries = desc.get("entries")
+        return (isinstance(entries, list) and 0 < len(entries) <= 1000
+                and all(isinstance(x, dict)
+                        and _safe_path(x.get("source", "")) is not None
+                        and _safe_path(x.get("moved", "")) is not None
+                        and isinstance(x.get("fingerprint"), dict)
+                        for x in entries)
+                and all(_safe_path(x) is not None for x in desc.get("created_dirs", [])))
+    return False
+
+
+def push_undo(label: str, undo_fn: Callable[[], str],
+              *, durable: dict | None = None) -> None:
+    """Register an inverse; selected file actions may persist a safe descriptor.
+
+    An entry without a durable descriptor forms a persistence barrier: after a
+    restart, JARVIS will not pretend an older file undo is still the latest
+    change when a newer in-session operation could not be restored.
+    """
     if not callable(undo_fn):
         return
     try:
+        prepared = _prepare_descriptor(durable) if durable is not None else None
+        if durable is not None and prepared is None:
+            print(f"[Undo] durable inverse unavailable; refusing an unsafe in-memory inverse: {str(label)[:80]}")
+            def _unavailable():
+                return "UNDO_UNAVAILABLE: I could not safely fingerprint this change, so I left it untouched."
+            undo_fn = _unavailable
+        entry = _Entry(label=str(label)[:120], undo=undo_fn, descriptor=prepared)
         with _lock:
-            _stack.append(_Entry(label=str(label)[:120], undo=undo_fn))
-            # Drop the oldest rather than refusing the newest: the recent past
-            # is what people ask to undo.
+            _stack.append(entry)
             while len(_stack) > MAX_DEPTH:
-                _stack.pop(0)
-    except Exception as e:                                  # pragma: no cover
-        print(f"[Undo] push failed: {e}")
+                removed = _stack.pop(0)
+                _remove_backup(removed.descriptor)
+            _persist_locked()
+    except Exception as exc:
+        print(f"[Undo] push failed: {exc}")
 
 
 def can_undo() -> bool:
@@ -82,40 +335,159 @@ def can_undo() -> bool:
 
 
 def peek() -> str:
-    """Label of the operation that `undo_last()` would reverse, or ''."""
     with _lock:
         return _stack[-1].label if _stack else ""
 
 
 def history() -> list[str]:
-    """Most recent first — used by the UI panel and the `undo` tool's list mode."""
     with _lock:
-        return [e.label for e in reversed(_stack)]
+        return [entry.label for entry in reversed(_stack)]
+
+
+def _run_descriptor(desc: dict) -> str:
+    kind = desc.get("kind")
+
+    if kind in {"remove_created", "remove_copy"}:
+        target = _safe_path(desc.get("path", ""))
+        if target is None:
+            return "Undo blocked: the original filesystem permission is no longer active."
+        if not target.exists():
+            return f"'{target.name}' is already gone."
+        if not _matches(target, desc.get("fingerprint")):
+            return f"'{target.name}' changed after the operation; leaving it untouched."
+        if target.is_dir():
+            if kind == "remove_created" and any(target.iterdir()):
+                return f"'{target.name}' is no longer empty; leaving it untouched."
+            if kind == "remove_copy":
+                shutil.rmtree(target)
+            else:
+                target.rmdir()
+        else:
+            target.unlink()
+        return f"Removed '{target.name}'."
+
+    if kind == "move_back":
+        source = _safe_path(desc.get("source", ""))
+        moved = _safe_path(desc.get("moved", ""))
+        if source is None or moved is None:
+            return "Undo blocked: the original filesystem permission is no longer active."
+        if not moved.exists():
+            return f"'{moved.name}' is no longer at the moved location."
+        if source.exists():
+            return f"'{source.name}' already exists at the original location; no file was overwritten."
+        if not _matches(moved, desc.get("fingerprint")):
+            return f"'{moved.name}' changed after the move; leaving it in place."
+        source.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(moved), str(source))
+        return f"'{source.name}' returned to {source.parent.name}/."
+
+    if kind == "restore_file":
+        target = _safe_path(desc.get("path", ""))
+        if target is None:
+            return "Undo blocked: the original filesystem permission is no longer active."
+        if not target.exists() or not target.is_file():
+            return f"'{target.name}' is no longer a file; nothing was overwritten."
+        if not _matches(target, desc.get("after_fingerprint")):
+            return f"'{target.name}' changed after the write; leaving the newer contents untouched."
+        if desc.get("before_exists"):
+            backup = _backup_path(desc.get("backup_name", ""))
+            if backup is None or not backup.is_file():
+                return "The saved pre-change copy is missing; the current file was left untouched."
+            data = backup.read_bytes()
+            digest = hashlib.sha256(data).hexdigest()
+            if digest != desc.get("before_sha256"):
+                return "The saved pre-change copy failed its integrity check; nothing was overwritten."
+            temporary = target.with_name(target.name + ".jarvis-undo-" + uuid.uuid4().hex)
+            temporary.write_bytes(data)
+            os.replace(temporary, target)
+            return f"Restored the previous contents of '{target.name}'."
+        target.unlink()
+        return f"Removed '{target.name}' — it did not exist before the operation."
+
+    if kind == "move_many_back":
+        restored = 0
+        skipped = 0
+        for item in desc.get("entries", []):
+            source = _safe_path(item.get("source", ""))
+            moved = _safe_path(item.get("moved", ""))
+            if source is None or moved is None or not moved.exists() or source.exists():
+                skipped += 1
+                continue
+            if not _matches(moved, item.get("fingerprint")):
+                skipped += 1
+                continue
+            source.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(moved), str(source))
+            restored += 1
+        for raw in desc.get("created_dirs", []):
+            folder = _safe_path(raw)
+            try:
+                if folder is not None and folder.is_dir() and not any(folder.iterdir()):
+                    folder.rmdir()
+            except OSError:
+                pass
+        return f"{restored} file(s) restored; {skipped} left untouched because they changed or conflicted."
+
+    return "Undo blocked: this stored operation type is not supported."
 
 
 def undo_last() -> str:
-    """Reverse the most recent reversible operation.
-
-    The entry is popped *before* running so a failing undo cannot be retried
-    forever against a world that has already moved on (the file the user is
-    trying to restore may have been deleted by something else since)."""
+    """Reverse the newest tracked action; verify its after-state before changes."""
+    started = time.perf_counter()
     with _lock:
         entry = _stack.pop() if _stack else None
+        if entry is not None:
+            _persist_locked()
+
+    action_id = ""
+    try:
+        from core.action_journal import start_action
+        action_id = start_action(
+            "undo_manager",
+            {"action": "undo", "target": entry.label if entry else "nothing to undo"},
+        )
+    except Exception:
+        pass
 
     if entry is None:
-        return ("There is nothing to undo. I only track things I changed myself — "
-                "files I moved or wrote, and settings I adjusted.")
+        result = ("There is nothing to undo. I only track changes I made myself "
+                  "and have a safe inverse for.")
+    else:
+        try:
+            detail = (_run_descriptor(entry.descriptor) if entry.descriptor is not None
+                      else entry.undo() if entry.undo is not None else "") or ""
+            result = (detail if str(detail).startswith("UNDO_UNAVAILABLE:")
+                      else f"Undone: {entry.label}." + (f" {detail}" if detail else ""))
+        except Exception as exc:
+            result = f"Could not undo '{entry.label}': {exc}"
+        finally:
+            _remove_backup(entry.descriptor)
 
-    try:
-        detail = entry.undo() or ""
-    except Exception as e:
-        return f"Could not undo '{entry.label}': {e}"
-
-    return f"Undone: {entry.label}." + (f" {detail}" if detail else "")
+    if action_id:
+        try:
+            from core.action_journal import finish_action, classify_result
+            finish_action(action_id, classify_result(result),
+                          (time.perf_counter() - started) * 1000)
+        except Exception:
+            pass
+    return result
 
 
 def clear() -> None:
-    """Forget the stack. Called when the app shuts down so closures holding old
-    file contents do not outlive the session."""
+    """Drop in-session closures while retaining restart-safe file undo entries."""
     with _lock:
-        _stack.clear()
+        last_barrier = max(
+            (index for index, entry in enumerate(_stack) if entry.descriptor is None),
+            default=-1,
+        )
+        retained = [entry for entry in _stack[last_barrier + 1:]
+                    if entry.descriptor is not None]
+        _stack[:] = retained[-MAX_DEPTH:]
+        for entry in _stack:
+            # The descriptor is now the source of truth; release captured
+            # in-memory contents/settings closures during shutdown.
+            entry.undo = None
+        _persist_locked()
+
+
+_load_persistent()
