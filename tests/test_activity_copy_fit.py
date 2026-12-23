@@ -203,3 +203,72 @@ class ActivityCopyAndCaptionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NewsAndActivityLayoutTests(unittest.TestCase):
+    def test_news_panel_keeps_activity_visible_alongside_news(self):
+        import sys
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parents[1]
+        if str(root) not in sys.path:
+            sys.path.insert(0, str(root))
+        from visual_novo.live_skin import LiveSkin
+
+        class FakeTextWidget:
+            def __init__(self, text=""):
+                self.text = text
+                self.visible = False
+                self.geometry = None
+                self.raised = False
+
+            def setGeometry(self, *geometry):
+                self.geometry = geometry
+
+            def toPlainText(self):
+                return self.text
+
+            def setPlainText(self, text):
+                self.text = text
+
+            def setHtml(self, html):
+                self.text = html
+
+            def setVisible(self, visible):
+                self.visible = bool(visible)
+
+            def isVisible(self):
+                return self.visible
+
+            def raise_(self):
+                self.raised = True
+
+        stamp, entry = "12:00:00", "JARVIS: atividade continua visível"
+        activity_text = f"{stamp}\\n{entry}"
+        rich_html = "<html><body>Notícias do dia</body></html>"
+        fake = type("FakeLiveSkin", (), {})()
+        fake.width = lambda: 1280
+        fake.height = lambda: 720
+        fake._act_h = lambda height: 220
+        fake.log = [(stamp, entry)]
+        fake.activity_select = FakeTextWidget(activity_text)
+        fake.news_select = FakeTextWidget()
+        fake.tab = "home"
+        fake.panel = {"kind": "NEWS"}
+        fake._panel_last = {"_rich_html": rich_html}
+        fake._news_html_cache = rich_html
+        fake._panel_copy_text = ""
+        fake._act_open = True
+        fake.quiz_card = None
+        fake._media_attached = False
+        fake._workspace_open = False
+        fake._scroll_activity_to_bottom = lambda: None
+
+        LiveSkin._selection_widgets_layout(fake)
+
+        self.assertTrue(fake.activity_select.visible)
+        self.assertTrue(fake.news_select.visible)
+        ax, ay, aw, ah = fake.activity_select.geometry
+        nx, ny, nw, nh = fake.news_select.geometry
+        overlaps = ax < nx + nw and nx < ax + aw and ay < ny + nh and ny < ay + ah
+        self.assertFalse(overlaps, "News and activity surfaces must keep separate columns.")
