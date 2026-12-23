@@ -112,6 +112,7 @@ class ActivityCopyAndCaptionTests(unittest.TestCase):
         fake = type("FakeLiveSkin", (), {})()
         captured = {}
         fake.open_panel = lambda panel: captured.update(panel)
+        fake._interactive_text_html = lambda value: LiveSkin._interactive_text_html(fake, value)
         text = ("Full news article list and briefing text. " * 250).rstrip()
         LiveSkin._text_panel(fake, "NEWS — hoje", text)
         self.assertEqual(captured["_copy_text"], text)
