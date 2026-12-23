@@ -1,4 +1,5 @@
-import { syncMemoryReplica } from "./memory_sync.js";\nconst DAV_ROOT = "/dav";
+import { syncMemoryReplica } from "./memory_sync.js";
+const DAV_ROOT = "/dav";
 const PRINCIPAL = "/dav/principals/jarvis/";
 const HOME = "/dav/calendars/jarvis/";
 const DEFAULT_CALENDAR_ID = "Lembretes";
