@@ -6,6 +6,6 @@ workers_dev = true
 [[d1_databases]]
 binding = "DB"
 database_name = "jarvis-reminders"
-database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+database_id = "cc2ffc34-b795-4344-830a-cacab52c8f7b"
 migrations_dir = "migrations"
 

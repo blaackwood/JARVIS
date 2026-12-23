@@ -1,4 +1,4 @@
-const MAX_SNAPSHOT_BYTES = 1000000;
+const MAX_SNAPSHOT_BYTES = 2000000;
 const DEFAULT_MEMORY = {
   identity: {}, preferences: {}, projects: {}, relationships: {}, wishes: {},
   notes: {}, sessions: [], conflicts: [], monitors: {}
@@ -180,6 +180,97 @@ export function mergeMemorySnapshots(currentSnapshot, baselineSnapshot, incoming
     conflicts_added: memoryResult.conflicts_added
   };
 }
+
+const APP_STATE_SECTIONS = ["settings", "routines", "tasks", "history", "files"];
+function normalizeAppState(raw) {
+  if (!isObject(raw)) throw new Error("Portable app-state snapshot must be an object.");
+  if (Number(raw.version || 0) !== 1) throw new Error("Unsupported portable app-state version.");
+  const result = clone(raw);
+  for (const key of ["settings", "routines", "tasks", "files"]) {
+    if (result[key] === undefined) result[key] = {};
+    if (!isObject(result[key])) throw new Error("Invalid app-state section: " + key);
+  }
+  if (result.history === undefined) result.history = [];
+  if (!Array.isArray(result.history)) throw new Error("Invalid app-state section: history");
+  if (result.conflicts === undefined) result.conflicts = [];
+  if (!Array.isArray(result.conflicts)) throw new Error("Invalid app-state section: conflicts");
+  delete result.captured_at;
+  return result;
+}
+function mergeAppValue(current, baseline, incoming, path, conflicts) {
+  if (same(incoming, baseline)) return clone(current);
+  if (same(current, baseline) || same(current, incoming)) return clone(incoming);
+  if (isObject(current) && isObject(incoming)) {
+    const result = clone(current);
+    const before = isObject(baseline) ? baseline : {};
+    const keys = new Set([...Object.keys(before), ...Object.keys(incoming)]);
+    for (const key of keys) {
+      const value = mergeAppValue(
+        Object.prototype.hasOwnProperty.call(current, key) ? current[key] : undefined,
+        Object.prototype.hasOwnProperty.call(before, key) ? before[key] : undefined,
+        Object.prototype.hasOwnProperty.call(incoming, key) ? incoming[key] : undefined,
+        path + "." + key, conflicts
+      );
+      if (value === undefined) delete result[key];
+      else result[key] = value;
+    }
+    return result;
+  }
+  if (Array.isArray(current) && Array.isArray(incoming)) {
+    return mergeAppendOnly(current, Array.isArray(baseline) ? baseline : null, incoming);
+  }
+  const currentText = JSON.stringify(current === undefined ? "[removed]" : current).slice(0, 500);
+  const incomingText = JSON.stringify(incoming === undefined ? "[removed]" : incoming).slice(0, 500);
+  const fingerprint = path + "|" + currentText + "|" + incomingText;
+  conflicts.push({
+    id: "state-" + hashText(fingerprint),
+    path,
+    current_value: currentText,
+    incoming_value: incomingText,
+    created_at: new Date().toISOString(),
+    status: "pending"
+  });
+  return clone(current);
+}
+export function mergeAppStateSnapshots(currentSnapshot, baselineSnapshot, incomingSnapshot) {
+  if (incomingSnapshot == null) {
+    return {app_state: currentSnapshot == null ? null : clone(currentSnapshot), changed: false, conflicts_added: 0};
+  }
+  const incoming = normalizeAppState(incomingSnapshot);
+  const current = currentSnapshot == null ? null : normalizeAppState(currentSnapshot);
+  const baseline = baselineSnapshot == null ? null : normalizeAppState(baselineSnapshot);
+  if (current === null) return {app_state: incoming, changed: true, conflicts_added: 0};
+  const merged = clone(current);
+  const conflicts = [];
+  for (const section of APP_STATE_SECTIONS) {
+    merged[section] = mergeAppValue(
+      current[section],
+      baseline ? baseline[section] : undefined,
+      incoming[section],
+      section,
+      conflicts
+    );
+  }
+  merged.conflicts = mergeAppendOnly(
+    current.conflicts || [],
+    baseline ? baseline.conflicts || [] : null,
+    incoming.conflicts || []
+  );
+  const beforeIds = new Set(merged.conflicts.map((item) => item?.id));
+  for (const conflict of conflicts) {
+    if (!beforeIds.has(conflict.id)) {
+      merged.conflicts.push(conflict);
+      beforeIds.add(conflict.id);
+    }
+  }
+  merged.conflicts = merged.conflicts.slice(-200);
+  return {
+    app_state: merged,
+    changed: !same(current, merged),
+    conflicts_added: conflicts.length
+  };
+}
+
 export async function syncMemoryReplica(db, body) {
   if (!db || typeof db.prepare !== "function" || typeof db.batch !== "function") {
     throw new Error("D1 memory sync database is unavailable.");
@@ -194,7 +285,7 @@ export async function syncMemoryReplica(db, body) {
   const now = nowSeconds();
   await db.prepare(
     "INSERT OR IGNORE INTO memory_sync_state (id, snapshot_json, updated_at, version) VALUES (1, ?, ?, 0)"
-  ).bind(JSON.stringify({memory: null, projects: []}), now).run();
+  ).bind(JSON.stringify({memory: null, projects: [], app_state: null}), now).run();
 
   // Optimistic transaction: only one concurrent device may publish against a
   // particular canonical version. A stale writer retries from the new version.
@@ -204,16 +295,19 @@ export async function syncMemoryReplica(db, body) {
       db.prepare("SELECT snapshot_json FROM memory_sync_devices WHERE device_id = ?").bind(deviceId).first()
     ]);
     let current = null, baseline = null, currentProjects = [], baselineProjects = [];
+    let currentAppState = null, baselineAppState = null;
     try {
       if (stateRow?.snapshot_json) {
         const doc = JSON.parse(stateRow.snapshot_json);
         current = doc.memory || null;
         currentProjects = Array.isArray(doc.projects) ? doc.projects : [];
+        currentAppState = isObject(doc.app_state) ? doc.app_state : null;
       }
       if (deviceRow?.snapshot_json) {
         const doc = JSON.parse(deviceRow.snapshot_json);
         baseline = doc.memory || null;
         baselineProjects = Array.isArray(doc.projects) ? doc.projects : [];
+        baselineAppState = isObject(doc.app_state) ? doc.app_state : null;
       }
     } catch {
       throw new Error("Stored memory snapshot is invalid; no data was changed.");
@@ -223,7 +317,10 @@ export async function syncMemoryReplica(db, body) {
       current, baseline, body.memory, currentProjects, baselineProjects,
       Array.isArray(body.projects) ? body.projects : []
     );
-    const snapshot = JSON.stringify({memory: result.memory, projects: result.projects});
+    const appStateResult = mergeAppStateSnapshots(currentAppState, baselineAppState, body.app_state);
+    const snapshot = JSON.stringify({
+      memory: result.memory, projects: result.projects, app_state: appStateResult.app_state
+    });
     const stamp = nowSeconds();
     const version = Number(stateRow?.version || 0);
     const writes = await db.batch([
@@ -237,7 +334,11 @@ export async function syncMemoryReplica(db, body) {
     ]);
     const changedRows = Number(writes?.[0]?.meta?.changes || 0);
     if (changedRows === 1) {
-      return {...result, ok: true, device_id: deviceId};
+      return {
+        ...result, app_state: appStateResult.app_state,
+        app_state_conflicts_added: appStateResult.conflicts_added,
+        ok: true, device_id: deviceId
+      };
     }
   }
   throw new Error("Memory changed on another device during sync; retry shortly.");
