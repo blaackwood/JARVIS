@@ -78,3 +78,19 @@ The profile intentionally does not contain the password. The setup links contain
 ## Free-plan notes
 
 Cloudflare Free limits apply. The Worker and D1 data persist between requests, but daily request/query limits are enforced. D1 free limits include 5 million rows read/day, 100,000 rows written/day, and 500 MB maximum per database. Monitor usage in Cloudflare; this is a starter deployment, not an SLA or an uptime guarantee.
+
+
+## Cross-device personal memory
+
+The Worker stores one canonical JARVIS memory snapshot and a last-synced baseline per paired desktop. Apply the new D1 migration and redeploy the Worker:
+
+```powershell
+npx wrangler d1 migrations apply jarvis-reminders --remote
+npm run deploy
+```
+
+On Windows and macOS, open Settings → Plugin Settings → JARVIS cloud link and use the same Worker HTTPS URL and private API token (the value of JARVIS_ADMIN_TOKEN). Each installation creates its own private device ID automatically.
+
+First connect the computer that has the complete memory (usually the Mac). Then connect the other computer. Independent changes are merged; simultaneous edits to the same fact become reviewable memory conflicts. Project notes and decisions are included.
+
+Do not share the API token in chat or commit it to source control.
