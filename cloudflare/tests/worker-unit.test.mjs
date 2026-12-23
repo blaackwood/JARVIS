@@ -1,7 +1,7 @@
 import { mergeMemorySnapshots, mergeAppStateSnapshots, syncMemoryReplica } from "../src/memory_sync.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseTodo, serializeTodo, validId, calendarIdFromPath, resourceInfo, discoveryRootProps, isPrincipalDiscoveryPath, principalProps, principalMissingPropstat, profileXml } from "../src/index.js";
+import { parseTodo, serializeTodo, validId, calendarIdFromPath, resourceInfo, discoveryRootProps, isPrincipalDiscoveryPath, principalProps, principalMissingPropstat, profileXml, bearerOk } from "../src/index.js";
 
 test("parses a timed VTODO and preserves the Brazil timezone", () => {
   const ics = [
@@ -273,4 +273,13 @@ test("memory sync replica writes a canonical snapshot with D1 timestamps", async
   assert.equal(result.device_id, "mac-device-0123456789abcdef");
   assert.equal(typeof result.memory, "object");
   assert.equal(result.app_state.version, 1);
+});
+
+test("Worker API accepts the existing admin token and a separate Windows token", () => {
+  const request = (token) => ({headers: {get: (name) => name === "Authorization" ? ("Bearer " + token) : null}});
+  const env = {JARVIS_ADMIN_TOKEN: "a".repeat(64), JARVIS_WINDOWS_TOKEN: "b".repeat(64)};
+  assert.equal(bearerOk(request("a".repeat(64)), env), true);
+  assert.equal(bearerOk(request("b".repeat(64)), env), true);
+  assert.equal(bearerOk(request("c".repeat(64)), env), false);
+  assert.equal(bearerOk(request("short"), env), false);
 });

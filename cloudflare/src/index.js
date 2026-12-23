@@ -42,10 +42,13 @@ function constantTimeEqual(a, b) {
   }
   return diff === 0;
 }
-function bearerOk(request, env) {
-  const expected = String(env.JARVIS_ADMIN_TOKEN || "");
+export function bearerOk(request, env) {
   const supplied = String(request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
-  return expected.length >= 32 && constantTimeEqual(supplied, expected);
+  const accepted = [
+    env.JARVIS_ADMIN_TOKEN,
+    env.JARVIS_WINDOWS_TOKEN,
+  ].map((value) => String(value || "")).filter((value) => value.length >= 32);
+  return accepted.some((expected) => constantTimeEqual(supplied, expected));
 }
 function basicOk(request, env) {
   const expectedUser = String(env.CALDAV_USERNAME || "jarvis");
