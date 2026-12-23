@@ -69,7 +69,7 @@ function mergeAppendOnly(current, baseline, incoming) {
   const after = Array.isArray(incoming) ? incoming : [];
   const additions = baseline === null ? after : after.filter((item) => !before.some((old) => same(item, old)));
   for (const item of additions) if (!result.some((old) => same(item, old))) result.push(clone(item));
-  return result.slice(-200);
+  return result;
 }
 function mergeConflicts(current, baseline, incoming) {
   const before = new Map((Array.isArray(baseline) ? baseline : []).map((item, i) => [String(item?.id || "raw-" + i), item]));
