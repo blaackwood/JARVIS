@@ -118,8 +118,13 @@ def _test_connection(values=None) -> tuple[bool, str]:
             )
             start_reminder_sync()
             memory_ok, memory_detail = sync_memory_snapshot(values)
-            detail += "\n\nPersonal memory: " + ("synchronized." if memory_ok else memory_detail)
-            return True, detail
+        if memory_ok:
+            from memory.config_manager import save_plugin_config
+            save_plugin_config("cloud_agent", {"memory_sync_enabled": True})
+        detail += "\n\nPersonal memory: " + ("synchronized." if memory_ok else memory_detail)
+        if memory_ok:
+            detail += "\nThis computer is now paired for automatic memory sync."
+        return True, detail
 
         client = _client(values)
         response = client.request("POST", "hello", {}, timeout=12)
@@ -419,7 +424,8 @@ def _sync_loop() -> None:
             from memory.config_manager import get_plugin_enabled
             if get_plugin_enabled("cloud_agent") and _cloud_configured():
                 sync_reminder_states()
-                if _worker_config() or _pair_code():
+                if (get_plugin_config("cloud_agent").get("memory_sync_enabled")
+                        and (_worker_config() or _pair_code())):
                     sync_memory_snapshot()
         except Exception:
             pass
