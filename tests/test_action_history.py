@@ -28,3 +28,10 @@ def test_action_history_returns_only_safe_journal_fields(monkeypatch):
 def test_action_history_rejects_invalid_action_and_limit():
     assert "Unknown action" in action_history.action_history({"action": "delete"})
     assert "integer" in action_history.action_history({"action": "recent", "limit": "many"})
+
+
+def test_mission_commander_can_read_recent_action_history_in_live_and_worker_modes():
+    from core.intelligence.mission_tools import MISSION_ACTIONS, WORKER_ACTIONS
+
+    assert "action_history" in MISSION_ACTIONS
+    assert WORKER_ACTIONS["action_history"] == {"recent"}

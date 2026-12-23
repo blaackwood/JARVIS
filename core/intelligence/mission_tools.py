@@ -22,7 +22,7 @@ from core.tasks.tools import KNOWN as BASE_TOOL_NAMES, TaskTools
 
 
 MISSION_ACTIONS = {
-    "open_app", "screen_perception", "file_controller", "code_helper",
+    "action_history", "open_app", "screen_perception", "file_controller", "code_helper",
     "home_assistant", "mqtt_control", "iot_ecosystem_health", "calendar", "weather_report", "flight_finder", "web_search",
     "youtube_video", "video_player", "show_visual",
     "present_visual_lesson", "highlight_screen_target", "inspect_visual",
@@ -32,6 +32,7 @@ MISSION_ACTIONS = {
 # The detached task worker runs while the HUD is hibernated and cannot show
 # human confirmation prompts. It therefore receives read-only tools only.
 WORKER_ACTIONS = {
+    "action_history": {"recent"},
     "screen_perception": {"inspect"},
     "calendar": {"status", "events"},
     "file_controller": {"list", "read", "find", "largest", "disk_usage", "info"},
