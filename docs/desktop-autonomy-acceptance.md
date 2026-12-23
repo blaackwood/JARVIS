@@ -50,6 +50,8 @@ The CI workflow runs:
 - `tests/test_mission_action_allowlist.py`: live mission desktop/browser tool availability and hibernated-worker exclusion.
 - `tests/test_action_registry_desktop_lifecycle.py`: operation tracking and HUD activity message.
 - `tests/test_windows_desktop_e2e.py`: real Windows UI Automation, native text input, click and visible postcondition in an isolated WinForms test application.
+- `tests/test_windows_mission_e2e.py`: a live MissionTools + ActionRegistry workflow in the real WinForms app, with the Assisted permission gate, typed text, click, fresh screen verification and completion check.
+- `tests/test_core_control_interface_wiring.py`: the Core composition root attaches the live ActionRegistry before the intelligence runtime and forwards startup/system observations through the same path.
 - Existing screen interruption, mission verification, persistent undo, action journal, browser-default, and native macOS input suites.
 
 ## Platform and application limits
