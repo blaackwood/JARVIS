@@ -28,7 +28,7 @@ jobs:
       - name: Validate macOS installer shell syntax
         run: bash -n installer_macos/build.sh
       - name: Test mission, IoT, memory reliability and device safety
-        run: python -m pytest -q tests/test_intelligence_core.py tests/test_screen_perception.py tests/test_screenact_interrupts.py tests/test_mission_screen_verification.py tests/test_action_journal.py tests/test_action_history.py tests/test_undo_persistence.py tests/test_mission_delegation.py tests/test_mission_foreground_handoff.py tests/test_mission_commitments.py tests/test_caldav_calendar.py tests/test_perception_stream.py tests/test_contextual_watches.py tests/test_mqtt_bridge.py tests/test_mqtt_settings.py tests/test_iot_health.py tests/test_iot_simulation_lab.py tests/test_session_resumption_wiring.py tests/test_task_hibernate.py tests/test_task_lifecycle.py tests/test_computer_autonomy.py tests/test_desktop_access.py tests/test_authorization.py tests/test_authorization_live_paths.py tests/test_mission_action_allowlist.py tests/test_perception_startup.py tests/test_startup_scope_routing.py tests/test_core_control_interface_wiring.py tests/test_action_registry_desktop_lifecycle.py tests/test_file_controller_undo_integration.py tests/test_browser_default_detection.py tests/test_desktop_autonomy.py tests/test_screen_confirmation_focus.py tests/test_memory_atomic_storage.py tests/test_memory_continuity.py tests/test_memory_import.py tests/test_memory_provenance.py tests/test_memory_duplicate_audit.py tests/test_memory_conflicts.py tests/test_memory_conflict_ui.py tests/test_memory_health.py tests/test_memory_temporal_validity.py tests/test_gemini_credential_store.py tests/test_cloud_credential_isolation.py tests/test_healthcheck.py tests/test_adaptive_communication.py tests/test_project_memory.py tests/test_semantic_index.py tests/test_task_continuity_prompt.py tests/test_single_visual_skin.py tests/test_starter_tasks.py tests/test_live_model_selection.py tests/test_live_playback_wiring.py tests/test_pcm_clock.py tests/test_windows_action_bundle.py tests/test_updater.py tests/test_delta_updates.py tests/test_native_keyboard_shortcuts.py tests/test_macos_global_input.py
+        run: python -m pytest -q tests/test_intelligence_core.py tests/test_screen_perception.py tests/test_screenact_interrupts.py tests/test_mission_screen_verification.py tests/test_action_journal.py tests/test_action_history.py tests/test_undo_persistence.py tests/test_mission_delegation.py tests/test_mission_foreground_handoff.py tests/test_mission_commitments.py tests/test_caldav_calendar.py tests/test_perception_stream.py tests/test_contextual_watches.py tests/test_mqtt_bridge.py tests/test_mqtt_settings.py tests/test_iot_health.py tests/test_iot_simulation_lab.py tests/test_session_resumption_wiring.py tests/test_task_hibernate.py tests/test_task_lifecycle.py tests/test_computer_autonomy.py tests/test_desktop_access.py tests/test_authorization.py tests/test_authorization_live_paths.py tests/test_mission_action_allowlist.py tests/test_perception_startup.py tests/test_startup_scope_routing.py tests/test_core_control_interface_wiring.py tests/test_action_registry_desktop_lifecycle.py tests/test_file_controller_undo_integration.py tests/test_browser_default_detection.py tests/test_desktop_autonomy.py tests/test_screen_confirmation_focus.py tests/test_memory_atomic_storage.py tests/test_memory_continuity.py tests/test_memory_import.py tests/test_memory_provenance.py tests/test_memory_duplicate_audit.py tests/test_memory_conflicts.py tests/test_memory_conflict_ui.py tests/test_memory_health.py tests/test_memory_temporal_validity.py tests/test_gemini_credential_store.py tests/test_cloud_credential_isolation.py tests/test_cloud_agent_plugin.py tests/test_cloud_memory_sync.py tests/test_activity_copy_fit.py tests/test_healthcheck.py tests/test_adaptive_communication.py tests/test_project_memory.py tests/test_semantic_index.py tests/test_task_continuity_prompt.py tests/test_single_visual_skin.py tests/test_starter_tasks.py tests/test_live_model_selection.py tests/test_live_playback_wiring.py tests/test_pcm_clock.py tests/test_windows_action_bundle.py tests/test_updater.py tests/test_delta_updates.py tests/test_native_keyboard_shortcuts.py tests/test_macos_global_input.py
 
   macos-global-input:
     name: Native macOS input tests (${{ matrix.arch }})
@@ -108,3 +108,22 @@ jobs:
         run: python -m pip install --upgrade pip pytest
       - name: Test delta archive generation, validation and PowerShell helper
         run: python -m pytest -q tests/test_updater.py tests/test_delta_updates.py
+  cloudflare-memory-sync:
+    name: Cloudflare Worker memory sync tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: cloudflare/package-lock.json
+      - name: Install Worker dependencies
+        working-directory: cloudflare
+        run: npm ci
+      - name: Test Worker routes and memory merge behavior
+        working-directory: cloudflare
+        run: npm test
