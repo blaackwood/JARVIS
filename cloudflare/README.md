@@ -91,6 +91,6 @@ npm run deploy
 
 On Windows and macOS, open Settings → Plugin Settings → JARVIS cloud link and use the same Worker HTTPS URL and private API token (the value of JARVIS_ADMIN_TOKEN). Each installation creates its own private device ID automatically.
 
-First connect the computer that has the complete memory (usually the Mac). Then connect the other computer. Independent changes are merged; simultaneous edits to the same fact become reviewable memory conflicts. Project notes and decisions are included.
+Memory sync stays disabled until a successful Test connection on a device. First open JARVIS on the Mac that has the complete memory, enter the shared Worker URL and token, and run Test connection there. This seeds the canonical snapshot. Only after it reports memory synchronized should you enter the same Worker URL and token on Windows and run Test connection there. Independent changes are merged; simultaneous edits to the same fact become reviewable memory conflicts. Project notes and decisions are included.
 
 Do not share the API token in chat or commit it to source control.
