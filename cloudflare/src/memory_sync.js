@@ -1,4 +1,5 @@
 const MAX_SNAPSHOT_BYTES = 2000000;
+const nowSeconds = () => Math.floor(Date.now() / 1000);
 const DEFAULT_MEMORY = {
   identity: {}, preferences: {}, projects: {}, relationships: {}, wishes: {},
   notes: {}, sessions: [], conflicts: [], monitors: {}
