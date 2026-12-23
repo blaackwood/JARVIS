@@ -52,6 +52,7 @@ The CI workflow runs:
 - `tests/test_windows_desktop_e2e.py`: real Windows UI Automation, native text input, click and visible postcondition in an isolated WinForms test application.
 - `tests/test_windows_mission_e2e.py`: a live MissionTools + ActionRegistry workflow in the real WinForms app, with the Assisted permission gate, typed text, click, fresh screen verification and completion check.
 - `tests/test_core_control_interface_wiring.py`: the Core composition root attaches the live ActionRegistry before the intelligence runtime and forwards startup/system observations through the same path.
+- `tests/test_file_controller_undo_integration.py`: create, copy, move, rename and overwrite actions are reversed through the actual file controller after reloading the durable undo stack.
 - Existing screen interruption, mission verification, persistent undo, action journal, browser-default, and native macOS input suites.
 
 ## Platform and application limits
