@@ -234,7 +234,9 @@ def required_scopes(tool_name: str, parameters: dict | None = None) -> tuple[str
         required = []
         if args.get("include_screen") is True or args.get("include_screen_text") is True or args.get("include_visual") is True:
             required.append("screen_observation")
-        if args.get("include_processes") is True or args.get("include_network") is True:
+        if (args.get("include_processes") is True
+                or args.get("include_network") is True
+                or args.get("include_startup") is True):
             required.append("processes")
         if args.get("include_devices") is True:
             required.append("devices")

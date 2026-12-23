@@ -5,6 +5,15 @@ All notable changes to JARVIS are documented here.
 ## [Unreleased]
 
 ### Added
+- A Windows native desktop end-to-end test that launches an isolated WinForms application, locates controls through UI Automation, types and clicks through JARVIS screenact, and verifies the visible postcondition.
+- A desktop-autonomy acceptance map documenting the four modes, permission scopes, execution cycle, security boundaries, undo coverage and platform limitations.
+- Regression coverage for startup-inventory scope routing and the visible desktop-action lifecycle indicator.
+
+### Improved
+- Startup inventory now requests the central `processes` permission scope before the observation action is dispatched.
+- The Windows CI suite now runs native desktop perception/input E2E checks; the core suite also includes browser-default detection.
+
+### Existing additions
 - A privacy-minimal append-only action journal that records tool start, result category and duration without storing passwords, message bodies, form values, file contents or full filesystem paths.
 - A read-only action_history capability so JARVIS can report recent work from its own journal.
 - Restart-safe undo descriptors for supported file creation, copy, move, rename, write and desktop-organization operations, with before-image integrity checks and idempotent recovery after interruption.
