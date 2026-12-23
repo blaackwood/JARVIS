@@ -322,6 +322,7 @@ class CloudAgentPluginTests(unittest.TestCase):
         with (
             patch.object(cloud_agent, "_worker_config", return_value=("https://jarvis.test", "x" * 48)),
             patch.object(cloud_agent, "_worker_request", side_effect=responses) as request,
+            patch.object(cloud_agent, "_worker_config", return_value=("https://jarvis.test", "x" * 48)),
             patch.object(cm, "get_plugin_config", return_value={}),
             patch.object(cm, "save_plugin_config") as save_config,
             patch.object(mm, "load_memory", return_value=local_memory),
