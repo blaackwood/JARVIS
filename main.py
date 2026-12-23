@@ -154,7 +154,7 @@ PROMPT_PATH     = BASE_DIR / "core" / "prompt.txt"
 #
 # It is reassigned on every connect, so a model that runs out of quota is
 # stepped over and the assistant keeps talking instead of failing to start.
-LIVE_MODEL          = "models/gemini-live-1"
+LIVE_MODEL          = "gemini-live-1"
 CHANNELS            = 1
 SEND_SAMPLE_RATE    = 16000 
 RECEIVE_SAMPLE_RATE = 24000
@@ -2517,7 +2517,9 @@ class JarvisLive:
         # way for a future release to behave differently. Set "thinking_enabled"
         # in config/api_keys.json to true to let it reason instead.
         if get_thinking_enabled():
-            out["thinking_config"] = types.ThinkingConfig(thinking_budget=-1)
+            # Gemini Live 1 uses a named thinking level; the legacy
+            # thinking_budget field is rejected by this production model.
+            out["thinking_config"] = types.ThinkingConfig(thinking_level="high")
 
         return out
 

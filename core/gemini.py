@@ -200,13 +200,13 @@ _LADDERS = {
 # survivable — the connect loop drops the tuning and proactive-audio fields and
 # reconnects when the server rejects them.
 LIVE_MODELS = (
-    "models/gemini-live-1",
+    "gemini-live-1",
     "models/gemini-2.5-flash-native-audio-preview-12-2025",
 )
 
 # The Live model to use for one-shot calls. main.py owns the real one; this is
 # only the fallback for when this module is imported without it (tests).
-_LIVE_FALLBACK = "models/gemini-live-1"
+_LIVE_FALLBACK = "gemini-live-1"
 
 # How many one-shot Live sessions may exist at once.
 #
