@@ -60,7 +60,7 @@ def _worker_request(method, path, body=None, values=None):
     response = requests.request(
         str(method).upper(), base + "/" + str(path).lstrip("/"),
         json=body if body is not None else None,
-        headers={"Authorization": "Bearer " + token, "Accept": "application/json"},
+        headers={"Authorization": "Bearer " + token, "Accept": "application/json", "User-Agent": "JARVIS-Desktop/0.4.7"},
         timeout=(5, 15),
     )
     try:

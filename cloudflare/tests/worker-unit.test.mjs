@@ -1,4 +1,4 @@
-import { mergeMemorySnapshots, mergeAppStateSnapshots } from "../src/memory_sync.js";
+import { mergeMemorySnapshots, mergeAppStateSnapshots, syncMemoryReplica } from "../src/memory_sync.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { parseTodo, serializeTodo, validId, calendarIdFromPath, resourceInfo, discoveryRootProps, isPrincipalDiscoveryPath, principalProps, principalMissingPropstat, profileXml } from "../src/index.js";
@@ -240,4 +240,37 @@ test("app-state sync: clients on old protocol do not erase existing cloud state"
   const result = mergeAppStateSnapshots(current, current, undefined);
   assert.deepEqual(result.app_state, current);
   assert.equal(result.changed, false);
+});
+
+
+test("memory sync replica writes a canonical snapshot with D1 timestamps", async () => {
+  const db = {
+    prepare(sql) {
+      return {
+        sql,
+        bind(...args) { this.args = args; return this; },
+        async run() { return { success: true }; },
+        async first() { return null; }
+      };
+    },
+    async batch() {
+      return [{ meta: { changes: 1 } }, { meta: { changes: 1 } }];
+    }
+  };
+  const result = await syncMemoryReplica(db, {
+    device_id: "mac-device-0123456789abcdef",
+    memory: {
+      identity: {}, preferences: {}, projects: {}, relationships: {},
+      wishes: {}, notes: {}, sessions: [], conflicts: [], monitors: {}
+    },
+    projects: [],
+    app_state: {
+      version: 1, settings: {}, routines: { meta: {}, items: {} },
+      tasks: {}, history: [], files: {}, conflicts: []
+    }
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.device_id, "mac-device-0123456789abcdef");
+  assert.equal(typeof result.memory, "object");
+  assert.equal(result.app_state.version, 1);
 });
