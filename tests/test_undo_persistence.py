@@ -207,10 +207,12 @@ def test_directory_fingerprint_detects_same_size_content_replacement(
     child.write_text("alpha", encoding="utf-8")
     before = undo._fingerprint(folder)
     original_mtime = child.stat().st_mtime_ns
+    original_folder_mtime = folder.stat().st_mtime_ns
 
     child.write_text("bravo", encoding="utf-8")
     import os
     os.utime(child, ns=(original_mtime, original_mtime))
+    os.utime(folder, ns=(original_folder_mtime, original_folder_mtime))
 
     assert not undo._matches(folder, before)
 
