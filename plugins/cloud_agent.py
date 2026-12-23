@@ -7,6 +7,7 @@ the cloud routine store; no Telegram token is stored on this computer.
 from __future__ import annotations
 
 from datetime import datetime
+import json
 import re
 import threading
 import time
@@ -96,6 +97,7 @@ def _checked_result(response: dict) -> tuple[bool, str]:
 
 _sync_stop = threading.Event()
 _sync_lock = threading.Lock()
+_memory_sync_lock = threading.Lock()
 _sync_thread = None
 
 
@@ -319,7 +321,7 @@ def sync_reminder_states() -> tuple[bool, str]:
 
 
 
-def sync_memory_snapshot(values=None) -> tuple[bool, str]:
+def _sync_memory_snapshot_impl(values=None) -> tuple[bool, str]:
     """Sync this installation's personal and project memory over the pinned private link."""
     if not _pair_code(values):
         return False, "memory sync requires the private JARVIS pair code; Cloudflare currently syncs reminders only"
@@ -346,25 +348,56 @@ def sync_memory_snapshot(values=None) -> tuple[bool, str]:
         if not response.get("ok") or not isinstance(response.get("memory"), dict):
             return False, "the paired server did not return a valid memory snapshot"
 
-        save_memory(response["memory"])
+        local_memory = load_memory()
+        remote_memory = response["memory"]
+        if json.dumps(local_memory, ensure_ascii=False, sort_keys=True) != json.dumps(
+            remote_memory, ensure_ascii=False, sort_keys=True
+        ):
+            save_memory(remote_memory)
+
         projects = response.get("projects")
         if isinstance(projects, list):
+            local_projects = {
+                str(item.get("name") or "").strip().casefold(): item
+                for item in list_projects() if isinstance(item, dict)
+            }
             for project in projects:
                 if not isinstance(project, dict):
                     continue
                 name = str(project.get("name") or "").strip()
                 if not name:
                     continue
-                update_project(
-                    name, status=project.get("status") or None,
-                    decisions=project.get("decisions") or [],
-                    blockers=project.get("blockers") or [],
-                    next_steps=project.get("next_steps") or [],
-                    notes=project.get("notes") or [],
-                )
+                current = local_projects.get(name.casefold()) or {}
+                status = str(project.get("status") or "").strip()
+                fields = ("decisions", "blockers", "next_steps", "notes")
+                changed = bool(status and status != str(current.get("status") or "").strip())
+                updates = {}
+                for field in fields:
+                    remote_items = project.get(field) or []
+                    local_items = current.get(field) or []
+                    if remote_items and remote_items != local_items:
+                        updates[field] = remote_items
+                        changed = True
+                if changed:
+                    update_project(
+                        name, status=status if status and status != str(current.get("status") or "").strip() else None,
+                        decisions=updates.get("decisions"), blockers=updates.get("blockers"),
+                        next_steps=updates.get("next_steps"), notes=updates.get("notes"),
+                    )
         return True, "personal and project memory synchronized"
     except Exception as exc:
         return False, f"{type(exc).__name__}: {str(exc)[:180]}"
+
+
+
+def sync_memory_snapshot(values=None) -> tuple[bool, str]:
+    """Serialize first sync, startup sync and periodic sync for this installation."""
+    if not _memory_sync_lock.acquire(blocking=False):
+        return True, "memory sync already running"
+    try:
+        return _sync_memory_snapshot_impl(values)
+    finally:
+        _memory_sync_lock.release()
 
 
 def _sync_loop() -> None:
