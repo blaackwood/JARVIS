@@ -13,6 +13,7 @@ class CloudAgentPluginTests(unittest.TestCase):
             ("_worker_config", {"return_value": None}),
             ("_worker_request", {"side_effect": AssertionError("Unexpected cloud request")}),
             ("start_reminder_sync", {"return_value": False}),
+            ("sync_memory_snapshot", {"return_value": (False, "not configured")}),
         ):
             patcher = patch.object(cloud_agent, name, **kwargs)
             patcher.start()
