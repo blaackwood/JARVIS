@@ -77,7 +77,7 @@ The profile intentionally does not contain the password. The setup links contain
 
 ## Free-plan notes
 
-Cloudflare Free limits apply. The Worker and D1 data persist between requests, but daily request/query limits are enforced. D1 free limits include 5 million rows read/day, 100,000 rows written/day, and 500 MB maximum per database. Monitor usage in Cloudflare; this is a starter deployment, not an SLA or an uptime guarantee.
+Cloudflare Workers Free costs $0/month and includes 100,000 requests/day across the account, with 10 ms CPU time per invocation. D1 is available on the Free plan and includes 5 million rows read/day, 100,000 rows written/day, and 5 GB of total storage. This memory sync uses only Workers + D1: no Workers Paid plan, Durable Objects, Workers AI, or paid add-on is required. With two desktops syncing every 45 seconds, the memory endpoint uses about 3,840 syncs/day (two D1 rows written per sync); the existing reminder poll and health check bring the combined Worker request estimate to roughly 11,520/day, before other account traffic. If a Free quota is reached, syncing may pause until the quota resets; do not upgrade to Workers Paid for this feature. Check total account usage in the Cloudflare dashboard.
 
 
 ## Cross-device personal memory
