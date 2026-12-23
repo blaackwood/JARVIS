@@ -90,5 +90,46 @@ class CloudMemoryReplicaTests(unittest.TestCase):
         self.assertIn("Add cross-device sync", row["next_steps"])
 
 
+class DesktopMemorySyncTests(unittest.TestCase):
+    def test_desktop_sync_uses_private_pair_and_persists_server_snapshot(self):
+        from unittest.mock import Mock
+        from plugins import cloud_agent
+        from memory import config_manager as cm
+        local_memory = {"identity": {"name": {"value": "Mac user"}}}
+        remote_memory = {"identity": {"name": {"value": "Mac user"}},
+                         "preferences": {"theme": {"value": "dark"}}}
+        remote_project = {"name": "Rank Estudos", "status": "Active",
+                          "decisions": ["Keep it free"], "blockers": [],
+                          "next_steps": ["Finish tests"], "notes": []}
+        client = Mock()
+        client.request.side_effect = [
+            {"server": "jarvis-cloud", "memory_sync_version": 1},
+            {"ok": True, "memory": remote_memory, "projects": [remote_project]},
+        ]
+        with (
+            patch.object(cloud_agent, "_pair_code", return_value="private-pair"),
+            patch.object(cloud_agent, "_client", return_value=client),
+            patch.object(cm, "get_plugin_config", return_value={}),
+            patch.object(cm, "save_plugin_config") as save_config,
+            patch.object(mm, "load_memory", return_value=local_memory),
+            patch.object(mm, "save_memory") as save_memory,
+            patch.object(pm, "list_projects", return_value=[]),
+            patch.object(pm, "update_project") as save_project,
+        ):
+            ok, detail = cloud_agent.sync_memory_snapshot()
+
+        self.assertTrue(ok, detail)
+        self.assertEqual(client.request.call_args_list[0].args[:2], ("POST", "hello"))
+        call = client.request.call_args_list[1]
+        self.assertEqual(call.args[:2], ("POST", "memory_sync"))
+        self.assertRegex(call.args[2]["device_id"], r"^[a-f0-9]{32}$")
+        self.assertEqual(call.args[2]["memory"], local_memory)
+        save_config.assert_called_once()
+        self.assertEqual(save_config.call_args.args[1]["memory_device_id"], call.args[2]["device_id"])
+        save_memory.assert_called_once_with(remote_memory)
+        save_project.assert_called_once()
+        self.assertIn("project memory synchronized", detail)
+
+
 if __name__ == "__main__":
     unittest.main()
