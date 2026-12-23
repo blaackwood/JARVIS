@@ -614,7 +614,10 @@ async function handleApi(request, env, url) {
   if (!bearerOk(request, env)) return jsonResponse(401, { error: "Unauthorized" });
   if (url.pathname === "/api/health" && request.method === "GET") {
     if (!env.DB) return jsonResponse(503, { error: "D1 database binding is missing." });
-    return jsonResponse(200, { ok: true, server: "jarvis-cloudflare", name: "JARVIS", storage: "D1", memory_sync_version: 1 });
+    return jsonResponse(200, {
+      ok: true, server: "jarvis-cloudflare", name: "JARVIS", storage: "D1",
+      memory_sync_version: 1, app_state_sync_version: 1
+    });
   }
   if (url.pathname === "/api/setup" && request.method === "GET") {
     const token = String(env.SETUP_TOKEN || "");

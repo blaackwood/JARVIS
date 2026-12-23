@@ -332,6 +332,7 @@ def _sync_memory_snapshot_impl(values=None) -> tuple[bool, str]:
         from memory.config_manager import get_plugin_config, save_plugin_config
         from memory.memory_manager import load_memory, save_memory
         from memory.project_memory import list_projects, update_project
+        from core.cloud_state import collect_app_state, apply_app_state
 
         config = get_plugin_config("cloud_agent")
         device_id = str(config.get("memory_device_id") or "").strip()
@@ -341,8 +342,10 @@ def _sync_memory_snapshot_impl(values=None) -> tuple[bool, str]:
 
         if worker:
             health = _worker_request("GET", "api/health", values=values)
-            if health.get("server") != "jarvis-cloudflare" or int(health.get("memory_sync_version") or 0) < 1:
-                return False, "the Cloudflare Worker needs the memory-sync update before sharing memory"
+            if (health.get("server") != "jarvis-cloudflare"
+                    or int(health.get("memory_sync_version") or 0) < 1
+                    or int(health.get("app_state_sync_version") or 0) < 1):
+                return False, "the Cloudflare Worker needs the full app-state sync update before pairing desktops"
             send_snapshot = lambda body: _worker_request("POST", "api/memory_sync", body, values=values)
             cloud_name = "Cloudflare"
         else:
@@ -353,10 +356,12 @@ def _sync_memory_snapshot_impl(values=None) -> tuple[bool, str]:
             send_snapshot = lambda body: client.request("POST", "memory_sync", body, timeout=30)
             cloud_name = "private JARVIS cloud"
 
+        app_state = collect_app_state()
         response = send_snapshot({
             "device_id": device_id,
             "memory": load_memory(),
             "projects": list_projects(),
+            "app_state": app_state,
         })
         if not response.get("ok") or not isinstance(response.get("memory"), dict):
             return False, "the cloud service did not return a valid memory snapshot"
@@ -398,7 +403,19 @@ def _sync_memory_snapshot_impl(values=None) -> tuple[bool, str]:
                         decisions=updates.get("decisions"), blockers=updates.get("blockers"),
                         next_steps=updates.get("next_steps"), notes=updates.get("notes"),
                     )
-        return True, f"personal and project memory synchronized through {cloud_name}"
+
+        app_changes = apply_app_state(response.get("app_state"), base_state=app_state)
+        summary = (
+            f"personal and project memory synchronized through {cloud_name}; "
+            "routines, tasks, conversation history and portable settings also synchronized"
+        )
+        summary += (
+            f" (routines updated: {int(bool(app_changes.get('routines')))}, "
+            f"task files: {int(app_changes.get('tasks') or 0)}, "
+            f"tasks deleted: {int(app_changes.get('tasks_deleted') or 0)}, "
+            f"history rows: {int(app_changes.get('history') or 0)})"
+        )
+        return True, summary
     except Exception as exc:
         return False, f"{type(exc).__name__}: {str(exc)[:180]}"
 
@@ -518,6 +535,8 @@ PLUGIN = {
     "description": (
         "Status of the optional paired JARVIS cloud body. The pairing code is private "
         "and is configured only in Plugin Settings; do not ask the user to speak it aloud. "
+        "Personal memory, project notes, routines, task checkpoints, conversation history and portable settings "
+        "are synchronized between paired desktops. Machine-specific settings and credentials stay local. "
         "Timed reminders are mirrored automatically when the link is configured."
     ),
     "tier": "extra",
@@ -534,7 +553,7 @@ PLUGIN_SETTINGS = {
     "title": "JARVIS cloud link",
     "fields": [
         {
-            "key": "pair_code", "label": "Private JARVIS pair code (memory + reminders)",
+            "key": "pair_code", "label": "Private JARVIS pair code (full portable state + reminders)",
             "type": "password", "placeholder": "jarvis://host:port/secret#certificate-fingerprint",
         },
         {

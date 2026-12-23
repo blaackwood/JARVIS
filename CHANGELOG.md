@@ -2,6 +2,21 @@
 
 All notable changes to JARVIS are documented here.
 
+## [0.4.7] - 2026-12-23
+
+### Added
+- Full portable-state synchronization between paired Windows and macOS desktops: routines, task metadata/checkpoints, conversation archive, portable preferences, the study-progress SQLite database, profile notes, news history and Markdown reports.
+- A versioned app-state snapshot alongside long-term memory and project notes, with three-way merges and conflict records for independent edits.
+- Consistent SQLite snapshots using SQLite's online backup API, plus guards that preserve local edits made while a cloud sync is in flight.
+
+### Security and platform boundaries
+- API keys, provider/plugin credentials, Worker tokens, pair codes, native credential-vault entries, audio devices, OS identifiers and display settings remain local to each installation.
+- Reminder jobs keep using the dedicated cloud reminder endpoint; native scheduler IDs are never copied between macOS and Windows.
+- Added regression coverage for empty-device seeding, concurrent changes, task checkpoint transfer, credential filtering and SQLite sync safety.
+
+### Documentation
+- Added the full-state sync scope, pairing order, conflict behavior and local-only data boundaries to docs/full-state-sync.md.
+
 ## [0.4.2] - 2026-12-22
 
 ### Added

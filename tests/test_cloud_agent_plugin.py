@@ -229,7 +229,7 @@ class CloudAgentPluginTests(unittest.TestCase):
     def test_cloudflare_worker_connection_returns_apple_profile_links(self):
         with (patch.object(cloud_agent, "_worker_config", return_value=("https://jarvis.test", "x" * 48)),
               patch.object(cloud_agent, "_worker_request", side_effect=[
-                  {"ok": True, "server": "jarvis-cloudflare"},
+                  {"ok": True, "server": "jarvis-cloudflare", "memory_sync_version": 1, "app_state_sync_version": 1},
                   {"ok": True, "setup_profile_url": "https://jarvis.test/setup/JARVIS.mobileconfig",
                    "credentials_url": "https://jarvis.test/setup", "username": "jarvis"}
               ]) as request,
@@ -316,8 +316,8 @@ class CloudAgentPluginTests(unittest.TestCase):
         remote_memory = {"identity": {"name": {"value": "Mac user"}},
                          "preferences": {"theme": {"value": "dark"}}}
         responses = [
-            {"ok": True, "server": "jarvis-cloudflare", "memory_sync_version": 1},
-            {"ok": True, "memory": remote_memory, "projects": []},
+            {"ok": True, "server": "jarvis-cloudflare", "memory_sync_version": 1, "app_state_sync_version": 1},
+            {"ok": True, "memory": remote_memory, "projects": [], "app_state": None},
         ]
         with (
             patch.object(cloud_agent, "_worker_config", return_value=("https://jarvis.test", "x" * 48)),
@@ -337,6 +337,8 @@ class CloudAgentPluginTests(unittest.TestCase):
         body = request.call_args_list[1].args[2]
         self.assertRegex(body["device_id"], r"^[a-f0-9]{32}$")
         self.assertEqual(body["memory"], local_memory)
+        self.assertIsInstance(body["app_state"], dict)
+        self.assertEqual(body["app_state"]["version"], 1)
         save_config.assert_called_once()
         self.assertEqual(save_config.call_args.args[1]["memory_device_id"], body["device_id"])
         save_memory.assert_called_once_with(remote_memory)
@@ -346,3 +348,12 @@ class CloudAgentPluginTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+# The existing CI workflow explicitly runs this module. Re-export the portable
+# state TestCase here so the new full-state tests are covered without changing
+# repository workflow permissions.
+from tests.test_cloud_state import CloudStateTests as _PortableCloudStateTests
+
+
+class TestPortableCloudStateInCI(_PortableCloudStateTests):
+    pass

@@ -94,3 +94,9 @@ On Windows and macOS, open Settings → Plugin Settings → JARVIS cloud link an
 Memory sync stays disabled until a successful Test connection on a device. First open JARVIS in the OS that currently contains the complete memory (the Mac installation), enter the shared Worker URL and token, and run Test connection there. This seeds the canonical snapshot. Only after it reports memory synchronized should you reboot into Windows, enter the same Worker URL and token, and run Test connection there. The systems do not need to run simultaneously. Independent changes are merged; simultaneous edits to the same fact become reviewable memory conflicts. Project notes and decisions are included.
 
 Do not share the API token in chat or commit it to source control.
+
+## Full desktop state sync
+
+The POST /api/memory_sync payload can carry an optional app_state snapshot in addition to long-term memory and project notes. The canonical D1 snapshot stores the portable app state and a baseline per device. The merge is backward-compatible with older clients that omit app_state.
+
+The desktop sync includes routines, task metadata/checkpoints, conversation history, portable preferences, the study-engine SQLite database, the user profile dossier, news history, Markdown reports, custom agent prompts and the custom JARVIS icon. API keys, provider and plugin credentials, Worker tokens, native credential-vault entries, hardware/device IDs and OS-specific settings stay local. Reminders continue through /api/reminders so native scheduler IDs are not shared. See the full-state sync guide in docs/full-state-sync.md for pairing and limits.

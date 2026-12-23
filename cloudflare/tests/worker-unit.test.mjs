@@ -1,4 +1,4 @@
-import { mergeMemorySnapshots } from "../src/memory_sync.js";
+import { mergeMemorySnapshots, mergeAppStateSnapshots } from "../src/memory_sync.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { parseTodo, serializeTodo, validId, calendarIdFromPath, resourceInfo, discoveryRootProps, isPrincipalDiscoveryPath, principalProps, principalMissingPropstat, profileXml } from "../src/index.js";
@@ -185,4 +185,59 @@ test("memory sync: preserves complete session history when a second desktop firs
   assert.equal(windows.memory.sessions.length, 240);
   assert.equal(windows.memory.sessions[0].id, "session-0");
   assert.equal(windows.memory.sessions[239].id, "session-239");
+});
+
+
+test("app-state sync: empty second device cannot erase Mac routines, settings or tasks", () => {
+  const mac = {
+    version: 1,
+    settings: {assistant_name: "JARVIS", hud_style: "core"},
+    routines: {meta: {quiet_hours: "23:00-07:00"}, items: {"routine:r1": {id: "r1", name: "Morning"}}},
+    tasks: {"t123.json": {encoding: "gzip+base64", data: "abc"}},
+    history: [{timestamp: "2026-12-23T10:00:00Z", text: "hello"}],
+    files: {}
+  };
+  const empty = {version: 1, settings: {}, routines: {meta: {}, items: {}},
+    tasks: {}, history: [], files: {}};
+  const seeded = mergeAppStateSnapshots(null, null, mac);
+  const windows = mergeAppStateSnapshots(seeded.app_state, null, empty);
+  assert.deepEqual(windows.app_state.settings, mac.settings);
+  assert.deepEqual(windows.app_state.routines, mac.routines);
+  assert.deepEqual(windows.app_state.tasks, mac.tasks);
+  assert.equal(windows.app_state.history.length, 1);
+});
+
+test("app-state sync: independent tasks and history merge, same setting conflicts safely", () => {
+  const base = {
+    version: 1,
+    settings: {hud_style: "face"},
+    routines: {meta: {}, items: {"routine:r1": {id: "r1", name: "Morning"}}},
+    tasks: {"t-shared.json": {encoding: "gzip+base64", data: "base"}},
+    history: [{timestamp: "2026-12-20T10:00:00Z", text: "old"}],
+    files: {}
+  };
+  const mac = structuredClone(base);
+  const windows = structuredClone(base);
+  mac.settings.hud_style = "core";
+  mac.tasks["t-mac.json"] = {encoding: "gzip+base64", data: "mac"};
+  mac.history.push({timestamp: "2026-12-21T10:00:00Z", text: "from Mac"});
+  windows.settings.hud_style = "neon";
+  windows.tasks["t-win.json"] = {encoding: "gzip+base64", data: "win"};
+  windows.history.push({timestamp: "2026-12-22T10:00:00Z", text: "from Windows"});
+  const first = mergeAppStateSnapshots(base, base, mac);
+  const second = mergeAppStateSnapshots(first.app_state, base, windows);
+  assert.equal(second.app_state.settings.hud_style, "core");
+  assert.ok(second.app_state.tasks["t-mac.json"]);
+  assert.ok(second.app_state.tasks["t-win.json"]);
+  assert.deepEqual(second.app_state.history.map(x => x.text), ["old", "from Mac", "from Windows"]);
+  assert.equal(second.app_state.conflicts.length, 1);
+  assert.equal(second.app_state.conflicts[0].path, "settings.hud_style");
+});
+
+test("app-state sync: clients on old protocol do not erase existing cloud state", () => {
+  const current = {version: 1, settings: {hud_style: "core"}, routines: {meta: {}, items: {}},
+    tasks: {}, history: [], files: {}, conflicts: []};
+  const result = mergeAppStateSnapshots(current, current, undefined);
+  assert.deepEqual(result.app_state, current);
+  assert.equal(result.changed, false);
 });

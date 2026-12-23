@@ -11,12 +11,14 @@ const admin = { Authorization: "Bearer " + vars.JARVIS_ADMIN_TOKEN, "Content-Typ
 const basic = { Authorization: "Basic " + Buffer.from(vars.CALDAV_USERNAME + ":" + vars.CALDAV_PASSWORD).toString("base64") };
 function assert(ok, message) { if (!ok) throw new Error(message); }
 async function call(path, init = {}) {
-  const response = await fetch(origin + path, init);
+  const response = await fetch(origin + path, { ...init, headers: { "User-Agent": "JARVIS-Cloudflare-Smoke/1.0", ...(init.headers || {}) } });
   const body = await response.text();
   return { response, body };
 }
 const health = await call("/api/health", { headers: admin });
-assert(health.response.status === 200 && JSON.parse(health.body).server === "jarvis-cloudflare", "admin health endpoint");
+const healthData = JSON.parse(health.body);
+assert(health.response.status === 200 && healthData.server === "jarvis-cloudflare"
+  && Number(healthData.app_state_sync_version) >= 1, "admin health and full app-state sync endpoint");
 const denied = await call("/api/health");
 assert(denied.response.status === 401, "admin endpoint rejects unauthenticated calls");
 const davDenied = await call("/dav/");
