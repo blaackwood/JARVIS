@@ -421,7 +421,7 @@ def sync_memory_snapshot(values=None) -> tuple[bool, str]:
 def _sync_loop() -> None:
     while not _sync_stop.is_set():
         try:
-            from memory.config_manager import get_plugin_enabled
+            from memory.config_manager import get_plugin_enabled, get_plugin_config
             if get_plugin_enabled("cloud_agent") and _cloud_configured():
                 sync_reminder_states()
                 if (get_plugin_config("cloud_agent").get("memory_sync_enabled")
