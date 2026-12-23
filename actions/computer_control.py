@@ -177,29 +177,63 @@ def _user_profile() -> dict:
         pass
     return {}
 
+def _desktop_stopped() -> bool:
+    """Fail closed if the shared desktop emergency-stop state is unavailable."""
+    try:
+        from core.desktop_control import is_stopped
+        return bool(is_stopped())
+    except Exception:
+        return True
+
+
+def _stop_message(action: str) -> str:
+    return f"DESKTOP_EMERGENCY_STOP: {action} interrupted; no further input was sent."
+
+
 def _type(text: str, interval: float = 0.03) -> str:
     _require_pyautogui()
-    for start in range(0, len(text), 32):
+    for start in range(0, len(text), 8):
         from core.desktop_control import is_stopped
         if is_stopped():
             return "DESKTOP_EMERGENCY_STOP: typing interrupted; no further keys were sent."
-        pyautogui.typewrite(text[start:start + 32], interval=interval)
+        pyautogui.typewrite(text[start:start + 8], interval=interval)
     return f"Typed: {text[:60]}{'…' if len(text) > 60 else ''}"
 
 
 def _smart_type(text: str, clear_first: bool = True) -> str:
     _require_pyautogui()
+    if _desktop_stopped():
+        return _stop_message("typing")
     if clear_first:
         _clear_field()
         time.sleep(0.1)
+        if _desktop_stopped():
+            return _stop_message("typing")
 
     if len(text) > 20 and _require_pyperclip():
+        previous = None
+        try:
+            previous = pyperclip.paste()
+        except Exception:
+            previous = None
         pyperclip.copy(text)
         time.sleep(0.1)
-        pyautogui.hotkey(_shortcut_modifier(), "v")
+        try:
+            if _desktop_stopped():
+                return _stop_message("typing")
+            pyautogui.hotkey(_shortcut_modifier(), "v")
+        finally:
+            if previous:
+                try:
+                    pyperclip.copy(previous)
+                except Exception:
+                    pass
         return f"Smart-typed (clipboard): {text[:60]}{'…' if len(text) > 60 else ''}"
 
-    pyautogui.typewrite(text, interval=0.04)
+    for start in range(0, len(text), 8):
+        if _desktop_stopped():
+            return _stop_message("typing")
+        pyautogui.typewrite(text[start:start + 8], interval=0.04)
     return f"Smart-typed: {text[:60]}{'…' if len(text) > 60 else ''}"
 
 
@@ -219,6 +253,8 @@ def _purchase_label(description: str) -> bool:
 
 def _click(x=None, y=None, button: str = "left", clicks: int = 1) -> str:
     _require_pyautogui()
+    if _desktop_stopped():
+        return _stop_message("click")
     if x is not None and y is not None:
         from core.desktop_control import is_stopped
         if is_stopped():
@@ -245,20 +281,30 @@ def _shortcut_modifier() -> str:
 
 def _hotkey(*keys) -> str:
     _require_pyautogui()
+    if _desktop_stopped():
+        return _stop_message("keyboard shortcut")
     native_keys = tuple(_normalise_key(key) for key in keys)
+    if _desktop_stopped():
+        return _stop_message("keyboard shortcut")
     pyautogui.hotkey(*native_keys)
     return f"Hotkey: {'+'.join(native_keys)}"
 
 
 def _press(key: str) -> str:
     _require_pyautogui()
+    if _desktop_stopped():
+        return _stop_message("key press")
     native_key = _normalise_key(key)
+    if _desktop_stopped():
+        return _stop_message("key press")
     pyautogui.press(native_key)
     return f"Pressed: {native_key}"
 
 
 def _scroll(direction: str = "down", amount: int = 3) -> str:
     _require_pyautogui()
+    if _desktop_stopped():
+        return _stop_message("scroll")
     vertical   = direction in ("up", "down")
     amount     = max(1, min(60, abs(int(amount))))
     # `amount` is wheel notches. pyautogui counts 1/120 of a notch on Windows and
@@ -271,19 +317,38 @@ def _scroll(direction: str = "down", amount: int = 3) -> str:
 
 def _move(x: int, y: int, duration: float = 0.3) -> str:
     _require_pyautogui()
+    if _desktop_stopped():
+        return _stop_message("mouse movement")
     pyautogui.moveTo(x, y, duration=duration)
     return f"Mouse → ({x}, {y})"
 
 
 def _drag(x1: int, y1: int, x2: int, y2: int, duration: float = 0.5) -> str:
     _require_pyautogui()
-    from core.desktop_control import is_stopped
-    if is_stopped():
-        return "DESKTOP_EMERGENCY_STOP: drag cancelled."
+    if _desktop_stopped():
+        return _stop_message("drag")
     pyautogui.moveTo(x1, y1, duration=0.35)
-    if is_stopped():
-        return "DESKTOP_EMERGENCY_STOP: drag cancelled before button press."
-    pyautogui.dragTo(x2, y2, duration=duration, button="left")
+    if _desktop_stopped():
+        return _stop_message("drag")
+    duration = max(0.24, min(10.0, float(duration)))
+    steps = max(2, min(40, int(round(duration / 0.12))))
+    pressed = False
+    try:
+        pyautogui.mouseDown(button="left")
+        pressed = True
+        for index in range(1, steps + 1):
+            if _desktop_stopped():
+                return _stop_message("drag")
+            ratio = index / steps
+            x = round(x1 + (x2 - x1) * ratio)
+            y = round(y1 + (y2 - y1) * ratio)
+            pyautogui.moveTo(x, y, duration=duration / steps)
+    finally:
+        if pressed:
+            try:
+                pyautogui.mouseUp(button="left")
+            except Exception:
+                pass
     return f"Dragged ({x1},{y1}) → ({x2},{y2})"
 
 

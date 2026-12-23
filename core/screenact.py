@@ -179,6 +179,28 @@ def _fail(action: str, error: str, **kw) -> Act:
     return Act(ok=False, action=action, error=error, **kw)
 
 
+def _is_interrupted() -> bool:
+    """Read the shared emergency-stop latch without importing desktop UI code."""
+    try:
+        from core.desktop_control import is_stopped
+        return bool(is_stopped())
+    except Exception:
+        # If the stop service cannot be checked, fail closed: do not inject input.
+        return True
+
+
+def _stop_result(action: str, *, target: str = "", origin: str = "",
+                 point: tuple[int, int] = (0, 0)) -> Optional[Act]:
+    """Return an explicit interrupted result when the user has stopped control."""
+    if not _is_interrupted():
+        return None
+    return _fail(
+        action,
+        "DESKTOP_EMERGENCY_STOP: operation interrupted; no further input was sent.",
+        target=target, origin=origin, point=point,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Can this machine be driven at all?
 #
@@ -405,9 +427,19 @@ def click(target: Target, *, button: str = "left", clicks: int = 1,
         return refusal
     assert point is not None
 
+    stopped = _stop_result(action, target=point.label, origin=point.origin,
+                           point=(point.x, point.y))
+    if stopped is not None:
+        return stopped
+
     warnings: list[str] = _aim_warnings(target)
     try:
         _move_to(point)
+
+        stopped = _stop_result(action, target=point.label, origin=point.origin,
+                               point=(point.x, point.y))
+        if stopped is not None:
+            return stopped
 
         if _lands_on_self(point.x, point.y):
             return _fail(action, SELF_POINT, target=point.label,
@@ -419,6 +451,11 @@ def click(target: Target, *, button: str = "left", clicks: int = 1,
                 warnings.append(
                     f"the window at that point belongs to {actual}, not "
                     f"{expect_process}; something may be covering it")
+
+        stopped = _stop_result(action, target=point.label, origin=point.origin,
+                               point=(point.x, point.y))
+        if stopped is not None:
+            return stopped
 
         pyautogui.click(button=button, clicks=max(1, clicks),
                         interval=0.06 if clicks > 1 else 0.0)
@@ -460,8 +497,16 @@ def hover(target: Target) -> Act:
     if refusal is not None:
         return refusal
     assert point is not None
+    stopped = _stop_result("hover", target=point.label, origin=point.origin,
+                           point=(point.x, point.y))
+    if stopped is not None:
+        return stopped
     try:
         _move_to(point)
+        stopped = _stop_result("hover", target=point.label, origin=point.origin,
+                               point=(point.x, point.y))
+        if stopped is not None:
+            return stopped
     except Exception as e:
         return _fail("hover", f"the cursor could not be moved: {e}",
                      target=point.label, origin=point.origin)
@@ -482,21 +527,64 @@ def drag(start: Target, end: Target, *, duration: float = 0.45) -> Act:
         return refusal
     assert a is not None and b is not None
 
+    stopped = _stop_result("drag", target=a.label, origin=a.origin,
+                           point=(a.x, a.y))
+    if stopped is not None:
+        return stopped
+
+    pressed = False
     try:
-        # The destination is checked before anything is pressed: a drag that
-        # has started cannot be taken back halfway.
+        # Validate both ends before pressing: after mouse-down, every exit path
+        # must release the button so an emergency stop cannot leave it held.
         if _lands_on_self(b.x, b.y):
             return _fail("drag", SELF_POINT, target=b.label, origin=b.origin)
         pyautogui.moveTo(a.x, a.y, duration=MOVE_S)
+        stopped = _stop_result("drag", target=a.label, origin=a.origin,
+                               point=(a.x, a.y))
+        if stopped is not None:
+            return stopped
         if _lands_on_self(a.x, a.y):
             return _fail("drag", SELF_POINT, target=a.label, origin=a.origin)
         time.sleep(HOVER_S)
-        pyautogui.dragTo(b.x, b.y, duration=max(0.1, duration), button="left")
+        stopped = _stop_result("drag", target=a.label, origin=a.origin,
+                               point=(a.x, a.y))
+        if stopped is not None:
+            return stopped
+
+        pyautogui.mouseDown(button="left")
+        pressed = True
+        duration = max(0.24, min(10.0, float(duration)))
+        # Keep each segment long enough for PyAutoGUI to animate it, while
+        # checking the stop latch at least every ~120 ms in ordinary drags.
+        steps = max(2, min(40, int(round(duration / 0.12))))
+        for index in range(1, steps + 1):
+            stopped = _stop_result("drag", target=a.label, origin=a.origin,
+                                   point=(a.x, a.y))
+            if stopped is not None:
+                return stopped
+            ratio = index / steps
+            x = round(a.x + (b.x - a.x) * ratio)
+            y = round(a.y + (b.y - a.y) * ratio)
+            pyautogui.moveTo(x, y, duration=duration / steps)
+
+        stopped = _stop_result("drag", target=a.label, origin=a.origin,
+                               point=(b.x, b.y))
+        if stopped is not None:
+            return stopped
+        pyautogui.mouseUp(button="left")
+        pressed = False
     except Exception as e:
         if type(e).__name__ == "FailSafeException":
             return _fail("drag", "aborted by the mouse-corner failsafe")
         return _fail("drag", f"the drag could not be delivered: {e}",
                      target=a.label, origin=a.origin)
+    finally:
+        if pressed:
+            try:
+                pyautogui.mouseUp(button="left")
+            except Exception:
+                pass
+
     return Act(ok=True, action="drag", target=a.label, origin=a.origin,
                point=(b.x, b.y), detail=f"{a.x},{a.y} -> {b.x},{b.y}")
 
@@ -546,6 +634,10 @@ def scroll(direction: str = "down", amount: int = 3, *,
     if not ok:
         return _fail("scroll", why)
 
+    stopped = _stop_result("scroll")
+    if stopped is not None:
+        return stopped
+
     label, origin = "", ""
     if target is not None:
         point, refusal = _resolve(target, "scroll")
@@ -559,9 +651,16 @@ def scroll(direction: str = "down", amount: int = 3, *,
             return _fail("scroll", f"the cursor could not be moved: {e}")
         if _lands_on_self(point.x, point.y):
             return _fail("scroll", SELF_POINT, target=label, origin=origin)
+        stopped = _stop_result("scroll", target=label, origin=origin,
+                               point=(point.x, point.y))
+        if stopped is not None:
+            return stopped
 
     clicks = max(1, min(20, int(amount or 3)))
     try:
+        stopped = _stop_result("scroll", target=label, origin=origin)
+        if stopped is not None:
+            return stopped
         _wheel(str(direction or "down"), clicks)
         time.sleep(AFTER_KEY_S)
     except Exception as e:
@@ -634,9 +733,16 @@ def press(keys: str, *, presses: int = 1) -> Act:
     if _self_has_keyboard():
         return _fail("press", SELF_FOCUS, target="+".join(parts))
 
+    stopped = _stop_result("press", target="+".join(parts))
+    if stopped is not None:
+        return stopped
+
     presses = max(1, min(50, int(presses or 1)))
     try:
         for _ in range(presses):
+            stopped = _stop_result("press", target="+".join(parts))
+            if stopped is not None:
+                return stopped
             if len(parts) == 1:
                 pyautogui.press(parts[0])
             else:
@@ -699,6 +805,10 @@ def type_text(text: str, *, target: Optional[Target] = None,
     if not ok:
         return _fail("type", why)
 
+    stopped = _stop_result("type")
+    if stopped is not None:
+        return stopped
+
     text = str(text if text is not None else "")
     label, origin = "", ""
     warnings: list[str] = []
@@ -713,6 +823,9 @@ def type_text(text: str, *, target: Optional[Target] = None,
         if not clicked.ok:
             return _fail("type", f"the field could not be focused: {clicked.error}",
                          target=label, origin=origin)
+        stopped = _stop_result("type", target=label, origin=origin)
+        if stopped is not None:
+            return stopped
         time.sleep(HOVER_S)
     elif _self_has_keyboard():
         return _fail("type", SELF_FOCUS)
@@ -723,10 +836,19 @@ def type_text(text: str, *, target: Optional[Target] = None,
                             "named and select-all would have hit whatever has "
                             "the keyboard")
         else:
+            stopped = _stop_result("type", target=label, origin=origin)
+            if stopped is not None:
+                return stopped
             cleared = press("ctrl+a")
             if cleared.ok:
+                stopped = _stop_result("type", target=label, origin=origin)
+                if stopped is not None:
+                    return stopped
                 press("delete")
 
+    stopped = _stop_result("type", target=label, origin=origin)
+    if stopped is not None:
+        return stopped
     try:
         how, error = _deliver_text(text)
     except Exception as e:
@@ -745,6 +867,9 @@ def type_text(text: str, *, target: Optional[Target] = None,
 
 def _deliver_text(text: str) -> tuple[str, str]:
     """(how it was delivered, "") or ("", why it could not be)."""
+    stopped = _stop_result("type")
+    if stopped is not None:
+        return "", stopped.error
     if not text:
         return "nothing to type", ""
     reasons: list[str] = []
@@ -757,17 +882,26 @@ def _deliver_text(text: str) -> tuple[str, str]:
             problem = str(e)
         if problem is None:
             return "unicode input", ""
+        if "DESKTOP_EMERGENCY_STOP" in str(problem):
+            return "", str(problem)
         reasons.append(problem)
 
+    if _is_interrupted():
+        return "", "DESKTOP_EMERGENCY_STOP: typing interrupted before clipboard fallback."
     problem = _paste(text)
     if problem is None:
         return "clipboard", ""
+    if "DESKTOP_EMERGENCY_STOP" in str(problem):
+        return "", str(problem)
     reasons.append(problem)
 
     # The last resort, and only for plain ASCII: key presses, which are right
     # on a US layout and may alter symbols on others. Said in the result.
     if _is_ascii(text):
-        pyautogui.write(text, interval=ASCII_INTERVAL)
+        for start in range(0, len(text), 8):
+            if _is_interrupted():
+                return "", "DESKTOP_EMERGENCY_STOP: typing interrupted; remaining characters were not sent."
+            pyautogui.write(text[start:start + 8], interval=ASCII_INTERVAL)
         return "key presses (symbols may differ on non-US keyboard layouts)", ""
     return "", "; ".join(reasons)
 
@@ -834,8 +968,10 @@ def _type_windows(text: str) -> Optional[str]:
 
     # In batches, with a breath between them: an application reading its
     # message queue slowly drops characters from one enormous burst.
-    batch = 64
+    batch = 16  # eight Unicode characters per stop checkpoint
     for start in range(0, len(records), batch):
+        if _is_interrupted():
+            return "DESKTOP_EMERGENCY_STOP: Unicode typing interrupted; remaining characters were not sent."
         chunk = records[start:start + batch]
         array = (INPUT * len(chunk))(*chunk)
         sent = user32.SendInput(len(chunk), array, ctypes.sizeof(INPUT))
@@ -852,19 +988,26 @@ def _type_mac(text: str) -> Optional[str]:
 
     RETURN, TAB = 36, 48          # virtual key codes; positions, not letters
 
-    def post_string(chunk: str) -> None:
+    def post_string(chunk: str) -> Optional[str]:
+        if _is_interrupted():
+            return "DESKTOP_EMERGENCY_STOP: Unicode typing interrupted; remaining characters were not sent."
         units = len(chunk.encode("utf-16-le")) // 2
+        # Always pair key-down with key-up; never leave a synthetic key held.
         for down in (True, False):
             event = Quartz.CGEventCreateKeyboardEvent(None, 0, down)
             Quartz.CGEventKeyboardSetUnicodeString(event, units, chunk)
             Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
         time.sleep(0.008)
+        return None
 
-    def post_key(code: int) -> None:
+    def post_key(code: int) -> Optional[str]:
+        if _is_interrupted():
+            return "DESKTOP_EMERGENCY_STOP: Unicode typing interrupted; remaining characters were not sent."
         for down in (True, False):
             Quartz.CGEventPost(Quartz.kCGHIDEventTap,
                                Quartz.CGEventCreateKeyboardEvent(None, code, down))
         time.sleep(0.008)
+        return None
 
     # macOS reads at most 20 UTF-16 units from one event, so text goes in short
     # runs that never split a character.
@@ -872,16 +1015,24 @@ def _type_mac(text: str) -> Optional[str]:
     for ch in text.replace("\r\n", "\n").replace("\r", "\n"):
         if ch in "\n\t":
             if run:
-                post_string(run)
+                problem = post_string(run)
+                if problem:
+                    return problem
                 run = ""
-            post_key(RETURN if ch == "\n" else TAB)
+            problem = post_key(RETURN if ch == "\n" else TAB)
+            if problem:
+                return problem
             continue
         if len((run + ch).encode("utf-16-le")) // 2 > 16:
-            post_string(run)
+            problem = post_string(run)
+            if problem:
+                return problem
             run = ""
         run += ch
     if run:
-        post_string(run)
+        problem = post_string(run)
+        if problem:
+            return problem
     return None
 
 
@@ -895,12 +1046,31 @@ def _type_linux(text: str) -> Optional[str]:
     tool = shutil.which("xdotool")
     if not tool:
         return "xdotool is not installed"
-    result = subprocess.run(
+    process = subprocess.Popen(
         [tool, "type", "--clearmodifiers", "--delay", "8", "--", text],
-        capture_output=True, timeout=max(10.0, len(text) * 0.05))
-    if result.returncode != 0:
-        return (result.stderr or b"").decode("utf-8", "replace").strip() \
-            or f"xdotool exited with {result.returncode}"
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    deadline = time.monotonic() + max(10.0, len(text) * 0.05)
+    while True:
+        if _is_interrupted():
+            process.terminate()
+            try:
+                process.communicate(timeout=0.5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate()
+            return "DESKTOP_EMERGENCY_STOP: typing interrupted; remaining characters were not sent."
+        try:
+            _stdout, stderr = process.communicate(timeout=0.05)
+            break
+        except subprocess.TimeoutExpired:
+            if time.monotonic() >= deadline:
+                process.kill()
+                process.communicate()
+                return "xdotool timed out while typing"
+    if process.returncode != 0:
+        return (stderr or b"").decode("utf-8", "replace").strip() \
+            or f"xdotool exited with {process.returncode}"
     return None
 
 
@@ -908,6 +1078,8 @@ def _paste(text: str) -> Optional[str]:
     """Put `text` in the field through the clipboard. None on success, else why not."""
     if not _HAS_PYPERCLIP:
         return "pyperclip is not installed. Run: pip install pyperclip"
+    if _is_interrupted():
+        return "DESKTOP_EMERGENCY_STOP: paste cancelled before clipboard access."
 
     previous = None
     try:
@@ -922,6 +1094,8 @@ def _paste(text: str) -> Optional[str]:
 
     time.sleep(CLIPBOARD_S)
     try:
+        if _is_interrupted():
+            return "DESKTOP_EMERGENCY_STOP: paste interrupted before the paste shortcut."
         pyautogui.hotkey(normalise_key("ctrl"), "v")
         time.sleep(CLIPBOARD_S * 2)
     finally:
