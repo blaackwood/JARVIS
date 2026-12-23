@@ -3035,15 +3035,50 @@ class Runtime:
             if not isinstance(current_items, list):
                 current_items = []
                 merged[category] = current_items
-            additions = incoming_items if baseline is None else [
-                item for item in incoming_items
-                if not any(same(item, old) for old in base_items)
-            ]
-            for item in additions:
-                if not any(same(item, old) for old in current_items):
-                    current_items.append(deepcopy(item))
+
+            if category == "sessions":
+                additions = incoming_items if baseline is None else [
+                    item for item in incoming_items
+                    if not any(same(item, old) for old in base_items)
+                ]
+                for item in additions:
+                    if not any(same(item, old) for old in current_items):
+                        current_items.append(deepcopy(item))
+                        memory_changed = True
+                merged[category] = current_items[-200:]
+                continue
+
+            def conflict_key(item):
+                if isinstance(item, dict) and item.get("id"):
+                    return "id:" + str(item["id"])
+                return "raw:" + stable(item)
+
+            base_index = {conflict_key(item): item for item in base_items}
+            incoming_index = {conflict_key(item): item for item in incoming_items}
+            current_index = {conflict_key(item): item for item in current_items}
+            keys = set(incoming_index)
+            if baseline is not None:
+                keys |= set(base_index)
+            for item_key in keys:
+                before = base_index.get(item_key, missing)
+                incoming_item = incoming_index.get(item_key, missing)
+                current_item = current_index.get(item_key, missing)
+                if baseline is None:
+                    if current_item is missing and incoming_item is not missing:
+                        current_index[item_key] = deepcopy(incoming_item)
+                        memory_changed = True
+                    continue
+                if same(incoming_item, before):
+                    continue
+                if same(current_item, before) or same(current_item, incoming_item):
+                    if incoming_item is missing:
+                        current_index.pop(item_key, None)
+                    else:
+                        current_index[item_key] = deepcopy(incoming_item)
                     memory_changed = True
-            merged[category] = current_items[-200:]
+                # Concurrent resolutions keep the first server-side result;
+                # never replace a resolution made by another desktop silently.
+            merged[category] = list(current_index.values())[-200:]
 
         for category in categories:
             if category in {"sessions", "conflicts", "monitors"}:
