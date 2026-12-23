@@ -174,3 +174,15 @@ test("memory sync: repeated sync does not duplicate the same pending conflict", 
   assert.equal(retry.memory.conflicts.length, 1);
   assert.equal(retry.memory.conflicts[0].id, second.memory.conflicts[0].id);
 });
+
+
+test("memory sync: preserves complete session history when a second desktop first connects", () => {
+  const sessions = Array.from({length: 240}, (_, index) => ({id:"session-" + index, summary:"history " + index}));
+  const mac = {identity:{},preferences:{},projects:{},relationships:{},wishes:{},notes:{},sessions,conflicts:[],monitors:{}};
+  const empty = {identity:{},preferences:{},projects:{},relationships:{},wishes:{},notes:{},sessions:[],conflicts:[],monitors:{}};
+  const seeded = mergeMemorySnapshots(null, null, mac);
+  const windows = mergeMemorySnapshots(seeded.memory, null, empty);
+  assert.equal(windows.memory.sessions.length, 240);
+  assert.equal(windows.memory.sessions[0].id, "session-0");
+  assert.equal(windows.memory.sessions[239].id, "session-239");
+});
