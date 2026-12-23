@@ -80,14 +80,17 @@ _VERIFY_DECL = {
     "name": "mission_verify",
     "description": (
         "Run a deterministic, read-only check for a mission step and save its evidence. "
-        "Actions: file_exists, file_contains, directory_contains, process_running, tool_result. "
+        "Actions: file_exists, file_contains, directory_contains, process_running, screen_contains, "
+        "window_foreground and tool_result. Screen checks use the OS accessibility tree, require an "
+        "active screen_observation permission and are unavailable to the hibernated read-only worker. "
         "A step can only be marked done after its latest verification passes."
     ),
     "parameters": {
         "type": "OBJECT",
         "properties": {
             "action": {"type": "STRING", "enum": [
-                "file_exists", "file_contains", "directory_contains", "process_running", "tool_result"
+                "file_exists", "file_contains", "directory_contains", "process_running",
+                "screen_contains", "window_foreground", "tool_result"
             ]},
             "step_id": {"type": "STRING"},
             "path": {"type": "STRING"},
@@ -97,6 +100,8 @@ _VERIFY_DECL = {
             "name": {"type": "STRING"},
             "process_name": {"type": "STRING"},
             "tool_name": {"type": "STRING"},
+            "app_name": {"type": "STRING"},
+            "window_title": {"type": "STRING"},
         },
         "required": ["action", "step_id"],
     },
@@ -572,6 +577,24 @@ class MissionTools(TaskTools):
         verify_action = str(args.get("action") or "")
         verify_args = {key: value for key, value in args.items()
                        if key not in {"action", "step_id"}}
+        if verify_action in {"screen_contains", "window_foreground"}:
+            if self.worker_mode:
+                return outcome.failed(
+                    "mission_verify",
+                    "screen verification is unavailable while JARVIS is hibernated; resume the live interface first",
+                )
+            try:
+                from core.desktop_access import has_scopes
+                if not has_scopes(("screen_observation",)):
+                    return outcome.failed(
+                        "mission_verify",
+                        "screen verification requires an active screen_observation permission in the current autonomy mode",
+                    )
+            except Exception:
+                return outcome.failed(
+                    "mission_verify",
+                    "screen permission state could not be confirmed; no screen was inspected",
+                )
         if verify_action == "tool_result":
             tool_name = str(verify_args.get("tool_name") or "").strip()
             if not tool_name or len(tool_name) > 80:

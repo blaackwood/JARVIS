@@ -73,6 +73,59 @@ class MissionVerifier:
         action = str(action or "").strip().lower()
         checked_at = time.time()
 
+        if action in {"screen_contains", "window_foreground"}:
+            # Read only the platform accessibility tree. Never fall back to OCR
+            # here: a degraded visual guess is not deterministic evidence that
+            # an autonomous mission step succeeded.
+            from core import screenview
+
+            if action == "screen_contains":
+                needle = " ".join(str(params.get("text") or "").split())
+                if not needle or len(needle) > 180:
+                    raise MissionVerificationError("screen_contains requires 1-180 characters of expected visible text")
+            else:
+                expected_app = " ".join(str(params.get("app_name") or "").split())
+                expected_title = " ".join(str(params.get("window_title") or "").split())
+                if not expected_app and not expected_title:
+                    raise MissionVerificationError("window_foreground requires app_name, window_title or both")
+                if len(expected_app) > 180 or len(expected_title) > 240:
+                    raise MissionVerificationError("foreground app/title expectations are too long")
+
+            view = screenview.look(budget_s=2.0, allow_ocr=False)
+            if view.degraded or view.source not in {"uia", "ax", "atspi"}:
+                raise MissionVerificationError(
+                    "reliable screen verification is unavailable; accessibility permission or a readable window is required"
+                )
+
+            if action == "screen_contains":
+                passed = bool(view.contains_text(needle))
+                return {
+                    "passed": passed, "action": action, "checked_at": checked_at,
+                    "evidence": {
+                        "source": view.source, "app": str(view.app or "")[:100],
+                        "matched": passed,
+                    },
+                    "message": "Expected text is visible in the accessible desktop" if passed
+                               else "Expected text was not found in the accessible desktop",
+                }
+
+            actual_app = " ".join(str(view.app or "").casefold().split())
+            actual_title = " ".join(str(view.title or "").casefold().split())
+            app_match = not expected_app or expected_app.casefold() in actual_app
+            title_match = not expected_title or expected_title.casefold() in actual_title
+            passed = bool(app_match and title_match)
+            return {
+                "passed": passed, "action": action, "checked_at": checked_at,
+                "evidence": {
+                    "source": view.source,
+                    "app": str(view.app or "")[:100],
+                    "app_matched": bool(app_match),
+                    "title_matched": bool(title_match),
+                },
+                "message": "Expected application/window is in the foreground" if passed
+                           else "Expected application/window is not in the foreground",
+            }
+
         if action == "process_running":
             name = str(params.get("process_name") or "").strip()
             if not name or len(name) > 180 or "/" in name or chr(92) in name:
