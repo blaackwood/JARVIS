@@ -119,7 +119,7 @@ test("routes custom list collection paths and VTODO resources", () => {
   assert.equal(resourceInfo("/dav/calendars/jarvis/Lembretes/../outside.ics"), null);
 });
 
-import { mergeMemorySnapshots } from "../src/memory_sync.js";
+
 
 test("memory sync: empty second device cannot erase first device memory", () => {
   const mac = {identity:{name:{value:"Gabriel"}},preferences:{},projects:{},relationships:{},wishes:{},notes:{},sessions:[],conflicts:[],monitors:{}};
