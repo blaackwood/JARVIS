@@ -502,7 +502,10 @@ jobs:
             fi
           done
           WINDOWS_DELTA_COUNT="$(find release-assets -maxdepth 1 -type f -name '*windows-x64.delta.zip' | wc -l | tr -d ' ')"
-          test "$WINDOWS_DELTA_COUNT" -eq 1
+          test "$WINDOWS_DELTA_COUNT" -ge 1
+          COMPAT_DELTA="release-assets/JARVIS-$VERSION-from-0.3.4-windows-x64.delta.zip"
+          test -s "$COMPAT_DELTA"
+          test -s "$COMPAT_DELTA.sha256"
           for delta in release-assets/*.delta.zip; do
             [[ -f "$delta" ]] || continue
             expected="$(awk 'NR==1 {print $1}' "$delta.sha256")"
