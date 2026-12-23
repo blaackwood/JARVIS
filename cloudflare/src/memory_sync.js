@@ -30,18 +30,39 @@ function normalizeMemory(raw) {
   }
   return result;
 }
+function hashText(value) {
+  let left = 0x811c9dc5, right = 0x9e3779b9;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    left = Math.imul(left ^ code, 0x01000193) >>> 0;
+    right = Math.imul(right ^ (code + i), 0x85ebca6b) >>> 0;
+  }
+  return left.toString(16).padStart(8, "0") + right.toString(16).padStart(8, "0");
+}
 function addConflict(memory, category, key, existing, proposed) {
   if (!Array.isArray(memory.conflicts)) memory.conflicts = [];
-  memory.conflicts.push({
-    id: "conf-" + crypto.randomUUID().replace(/-/g, "").slice(0, 24),
+  const payload = {
     category: String(category), key: String(key),
     existing_value: entryValue(existing) || "[removed]",
-    proposed_value: entryValue(proposed) || "[removed on another device]",
-    existing_source: entrySource(existing), proposed_source: entrySource(proposed),
+    proposed_value: entryValue(proposed) || "[removed on another device]"
+  };
+  const fingerprint = stable(payload);
+  const baseId = "conf-" + hashText(fingerprint);
+  const list = memory.conflicts;
+  const pending = list.find((item) => item?.id === baseId && item?.status === "pending");
+  if (pending) return pending.id;
+  const resolved = list.some((item) => item?.id === baseId);
+  const id = resolved ? baseId + "-" + crypto.randomUUID().replace(/-/g, "").slice(0, 8) : baseId;
+  list.push({
+    id, ...payload,
+    existing_source: entrySource(existing),
+    proposed_source: entrySource(proposed),
     created_at: new Date().toISOString(), status: "pending"
   });
-  memory.conflicts = memory.conflicts.slice(-200);
+  memory.conflicts = list.slice(-200);
+  return id;
 }
+
 function mergeAppendOnly(current, baseline, incoming) {
   const result = Array.isArray(current) ? clone(current) : [];
   const before = Array.isArray(baseline) ? baseline : [];
@@ -169,33 +190,55 @@ export async function syncMemoryReplica(db, body) {
   if (new TextEncoder().encode(JSON.stringify(body)).length > MAX_SNAPSHOT_BYTES) {
     throw new Error("Memory snapshot is too large.");
   }
-  const [stateRow, deviceRow] = await Promise.all([
-    db.prepare("SELECT snapshot_json FROM memory_sync_state WHERE id = 1").first(),
-    db.prepare("SELECT snapshot_json FROM memory_sync_devices WHERE device_id = ?").bind(deviceId).first()
-  ]);
-  let current = null, baseline = null, currentProjects = [], baselineProjects = [];
-  try {
-    if (stateRow?.snapshot_json) {
-      const doc = JSON.parse(stateRow.snapshot_json);
-      current = doc.memory || null;
-      currentProjects = Array.isArray(doc.projects) ? doc.projects : [];
+
+  const now = nowSeconds();
+  await db.prepare(
+    "INSERT OR IGNORE INTO memory_sync_state (id, snapshot_json, updated_at, version) VALUES (1, ?, ?, 0)"
+  ).bind(JSON.stringify({memory: null, projects: []}), now).run();
+
+  // Optimistic transaction: only one concurrent device may publish against a
+  // particular canonical version. A stale writer retries from the new version.
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const [stateRow, deviceRow] = await Promise.all([
+      db.prepare("SELECT snapshot_json, version FROM memory_sync_state WHERE id = 1").first(),
+      db.prepare("SELECT snapshot_json FROM memory_sync_devices WHERE device_id = ?").bind(deviceId).first()
+    ]);
+    let current = null, baseline = null, currentProjects = [], baselineProjects = [];
+    try {
+      if (stateRow?.snapshot_json) {
+        const doc = JSON.parse(stateRow.snapshot_json);
+        current = doc.memory || null;
+        currentProjects = Array.isArray(doc.projects) ? doc.projects : [];
+      }
+      if (deviceRow?.snapshot_json) {
+        const doc = JSON.parse(deviceRow.snapshot_json);
+        baseline = doc.memory || null;
+        baselineProjects = Array.isArray(doc.projects) ? doc.projects : [];
+      }
+    } catch {
+      throw new Error("Stored memory snapshot is invalid; no data was changed.");
     }
-    if (deviceRow?.snapshot_json) {
-      const doc = JSON.parse(deviceRow.snapshot_json);
-      baseline = doc.memory || null;
-      baselineProjects = Array.isArray(doc.projects) ? doc.projects : [];
+
+    const result = mergeMemorySnapshots(
+      current, baseline, body.memory, currentProjects, baselineProjects,
+      Array.isArray(body.projects) ? body.projects : []
+    );
+    const snapshot = JSON.stringify({memory: result.memory, projects: result.projects});
+    const stamp = nowSeconds();
+    const version = Number(stateRow?.version || 0);
+    const writes = await db.batch([
+      db.prepare("UPDATE memory_sync_state SET snapshot_json = ?, updated_at = ?, version = version + 1 WHERE id = 1 AND version = ?")
+        .bind(snapshot, stamp, version),
+      db.prepare(
+        "INSERT INTO memory_sync_devices (device_id, snapshot_json, updated_at) " +
+        "SELECT ?, ?, ? WHERE changes() = 1 " +
+        "ON CONFLICT(device_id) DO UPDATE SET snapshot_json = excluded.snapshot_json, updated_at = excluded.updated_at"
+      ).bind(deviceId, snapshot, stamp)
+    ]);
+    const changedRows = Number(writes?.[0]?.meta?.changes || 0);
+    if (changedRows === 1) {
+      return {...result, ok: true, device_id: deviceId};
     }
-  } catch {
-    throw new Error("Stored memory snapshot is invalid; no data was changed.");
   }
-  const result = mergeMemorySnapshots(current, baseline, body.memory, currentProjects, baselineProjects,
-    Array.isArray(body.projects) ? body.projects : []);
-  const now = nowSeconds(), snapshot = JSON.stringify({memory: result.memory, projects: result.projects});
-  await db.batch([
-    db.prepare("INSERT INTO memory_sync_state (id, snapshot_json, updated_at) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET snapshot_json=excluded.snapshot_json, updated_at=excluded.updated_at")
-      .bind(snapshot, now),
-    db.prepare("INSERT INTO memory_sync_devices (device_id, snapshot_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(device_id) DO UPDATE SET snapshot_json=excluded.snapshot_json, updated_at=excluded.updated_at")
-      .bind(deviceId, snapshot, now)
-  ]);
-  return {...result, ok: true, device_id: deviceId};
+  throw new Error("Memory changed on another device during sync; retry shortly.");
 }
