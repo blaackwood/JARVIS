@@ -1,3 +1,4 @@
+import { mergeMemorySnapshots } from "../src/memory_sync.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { parseTodo, serializeTodo, validId, calendarIdFromPath, resourceInfo, discoveryRootProps, isPrincipalDiscoveryPath, principalProps, principalMissingPropstat, profileXml } from "../src/index.js";
@@ -116,4 +117,46 @@ test("routes custom list collection paths and VTODO resources", () => {
     id: "tests-jarvis"
   });
   assert.equal(resourceInfo("/dav/calendars/jarvis/Lembretes/../outside.ics"), null);
+});
+
+import { mergeMemorySnapshots } from "../src/memory_sync.js";
+
+test("memory sync: empty second device cannot erase first device memory", () => {
+  const mac = {identity:{name:{value:"Gabriel"}},preferences:{},projects:{},relationships:{},wishes:{},notes:{},sessions:[],conflicts:[],monitors:{}};
+  const empty = {identity:{},preferences:{},projects:{},relationships:{},wishes:{},notes:{},sessions:[],conflicts:[],monitors:{}};
+  const seeded = mergeMemorySnapshots(null, null, mac);
+  const windows = mergeMemorySnapshots(seeded.memory, null, empty);
+  assert.equal(windows.memory.identity.name.value, "Gabriel");
+});
+
+test("memory sync: concurrent edits create a conflict without overwriting canonical value", () => {
+  const base = {identity:{city:{value:"Piedade"}},preferences:{},projects:{},relationships:{},wishes:{},notes:{},sessions:[],conflicts:[],monitors:{}};
+  const mac = structuredClone(base), windows = structuredClone(base);
+  mac.identity.city = {value:"Sorocaba"};
+  windows.identity.city = {value:"Campinas"};
+  const first = mergeMemorySnapshots(base, base, mac);
+  const second = mergeMemorySnapshots(first.memory, base, windows);
+  assert.equal(second.memory.identity.city.value, "Sorocaba");
+  assert.equal(second.memory.conflicts.length, 1);
+  assert.equal(second.memory.conflicts[0].proposed_value, "Campinas");
+});
+
+test("memory sync: conflict resolution propagates to another desktop", () => {
+  const pending = {id:"conf-123",category:"identity",key:"city",existing_value:"Sorocaba",proposed_value:"Campinas",status:"pending"};
+  const base = {identity:{city:{value:"Sorocaba"}},preferences:{},projects:{},relationships:{},wishes:{},notes:{},sessions:[],conflicts:[pending],monitors:{}};
+  const mac = structuredClone(base);
+  mac.conflicts[0].status = "accepted_new";
+  const changed = mergeMemorySnapshots(base, base, mac);
+  const windows = mergeMemorySnapshots(changed.memory, base, base);
+  assert.equal(windows.memory.conflicts[0].status, "accepted_new");
+});
+
+test("memory sync: project notes merge as append-only context", () => {
+  const base = {identity:{},preferences:{},projects:{},relationships:{},wishes:{},notes:{},sessions:[],conflicts:[],monitors:{}};
+  const projects = [{name:"Rank Estudos",status:"Active",decisions:["Keep free"],next_steps:[],blockers:[],notes:[]}];
+  const seeded = mergeMemorySnapshots(null, null, base, [], [], projects);
+  const updated = structuredClone(seeded.projects);
+  updated[0].next_steps.push("Add memory sync");
+  const result = mergeMemorySnapshots(seeded.memory, seeded.memory, base, seeded.projects, seeded.projects, updated);
+  assert.ok(result.projects[0].next_steps.includes("Add memory sync"));
 });
