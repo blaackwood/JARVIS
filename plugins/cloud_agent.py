@@ -111,51 +111,47 @@ def _test_connection(values=None) -> tuple[bool, str]:
             setup = _worker_request("GET", "api/setup", values=values)
             detail = "Connected to JARVIS Cloudflare storage."
             detail += (
-                "\n\niPhone - Apple Reminders list JARVIS"
-                f"\nInstall profile: {setup.get('setup_profile_url', '')}"
-                f"\nPrivate setup page: {setup.get('credentials_url', '')}"
-                "\nUse username 'jarvis' and the CalDAV password configured for this Worker."
+                "\\n\\niPhone - Apple Reminders list JARVIS"
+                f"\\nInstall profile: {setup.get('setup_profile_url', '')}"
+                f"\\nPrivate setup page: {setup.get('credentials_url', '')}"
+                "\\nUse username 'jarvis' and the CalDAV password configured for this Worker."
             )
-            start_reminder_sync()
-            memory_ok, memory_detail = sync_memory_snapshot(values)
+        else:
+            client = _client(values)
+            response = client.request("POST", "hello", {}, timeout=12)
+            if response.get("server") != "jarvis-cloud":
+                return False, "The paired endpoint did not identify itself as a JARVIS cloud body."
+            phones = int(response.get("telegram_phones") or 0)
+            configured = bool(response.get("telegram_configured"))
+            name = str(response.get("name") or "JARVIS")
+            detail = f"Connected to {name}'s cloud body."
+            detail += " Telegram is configured." if configured and phones else " Cloud link works, but Telegram has no approved phone yet."
+            try:
+                setup = client.request("POST", "caldav_info", {}, timeout=12)
+            except Exception:
+                setup = {}
+            if setup.get("ok"):
+                detail += (
+                    "\\n\\niPhone - Apple Reminders list JARVIS"
+                    f"\\nInstall profile: {setup.get('setup_profile_url', '')}"
+                    f"\\nPrivate account details: {setup.get('credentials_url', '')}"
+                    "\\nInstall the profile, enable full trust for the JARVIS root certificate, "
+                    "then open the private details link to enter the account password when iOS asks."
+                )
+            else:
+                detail += " The cloud endpoint is connected, but its CalDAV setup route is not available yet; update the cloud server."
+
+        start_reminder_sync()
+        memory_ok, memory_detail = sync_memory_snapshot(values)
         if memory_ok:
             from memory.config_manager import save_plugin_config
             save_plugin_config("cloud_agent", {"memory_sync_enabled": True})
-        detail += "\n\nPersonal memory: " + ("synchronized." if memory_ok else memory_detail)
+        detail += "\\n\\nPersonal memory: " + ("synchronized." if memory_ok else memory_detail)
         if memory_ok:
-            detail += "\nThis computer is now paired for automatic memory sync."
-        return True, detail
-
-        client = _client(values)
-        response = client.request("POST", "hello", {}, timeout=12)
-        if response.get("server") != "jarvis-cloud":
-            return False, "The paired endpoint did not identify itself as a JARVIS cloud body."
-        phones = int(response.get("telegram_phones") or 0)
-        configured = bool(response.get("telegram_configured"))
-        name = str(response.get("name") or "JARVIS")
-        detail = f"Connected to {name}'s cloud body."
-        detail += " Telegram is configured." if configured and phones else " Cloud link works, but Telegram has no approved phone yet."
-        try:
-            setup = client.request("POST", "caldav_info", {}, timeout=12)
-        except Exception:
-            setup = {}
-        if setup.get("ok"):
-            detail += (
-                "\n\niPhone - Apple Reminders list JARVIS"
-                f"\nInstall profile: {setup.get('setup_profile_url', '')}"
-                f"\nPrivate account details: {setup.get('credentials_url', '')}"
-                "\nInstall the profile, enable full trust for the JARVIS root certificate, "
-                "then open the private details link to enter the account password when iOS asks."
-            )
-        else:
-            detail += " The cloud endpoint is connected, but its CalDAV setup route is not available yet; update the cloud server."
-        start_reminder_sync()
-        memory_ok, memory_detail = sync_memory_snapshot(values)
-        detail += "\n\nPersonal memory: " + ("synchronized." if memory_ok else memory_detail)
+            detail += "\\nThis computer is now paired for automatic memory sync."
         return True, detail
     except Exception as exc:
         return False, f"Cloud connection failed: {type(exc).__name__}: {str(exc)[:180]}"
-
 
 
 def sync_reminder_states() -> tuple[bool, str]:
