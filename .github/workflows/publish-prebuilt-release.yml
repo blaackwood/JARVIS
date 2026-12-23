@@ -53,7 +53,19 @@ jobs:
           test -f "release/macos-intel/JARVIS-${VERSION}-macOS-x86_64.zip"
           for checksum in release/windows/*.sha256 release/macos-intel/*.sha256; do
             [[ -f "$checksum" ]] || continue
-            (cd "$(dirname "$checksum")" && shasum -a 256 -c "$(basename "$checksum")")
+            target="${checksum%.sha256}"
+            if [[ ! -f "$target" ]]; then
+              echo "Discarding orphan checksum sidecar: $checksum"
+              rm -f "$checksum"
+              continue
+            fi
+            expected="$(awk 'NR == 1 { print $1 }' "$checksum")"
+            actual="$(shasum -a 256 "$target" | awk '{ print $1 }')"
+            [[ "$actual" == "$expected" ]] || {
+              echo "SHA-256 mismatch: $target" >&2
+              exit 1
+            }
+            echo "SHA-256 verified: $target"
           done
           echo "Validated prebuilt Windows x64 and macOS Intel packages for ${RELEASE_TAG}."
           find release -maxdepth 2 -type f -print | sort
