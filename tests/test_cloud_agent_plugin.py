@@ -233,12 +233,15 @@ class CloudAgentPluginTests(unittest.TestCase):
                   {"ok": True, "setup_profile_url": "https://jarvis.test/setup/JARVIS.mobileconfig",
                    "credentials_url": "https://jarvis.test/setup", "username": "jarvis"}
               ]) as request,
-              patch.object(cloud_agent, "start_reminder_sync", return_value=True)):
+              patch.object(cloud_agent, "start_reminder_sync", return_value=True),
+              patch.object(cloud_agent, "sync_memory_snapshot",
+                            return_value=(True, "personal and project memory synchronized through Cloudflare"))):
             ok, detail = cloud_agent._test_connection({"worker_url": "https://jarvis.test",
                                                        "worker_token": "x" * 48})
         self.assertTrue(ok)
         self.assertIn("JARVIS Cloudflare storage", detail)
         self.assertIn("JARVIS.mobileconfig", detail)
+        self.assertIn("Personal memory: synchronized.", detail)
         self.assertEqual(request.call_args_list[0].args[:2], ("GET", "api/health"))
         self.assertEqual(request.call_args_list[1].args[:2], ("GET", "api/setup"))
 
