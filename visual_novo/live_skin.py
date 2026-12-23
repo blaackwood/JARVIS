@@ -50,7 +50,11 @@ def _mac_ui_trace(message):
     except Exception:
         pass
 
-from starter_tasks import default_starter_tasks, visible_task_cards
+def visible_task_cards(tasks: list[dict]) -> list[dict]:
+    """Expose only real background-task records; never fabricate examples."""
+    active = [task for task in tasks if int(task.get("st", 2)) < 2]
+    done = [task for task in tasks if int(task.get("st", 2)) == 2][:8]
+    return active + done
 
 PALETTE = [(130, 98, 255), (60, 255, 200), (255, 176, 64), (255, 100, 140), (120, 190, 255)]
 DAYN = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
@@ -72,10 +76,10 @@ class LiveSkin(NovoVisual):
         self.live = True
         self.auto = False
         self.name = (getattr(win, "_assistant_name", "JARVIS") or "JARVIS").upper()
-        # Restore the three original starter satellites immediately. They
-        # remain templates until the user selects one and starts a real task.
-        self.tasks, self.routines = default_starter_tasks(), []
-        self.tasks_hint = self._tr("(clique num cartão para ver os detalhes)")
+        # Only the live task engine may populate this board. The daily briefing
+        # belongs to Routines, never to the task satellites.
+        self.tasks, self.routines = [], []
+        self.tasks_hint = self._tr("(nenhuma tarefa em segundo plano)")
         self.log = []
         self._workspace_open = False
         self.workspace = None
@@ -245,7 +249,7 @@ class LiveSkin(NovoVisual):
         from memory.config_manager import normalize_app_language
         self._language = normalize_app_language(language)
         self.edit.setPlaceholderText(self._tr("Fale com o Jarvis ou digite um comando..."))
-        self.tasks_hint = self._tr("(clique num cartão para ver os detalhes)")
+        self.tasks_hint = self._tr("(clique num cartão para ver os detalhes)" if self.tasks else "(nenhuma tarefa em segundo plano)")
         self._cache_t = 0.0
         if self.workspace is not None:
             self.workspace.set_language(self._language)
@@ -983,9 +987,9 @@ class LiveSkin(NovoVisual):
                           "tag": ("Failed" if self._language == "en-US" else "Falhou") if stt == "failed" else ("Task" if self._language == "en-US" else "Tarefa"),
                           "due": stt.replace("_", " ") + (" · %.1f/%s min" % (used / 60.0, mins) if mins else ""),
                           "pr": 2 if stt == "failed" else (1 if col == 1 else 0), "st": col, "pg": pg})
-        # Starter satellites are the empty-state default. Completed historical
-        # tasks must not hide them when there is no queued/running work.
+        # Show only real tasks returned by the task engine. No sample cards.
         self.tasks = visible_task_cards(tasks)
+        self.tasks_hint = self._tr("(clique num cartão para ver os detalhes)" if self.tasks else "(nenhuma tarefa em segundo plano)")
         # rotinas
         routines = []
         try:
@@ -1050,16 +1054,10 @@ class LiveSkin(NovoVisual):
         routines.sort(key=lambda r: (not r["on"], r["_nt"] == 0, r["_nt"]))
         self.routines = routines
 
-    def _advance(self, i):                       # clique no cartao de tarefa/satélite
+    def _advance(self, i):                       # abre uma tarefa real
         t = self.tasks[i]
         if t.get("id"):
             self._via_real(self.win._open_task, t["id"], "TAREFA")
-        elif t.get("starter_prompt"):
-            prefix = ("Create a background task: " if self._language == "en-US"
-                      else "Crie uma tarefa em segundo plano: ")
-            self._goto("home")
-            self._focus_prompt(prefix + t["starter_prompt"])
-            self._note(self._tr("Modelo de tarefa selecionado. Revise e envie para iniciar."))
 
     def _open_routine_i(self, i):                # clique no cartao de rotina
         r = self.routines[i]

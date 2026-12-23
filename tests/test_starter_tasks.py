@@ -1,37 +1,24 @@
 from visual_novo.starter_tasks import default_starter_tasks, visible_task_cards
 
 
-def test_three_original_starter_tasks_are_available():
-    tasks = default_starter_tasks()
-    assert len(tasks) == 3
-    assert [task["t"] for task in tasks] == [
-        "Gerar resumo semanal das notícias",
-        "Organizar a pasta de downloads",
-        "Configurar uma voz feminina para o JARVIS",
+def test_empty_task_board_stays_empty():
+    assert default_starter_tasks() == []
+    assert visible_task_cards([]) == []
+
+
+def test_completed_history_contains_only_real_tasks():
+    history = [{"t": "Real completed task", "st": 2, "pg": 1.0}]
+    assert visible_task_cards(history) == history
+
+
+def test_live_tasks_are_preserved_without_templates():
+    live = [
+        {"t": "Research", "st": 0, "pg": 0.0},
+        {"t": "Done", "st": 2, "pg": 1.0},
     ]
-    assert all(task["starter"] for task in tasks)
-    assert all(task["st"] == 0 and task["pg"] == 0.0 for task in tasks)
+    assert visible_task_cards(live) == live
 
 
-def test_starter_tasks_are_templates_not_running_jobs():
-    first = default_starter_tasks()
-    second = default_starter_tasks()
-    assert all(task.get("starter_prompt") for task in first)
-    first[0]["t"] = "changed"
-    assert second[0]["t"] == "Gerar resumo semanal das notícias"
-
-
-def test_completed_history_does_not_hide_default_satellites():
-    history = [{"t": "Old task", "st": 2, "pg": 1.0}]
-    cards = visible_task_cards(history)
-    assert [task["t"] for task in cards] == [
-        "Gerar resumo semanal das notícias",
-        "Organizar a pasta de downloads",
-        "Configurar uma voz feminina para o JARVIS",
-    ]
-
-
-def test_live_tasks_replace_starter_satellites_until_no_active_work():
-    live = [{"t": "Research", "st": 0, "pg": 0.0}, {"t": "Done", "st": 2, "pg": 1.0}]
-    cards = visible_task_cards(live)
-    assert [task["t"] for task in cards] == ["Research", "Done"]
+def test_completed_task_history_is_bounded():
+    history = [{"t": f"Done {i}", "st": 2, "pg": 1.0} for i in range(10)]
+    assert visible_task_cards(history) == history[:8]
