@@ -372,7 +372,7 @@ class LiveSkin(NovoVisual):
             # document height, then keep the newest activity in view.
             QTimer.singleShot(0, self._scroll_activity_to_bottom)
         quiz_open = self.quiz_card is not None and self.quiz_card.isVisible()
-        show_activity = getattr(self, "_act_open", True) and self.tab == "home" and self.panel is None and not quiz_open and not self._media_attached and not self._workspace_open
+        show_activity = getattr(self, "_act_open", True) and self.tab == "home" and not quiz_open and not self._media_attached and not self._workspace_open
         self.activity_select.setVisible(show_activity)
         if show_activity:
             self.activity_select.raise_()
