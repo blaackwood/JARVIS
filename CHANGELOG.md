@@ -2,27 +2,23 @@
 
 All notable changes to JARVIS are documented here.
 
-## [Unreleased]
+## [0.4.2] - 2026-12-22
 
 ### Added
 - A Windows native desktop end-to-end test that launches an isolated WinForms application, locates controls through UI Automation, types and clicks through JARVIS screenact, and verifies the visible postcondition.
 - A desktop-autonomy acceptance map documenting the four modes, permission scopes, execution cycle, security boundaries, undo coverage and platform limitations.
 - Regression coverage for startup-inventory scope routing and the visible desktop-action lifecycle indicator.
+- A privacy-minimal append-only action journal and read-only action_history capability.
+- Restart-safe undo descriptors for supported file creation, copy, move, rename, write and desktop-organization operations, with before-image integrity checks and crash-recovery safeguards.
+- Mission postcondition checks for visible text and the expected foreground application/window using the operating-system accessibility tree.
 
 ### Improved
-- Startup inventory now requests the central `processes` permission scope before the observation action is dispatched.
-- The Windows CI suite now runs native desktop perception/input E2E checks; the core suite also includes browser-default detection.
-
-### Existing additions
-- A privacy-minimal append-only action journal that records tool start, result category and duration without storing passwords, message bodies, form values, file contents or full filesystem paths.
-- A read-only action_history capability so JARVIS can report recent work from its own journal.
-- Restart-safe undo descriptors for supported file creation, copy, move, rename, write and desktop-organization operations, with before-image integrity checks and idempotent recovery after interruption.
-- File undo now rejects symlink paths and uses bounded content hashes rather than trusting file size and modification time alone.
-- Mission postcondition checks for visible text and the expected foreground application/window, using the operating-system accessibility tree.
-
-### Improved
-- Native desktop emergency-stop coverage and cooperative interruption during typing and drag operations.
-- File undo refuses to overwrite newer user changes and leaves conflicting paths untouched.
+- Live Mission Commander missions can use the desktop and browser control tools through the same authorization, permission and emergency-stop path as direct actions.
+- System perception now reports optional temperature/GPU readings and an opt-in, privacy-minimal startup-program inventory.
+- Startup inventory requests the central `processes` permission scope before observation is dispatched.
+- Persistent automation requires HUD confirmation by default; legacy stored allows are not treated as explicit user consent.
+- Windows CI now exercises native desktop perception/input and visible postconditions in addition to the unit and updater suites.
+- Native desktop emergency-stop coverage, cooperative interruption, and file undo conflict protection.
 
 ## [0.4.1] - 2026-12-22
 
