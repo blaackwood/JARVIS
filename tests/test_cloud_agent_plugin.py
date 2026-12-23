@@ -322,7 +322,6 @@ class CloudAgentPluginTests(unittest.TestCase):
         with (
             patch.object(cloud_agent, "_worker_config", return_value=("https://jarvis.test", "x" * 48)),
             patch.object(cloud_agent, "_worker_request", side_effect=responses) as request,
-            patch.object(cloud_agent, "_worker_config", return_value=("https://jarvis.test", "x" * 48)),
             patch.object(cm, "get_plugin_config", return_value={}),
             patch.object(cm, "save_plugin_config") as save_config,
             patch.object(mm, "load_memory", return_value=local_memory),
@@ -330,7 +329,7 @@ class CloudAgentPluginTests(unittest.TestCase):
             patch.object(pm, "list_projects", return_value=[]),
             patch.object(pm, "update_project") as save_project,
         ):
-            ok, detail = cloud_agent.sync_memory_snapshot()
+            ok, detail = cloud_agent._sync_memory_snapshot_impl()
 
         self.assertTrue(ok, detail)
         self.assertEqual(request.call_args_list[0].args[:2], ("GET", "api/health"))
