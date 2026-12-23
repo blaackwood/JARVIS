@@ -27,7 +27,7 @@ class AuthorizationPolicyTests(unittest.TestCase):
     def test_default_policy_distinguishes_allow_confirm_and_deny(self):
         policy = authorization.get_policy()["classes"]
         self.assertEqual(policy["read_only"], "allow")
-        self.assertEqual(policy["persistent_automation"], "allow")
+        self.assertEqual(policy["persistent_automation"], "confirm")
         self.assertEqual(policy["destructive_change"], "confirm")
         self.assertEqual(policy["security_bypass"], "deny")
         self.assertEqual(policy["credential_exposure"], "deny")
@@ -79,10 +79,10 @@ class AuthorizationPolicyTests(unittest.TestCase):
     def test_authorization_check_is_audited(self):
         action_class, decision = authorization.authorize(
             "background_tasks", {"action": "routine_add"})
-        self.assertEqual((action_class, decision), ("persistent_automation", "allow"))
+        self.assertEqual((action_class, decision), ("persistent_automation", "confirm"))
         row = json.loads(self.audit_path.read_text(encoding="utf-8").splitlines()[-1])
         self.assertEqual(row["event"], "authorization_check")
-        self.assertEqual(row["decision"], "allow")
+        self.assertEqual(row["decision"], "confirm")
 
     def test_focus_mode_is_a_reversible_user_requested_session(self):
         self.assertEqual(authorization.classify_action("focus_mode", {"action": "start"}), "reversible_change")

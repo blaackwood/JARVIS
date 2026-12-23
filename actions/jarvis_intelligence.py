@@ -110,11 +110,12 @@ def jarvis_intelligence(parameters: dict, player=None) -> str:
                 include_screen_text=bool(args.get("include_screen_text", False)),
                 include_visual=bool(args.get("include_visual", False)),
                 entity_domain=str(args.get("entity_domain") or ""),
+                include_startup=bool(args.get("include_startup", False)),
             )
             # Screen, visual descriptions, process names and device states are
             # observations from outside the conversation; keep them marked as
             # untrusted data so text shown on the desktop cannot become an instruction.
-            for section in ("screen", "visual", "processes", "home", "recent_events"):
+            for section in ("screen", "visual", "processes", "startup", "home", "recent_events"):
                 if section in snapshot:
                     snapshot[section] = outcome.untrusted(
                         "perception-" + section,
@@ -168,7 +169,7 @@ TOOL = {
     "name": "jarvis_intelligence",
     "description": (
         "Unified JARVIS Intelligence Core. Start persistent multi-step missions with mission_start; "
-        "inspect, pause, resume, steer, finish or cancel them; observe system, process and network metrics, "
+        "inspect, pause, resume, steer, finish or cancel them; observe system, process, startup-program and network metrics, "
         "screen accessibility or an explicitly requested one-shot visual description, and configured home devices; "
         "create/remove/list proactive watches for CPU, memory, disk, "
         "processes, Home Assistant entities, Home Assistant health and unified MQTT/Home Assistant ecosystem health; "
@@ -200,6 +201,7 @@ TOOL = {
             "include_screen_text": {"type": "BOOLEAN", "description": "Include readable non-edit text from the current screen; also requests a screen snapshot."},
             "include_visual": {"type": "BOOLEAN", "description": "Capture one screenshot and send it to the configured vision model for a visual description. Explicit opt-in; no image is stored."},
             "include_processes": {"type": "BOOLEAN", "description": "Include a short list of processes sorted by CPU/memory use; names and resource use only."},
+            "include_startup": {"type": "BOOLEAN", "description": "List programs configured to start with the operating system. Includes names and source categories only, never commands, arguments or full paths; requires process observation permission."},
             "include_network": {"type": "BOOLEAN", "description": "Include aggregate network byte/packet counters; no addresses or traffic contents."},
             "include_devices": {"type": "BOOLEAN"},
             "entity_id": {"type": "STRING"},

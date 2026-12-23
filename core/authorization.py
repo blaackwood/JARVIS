@@ -28,7 +28,7 @@ DEFAULT_POLICY = {
         "reversible_change": "allow",
         "code_execution": "confirm",
         "physical_device_control": "confirm",
-        "persistent_automation": "allow",
+        "persistent_automation": "confirm",
         "destructive_change": "confirm",
         "external_commitment": "confirm",
         "security_bypass": "deny",

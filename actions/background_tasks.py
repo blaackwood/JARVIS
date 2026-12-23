@@ -89,8 +89,11 @@ def background_tasks(parameters: dict, player=None) -> str:
                     minutes=int(a.get("minutes") or 10),
                     weekday=a.get("weekday"),
                 )
-                authorization.record("routine_created", action_class, "allow",
-                                      "automatic_policy", routine["id"])
+                authorization.record(
+                    "routine_created", action_class, "allow",
+                    "human_confirmed" if decision == "confirm" else "automatic_policy",
+                    routine["id"],
+                )
                 return (f"Routine created: {routine['id']} at {routine['at']}; "
                         f"next run {time.strftime('%Y-%m-%d %H:%M', time.localtime(routine['next_run']))}.")
             if decision == "confirm":
@@ -128,8 +131,11 @@ def background_tasks(parameters: dict, player=None) -> str:
         def _remove_routine():
             removed = eng.remove_routine(routine_id)
             if removed:
-                authorization.record("routine_removed", action_class, "allow",
-                                     "automatic_policy", routine_id)
+                authorization.record(
+                    "routine_removed", action_class, "allow",
+                    "human_confirmed" if decision == "confirm" else "automatic_policy",
+                    routine_id,
+                )
                 return f"Routine {routine_id} removed."
             return f"No recurring routine with ID {routine_id}."
         if decision == "confirm":

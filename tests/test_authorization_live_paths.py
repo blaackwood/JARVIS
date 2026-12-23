@@ -35,6 +35,9 @@ class AuthorizationLivePathTests(unittest.TestCase):
         self.logs = []
         confirm.bind(show=lambda title, detail: self.shown.append((title, detail)),
                      hide=lambda: None, log=self.logs.append)
+        # These tests exercise the explicitly permitted path. The default policy
+        # is separately tested to require a HUD confirmation for persistent automation.
+        authorization.set_rule("persistent_automation", "allow")
         self.ensure_patch = patch("core.tasks.desktop.ensure", return_value=self.engine)
         self.ensure_patch.start()
 
@@ -55,7 +58,7 @@ class AuthorizationLivePathTests(unittest.TestCase):
             time.sleep(0.01)
         self.assertTrue(predicate(), "confirmation worker did not finish")
 
-    def test_recurring_routine_is_created_without_hud_approval(self):
+    def test_routine_can_run_without_repeat_prompt_after_explicit_policy_allow(self):
         result = background_module.background_tasks({
             "action": "routine_add", "task": "Teste isolado", "frequency": "daily",
             "at": "23:59", "minutes": 1,
@@ -64,7 +67,7 @@ class AuthorizationLivePathTests(unittest.TestCase):
         self.assertEqual(len(self.engine.created), 1)
         self.assertEqual(self.shown, [])
 
-    def test_recurring_routine_creation_is_audited_as_automatic(self):
+    def test_explicitly_allowed_routine_is_audited_as_automatic(self):
         background_module.background_tasks({
             "action": "routine_add", "task": "Teste automatico", "frequency": "daily",
             "at": "23:59", "minutes": 1,
@@ -75,7 +78,7 @@ class AuthorizationLivePathTests(unittest.TestCase):
         self.assertIn("automatic_policy", audit)
         self.assertEqual(self.shown, [])
 
-    def test_approved_routine_is_created_and_audited(self):
+    def test_explicitly_allowed_routine_is_created_and_audited(self):
         result = background_module.background_tasks({
             "action": "routine_add", "task": "Teste aprovado", "frequency": "daily",
             "at": "23:59", "minutes": 1,
@@ -87,7 +90,7 @@ class AuthorizationLivePathTests(unittest.TestCase):
         self.assertIn("routine_created", audit)
         self.assertIn("automatic_policy", audit)
 
-    def test_routine_removal_is_automatic_and_audited(self):
+    def test_explicitly_allowed_routine_removal_is_automatic_and_audited(self):
         result = background_module.background_tasks({
             "action": "routine_remove", "routine_id": "routine-test-001",
         })
@@ -97,6 +100,23 @@ class AuthorizationLivePathTests(unittest.TestCase):
         audit = audit_path.read_text(encoding="utf-8")
         self.assertIn("routine_removed", audit)
         self.assertIn("automatic_policy", audit)
+
+    def test_default_persistent_automation_requires_hud_approval(self):
+        authorization.set_rule("persistent_automation", "confirm")
+        result = background_module.background_tasks({
+            "action": "routine_add", "task": "Rotina protegida", "frequency": "daily",
+            "at": "23:59", "minutes": 1,
+        })
+        self.assertIn("CONFIRMATION_PENDING", result)
+        self.assertEqual(self.engine.created, [])
+        self.assertEqual(len(self.shown), 1)
+        self.assertIn("Rotina protegida", self.shown[0][1])
+        confirm.resolve(True)
+        self._wait(lambda: len(self.engine.created) == 1)
+        self.assertTrue(confirm.wait_for_workers(timeout=2.0))
+        audit = (Path(self.temp.name) / "audit.jsonl").read_text(encoding="utf-8")
+        self.assertIn("routine_created", audit)
+        self.assertIn("human_confirmed", audit)
 
     def test_policy_change_waits_for_human_approval(self):
         from actions.authorization import authorization as authorization_handler
@@ -121,7 +141,7 @@ class AuthorizationLivePathTests(unittest.TestCase):
         time.sleep(0.05)
         self.assertEqual(authorization.get_policy()["classes"]["reversible_change"], "allow")
 
-    def test_multiple_routines_can_be_created_without_confirmation_queue(self):
+    def test_multiple_routines_can_be_created_when_policy_explicitly_allows_them(self):
         first = background_module.background_tasks({
             "action": "routine_add", "task": "Primeira", "frequency": "daily",
             "at": "23:59", "minutes": 1,

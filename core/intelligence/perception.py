@@ -8,6 +8,7 @@ images or contents.
 """
 from __future__ import annotations
 
+import os
 import platform
 import time
 from datetime import datetime
@@ -46,6 +47,14 @@ def _system_metrics(include_network: bool = False) -> dict:
             "battery_percent": round(float(battery.percent), 1) if battery else None,
             "battery_plugged": bool(battery.power_plugged) if battery else None,
         }
+        try:
+            from actions.system_monitor import _get_cpu_temp, _get_gpu_usage
+            cpu_temp = _get_cpu_temp()
+            gpu_usage = _get_gpu_usage()
+        except Exception:
+            cpu_temp, gpu_usage = -1.0, -1.0
+        result["cpu_temp_c"] = round(float(cpu_temp), 1) if cpu_temp and cpu_temp > 0 else None
+        result["gpu_percent"] = round(float(gpu_usage), 1) if gpu_usage is not None and gpu_usage >= 0 else None
         if include_network:
             try:
                 counters = psutil.net_io_counters(pernic=False)
@@ -60,6 +69,110 @@ def _system_metrics(include_network: bool = False) -> dict:
         return result
     except Exception as exc:
         return {"available": False, "reason": type(exc).__name__}
+
+
+def _startup_summary(limit: int = 80) -> dict:
+    """List startup entry names and source locations, never their commands or full paths."""
+    system = platform.system()
+    rows: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+
+    def add(name: str, source: str, kind: str) -> None:
+        label = str(name or "").strip()[:120]
+        origin = str(source or "")[:80]
+        key = (label.casefold(), origin.casefold())
+        if label and key not in seen:
+            seen.add(key)
+            rows.append({"name": label, "source": origin, "kind": kind})
+
+    try:
+        if system == "Windows":
+            import winreg
+
+            locations = (
+                (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", "Current user · Run", "login"),
+                (winreg.HKEY_LOCAL_MACHINE, r"Software\Microsoft\Windows\CurrentVersion\Run", "All users · Run", "login"),
+                (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\RunOnce", "Current user · RunOnce", "one_time"),
+                (winreg.HKEY_LOCAL_MACHINE, r"Software\Microsoft\Windows\CurrentVersion\RunOnce", "All users · RunOnce", "one_time"),
+            )
+            for root, key_path, source, kind in locations:
+                try:
+                    with winreg.OpenKey(root, key_path, 0, winreg.KEY_READ) as key:
+                        count = winreg.QueryInfoKey(key)[1]
+                        for index in range(count):
+                            try:
+                                name, _value, _value_type = winreg.EnumValue(key, index)
+                                add(name, source, kind)
+                            except OSError:
+                                continue
+                except OSError:
+                    continue
+
+            folders = (
+                (os.environ.get("APPDATA", ""), "User startup folder"),
+                (os.environ.get("PROGRAMDATA", ""), "Common startup folder"),
+            )
+            suffixes = {".lnk", ".exe", ".bat", ".cmd", ".ps1", ".vbs"}
+            for base, source in folders:
+                if not base:
+                    continue
+                folder = Path(base) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
+                try:
+                    for item in folder.iterdir():
+                        if item.is_file() and item.suffix.casefold() in suffixes:
+                            add(item.stem, source, "startup_file")
+                except OSError:
+                    continue
+
+        elif system == "Darwin":
+            home = Path.home()
+            locations = (
+                (home / "Library" / "LaunchAgents", "User LaunchAgents"),
+                (Path("/Library/LaunchAgents"), "System LaunchAgents"),
+                (Path("/Library/LaunchDaemons"), "System LaunchDaemons"),
+                (Path("/System/Library/LaunchAgents"), "Apple LaunchAgents"),
+                (Path("/System/Library/LaunchDaemons"), "Apple LaunchDaemons"),
+            )
+            for folder, source in locations:
+                try:
+                    for item in folder.iterdir():
+                        if item.is_file() and item.suffix.casefold() == ".plist":
+                            add(item.stem, source, "launchd")
+                except OSError:
+                    continue
+
+        elif system == "Linux":
+            home = Path.home()
+            config_home = Path(os.environ.get("XDG_CONFIG_HOME", home / ".config"))
+            locations = (
+                (config_home / "autostart", "User autostart"),
+                (Path("/etc/xdg/autostart"), "System autostart"),
+            )
+            for folder, source in locations:
+                try:
+                    for item in folder.iterdir():
+                        if item.is_file() and item.suffix.casefold() == ".desktop":
+                            add(item.stem, source, "desktop_entry")
+                except OSError:
+                    continue
+        else:
+            return {
+                "available": False, "platform": system,
+                "reason": "startup inventory is not supported on this platform",
+            }
+
+        rows.sort(key=lambda item: (item["source"].casefold(), item["name"].casefold()))
+        cap = max(1, min(200, int(limit)))
+        return {
+            "available": True,
+            "platform": system,
+            "count": len(rows),
+            "items": rows[:cap],
+            "truncated": max(0, len(rows) - cap),
+            "details_excluded": ["commands", "arguments", "full_paths"],
+        }
+    except Exception as exc:
+        return {"available": False, "platform": system, "reason": type(exc).__name__}
 
 
 def _process_summary(limit: int = 10) -> dict:
@@ -209,18 +322,19 @@ def collect_snapshot(
     include_screen_text: bool = False,
     include_visual: bool = False,
     entity_domain: str = "",
+    include_startup: bool = False,
 ) -> dict:
     """Return a fresh, non-persistent snapshot with explicitly requested detail.
 
     Visual capture implies a screen observation, but sends a frame to the
-    configured vision model only when include_visual=True. Screen, process and
-    network details require the user's persistent full-desktop grant.
+    configured vision model only when include_visual=True. Screen, process,
+    startup inventory and network details require the matching desktop permission.
     """
     include_screen = bool(include_screen or include_screen_text or include_visual)
     required_scopes = []
     if include_screen:
         required_scopes.append("screen_observation")
-    if include_processes or include_network:
+    if include_processes or include_network or include_startup:
         required_scopes.append("processes")
     if include_devices:
         required_scopes.append("devices")
@@ -243,6 +357,7 @@ def collect_snapshot(
             "screen_text_requested": bool(include_screen_text),
             "visual_requested": bool(include_visual),
             "processes_requested": bool(include_processes),
+            "startup_requested": bool(include_startup),
             "devices_requested": bool(include_devices),
             "persistent_recording": False,
         },
@@ -250,6 +365,8 @@ def collect_snapshot(
 
     if include_processes:
         snapshot["processes"] = _process_summary()
+    if include_startup:
+        snapshot["startup"] = _startup_summary()
 
     if include_screen:
         snapshot["screen"] = _screen_snapshot(include_text=include_screen_text)

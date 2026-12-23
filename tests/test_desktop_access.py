@@ -174,6 +174,7 @@ def test_screen_process_and_network_observation_are_blocked_without_grant():
             {"include_visual": True},
             {"include_processes": True},
             {"include_network": True},
+            {"include_startup": True},
         ):
             try:
                 collect_snapshot(**requested)

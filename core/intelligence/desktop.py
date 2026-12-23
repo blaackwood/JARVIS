@@ -65,14 +65,14 @@ class IntelligenceRuntime:
 
     def observe(self, include_screen=False, include_devices=False, entity_id="",
                 include_processes=False, include_network=False, include_screen_text=False,
-                include_visual=False, entity_domain=""):
+                include_visual=False, entity_domain="", include_startup=False):
         from core.intelligence.perception import collect_snapshot
         snapshot = collect_snapshot(
             include_screen=include_screen, include_tasks=True,
             include_devices=include_devices, entity_id=entity_id,
             include_processes=include_processes, include_network=include_network,
             include_screen_text=include_screen_text, include_visual=include_visual,
-            entity_domain=entity_domain,
+            entity_domain=entity_domain, include_startup=include_startup,
         )
         snapshot["watches"] = self.watches.list_watches()
         snapshot["recent_events"] = self.watches.recent_events(5)
