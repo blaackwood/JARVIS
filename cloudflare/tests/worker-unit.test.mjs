@@ -160,3 +160,17 @@ test("memory sync: project notes merge as append-only context", () => {
   const result = mergeMemorySnapshots(seeded.memory, seeded.memory, base, seeded.projects, seeded.projects, updated);
   assert.ok(result.projects[0].next_steps.includes("Add memory sync"));
 });
+
+
+test("memory sync: repeated sync does not duplicate the same pending conflict", () => {
+  const base = {identity:{city:{value:"Piedade"}},preferences:{},projects:{},relationships:{},wishes:{},notes:{},sessions:[],conflicts:[],monitors:{}};
+  const mac = structuredClone(base), windows = structuredClone(base);
+  mac.identity.city = {value:"Sorocaba"};
+  windows.identity.city = {value:"Campinas"};
+  const first = mergeMemorySnapshots(base, base, mac);
+  const second = mergeMemorySnapshots(first.memory, base, windows);
+  const retry = mergeMemorySnapshots(second.memory, base, windows);
+  assert.equal(second.memory.conflicts.length, 1);
+  assert.equal(retry.memory.conflicts.length, 1);
+  assert.equal(retry.memory.conflicts[0].id, second.memory.conflicts[0].id);
+});
