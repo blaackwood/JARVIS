@@ -90,6 +90,42 @@ class CloudMemoryReplicaTests(unittest.TestCase):
         self.assertIn("Add cross-device sync", row["next_steps"])
 
 
+    def test_conflict_resolution_propagates_to_the_other_device(self):
+        mac = self._memory()
+        mac["identity"]["city"] = {"value": "Piedade", "updated": "2026-12-23",
+                                   "provenance": {"source": "user_confirmed"}}
+        self.runtime.sync_memory_replica("mac-device-00000001", mac, [])
+        windows_first = self.runtime.sync_memory_replica("win-device-00000002", self._memory(), [])
+
+        mac["identity"]["city"] = {"value": "Sorocaba", "updated": "2026-12-23",
+                                   "provenance": {"source": "conversation_corrected"}}
+        self.runtime.sync_memory_replica("mac-device-00000001", mac, [])
+        windows_local = windows_first["memory"]
+        windows_local["identity"]["city"] = {
+            "value": "Campinas", "updated": "2026-12-23",
+            "provenance": {"source": "conversation_corrected"},
+        }
+        windows_conflict = self.runtime.sync_memory_replica(
+            "win-device-00000002", windows_local, []
+        )
+        pending = next(c for c in windows_conflict["memory"]["conflicts"] if c.get("status") == "pending")
+
+        mac_catches_up = self.runtime.sync_memory_replica(
+            "mac-device-00000001", mac, []
+        )
+        local_resolution = mac_catches_up["memory"]
+        conflict = next(c for c in local_resolution["conflicts"] if c.get("id") == pending["id"])
+        conflict["status"] = "accepted_new"
+        self.runtime.sync_memory_replica("mac-device-00000001", local_resolution, [])
+
+        windows_catches_up = self.runtime.sync_memory_replica(
+            "win-device-00000002", windows_conflict["memory"], []
+        )
+        resolved = next(c for c in windows_catches_up["memory"]["conflicts"]
+                        if c.get("id") == pending["id"])
+        self.assertEqual(resolved["status"], "accepted_new")
+
+
 class DesktopMemorySyncTests(unittest.TestCase):
     def test_desktop_sync_uses_private_pair_and_persists_server_snapshot(self):
         from unittest.mock import Mock
