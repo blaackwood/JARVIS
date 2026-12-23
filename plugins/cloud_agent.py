@@ -323,12 +323,11 @@ def sync_reminder_states() -> tuple[bool, str]:
 
 
 def _sync_memory_snapshot_impl(values=None) -> tuple[bool, str]:
-    """Sync this installation's personal and project memory over the pinned private link."""
-    worker = _worker_config(values)
-    pair_code = _pair_code(values)
-    if not worker and not pair_code:
-        return False, "memory sync requires the private JARVIS pair code or a configured Cloudflare Worker"
+    """Sync this installation's personal and project memory through the shared cloud."""
     try:
+        worker = _worker_config(values)
+        if not worker and not _pair_code(values):
+            return False, "configure the same Cloudflare Worker URL and API token on both computers"
         from memory.config_manager import get_plugin_config, save_plugin_config
         from memory.memory_manager import load_memory, save_memory
         from memory.project_memory import list_projects, update_project
@@ -339,21 +338,27 @@ def _sync_memory_snapshot_impl(values=None) -> tuple[bool, str]:
             device_id = uuid.uuid4().hex
             save_plugin_config("cloud_agent", {"memory_device_id": device_id})
 
-        request_body = {
-            "device_id": device_id,
-            "memory": load_memory(),
-            "projects": list_projects(),
-        }
         if worker:
-            response = _worker_request("POST", "api/memory_sync", request_body, values=values)
+            health = _worker_request("GET", "api/health", values=values)
+            if health.get("server") != "jarvis-cloudflare" or int(health.get("memory_sync_version") or 0) < 1:
+                return False, "the Cloudflare Worker needs the memory-sync update before sharing memory"
+            send_snapshot = lambda body: _worker_request("POST", "api/memory_sync", body, values=values)
+            cloud_name = "Cloudflare"
         else:
             client = _client(values)
             hello = client.request("POST", "hello", {}, timeout=12)
-            if int(hello.get("memory_sync_version") or 0) < 1:
-                return False, "the paired server needs the memory-sync update before it can share memory"
-            response = client.request("POST", "memory_sync", request_body, timeout=30)
+            if hello.get("server") != "jarvis-cloud" or int(hello.get("memory_sync_version") or 0) < 1:
+                return False, "the paired JARVIS server needs the memory-sync update"
+            send_snapshot = lambda body: client.request("POST", "memory_sync", body, timeout=30)
+            cloud_name = "private JARVIS cloud"
+
+        response = send_snapshot({
+            "device_id": device_id,
+            "memory": load_memory(),
+            "projects": list_projects(),
+        })
         if not response.get("ok") or not isinstance(response.get("memory"), dict):
-            return False, "the paired server did not return a valid memory snapshot"
+            return False, "the cloud service did not return a valid memory snapshot"
 
         local_memory = load_memory()
         remote_memory = response["memory"]
@@ -362,13 +367,13 @@ def _sync_memory_snapshot_impl(values=None) -> tuple[bool, str]:
         ):
             save_memory(remote_memory)
 
-        projects = response.get("projects")
-        if isinstance(projects, list):
+        remote_projects = response.get("projects")
+        if isinstance(remote_projects, list):
             local_projects = {
                 str(item.get("name") or "").strip().casefold(): item
                 for item in list_projects() if isinstance(item, dict)
             }
-            for project in projects:
+            for project in remote_projects:
                 if not isinstance(project, dict):
                     continue
                 name = str(project.get("name") or "").strip()
@@ -377,8 +382,8 @@ def _sync_memory_snapshot_impl(values=None) -> tuple[bool, str]:
                 current = local_projects.get(name.casefold()) or {}
                 status = str(project.get("status") or "").strip()
                 fields = ("decisions", "blockers", "next_steps", "notes")
-                changed = bool(status and status != str(current.get("status") or "").strip())
                 updates = {}
+                changed = bool(status and status != str(current.get("status") or "").strip())
                 for field in fields:
                     remote_items = project.get(field) or []
                     local_items = current.get(field) or []
@@ -387,11 +392,12 @@ def _sync_memory_snapshot_impl(values=None) -> tuple[bool, str]:
                         changed = True
                 if changed:
                     update_project(
-                        name, status=status if status and status != str(current.get("status") or "").strip() else None,
+                        name,
+                        status=status if status and status != str(current.get("status") or "").strip() else None,
                         decisions=updates.get("decisions"), blockers=updates.get("blockers"),
                         next_steps=updates.get("next_steps"), notes=updates.get("notes"),
                     )
-        return True, "personal and project memory synchronized"
+        return True, f"personal and project memory synchronized through {cloud_name}"
     except Exception as exc:
         return False, f"{type(exc).__name__}: {str(exc)[:180]}"
 
