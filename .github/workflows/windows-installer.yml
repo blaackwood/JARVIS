@@ -58,6 +58,7 @@ jobs:
           key: jarvis-windows-build-${{ steps.setup-python.outputs.python-version }}-${{ hashFiles('requirements.txt', 'installer_build.ps1') }}-${{ github.sha }}
           restore-keys: |
             jarvis-windows-build-${{ steps.setup-python.outputs.python-version }}-${{ hashFiles('requirements.txt', 'installer_build.ps1') }}-
+            jarvis-windows-build-${{ steps.setup-python.outputs.python-version }}-
 
       - name: Verify release tag matches application version
         shell: pwsh
