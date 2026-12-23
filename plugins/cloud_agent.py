@@ -10,6 +10,7 @@ from datetime import datetime
 import re
 import threading
 import time
+import uuid
 
 
 def _pair_code(values=None) -> str:
@@ -114,6 +115,7 @@ def _test_connection(values=None) -> tuple[bool, str]:
                 "\nUse username 'jarvis' and the CalDAV password configured for this Worker."
             )
             start_reminder_sync()
+            detail += "\n\nPersonal memory is not included in this reminders-only Cloudflare connector; use the private JARVIS pair code for cross-device memory."
             return True, detail
 
         client = _client(values)
@@ -140,6 +142,8 @@ def _test_connection(values=None) -> tuple[bool, str]:
         else:
             detail += " The cloud endpoint is connected, but its CalDAV setup route is not available yet; update the cloud server."
         start_reminder_sync()
+        memory_ok, memory_detail = sync_memory_snapshot(values)
+        detail += "\n\nPersonal memory: " + ("synchronized." if memory_ok else memory_detail)
         return True, detail
     except Exception as exc:
         return False, f"Cloud connection failed: {type(exc).__name__}: {str(exc)[:180]}"
@@ -314,12 +318,63 @@ def sync_reminder_states() -> tuple[bool, str]:
         _sync_lock.release()
 
 
+
+def sync_memory_snapshot(values=None) -> tuple[bool, str]:
+    """Sync this installation's personal and project memory over the pinned private link."""
+    if not _pair_code(values):
+        return False, "memory sync requires the private JARVIS pair code; Cloudflare currently syncs reminders only"
+    try:
+        from memory.config_manager import get_plugin_config, save_plugin_config
+        from memory.memory_manager import load_memory, save_memory
+        from memory.project_memory import list_projects, update_project
+
+        config = get_plugin_config("cloud_agent")
+        device_id = str(config.get("memory_device_id") or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{16,64}", device_id):
+            device_id = uuid.uuid4().hex
+            save_plugin_config("cloud_agent", {"memory_device_id": device_id})
+
+        client = _client(values)
+        hello = client.request("POST", "hello", {}, timeout=12)
+        if int(hello.get("memory_sync_version") or 0) < 1:
+            return False, "the paired server needs the memory-sync update before it can share memory"
+        response = client.request("POST", "memory_sync", {
+            "device_id": device_id,
+            "memory": load_memory(),
+            "projects": list_projects(),
+        }, timeout=30)
+        if not response.get("ok") or not isinstance(response.get("memory"), dict):
+            return False, "the paired server did not return a valid memory snapshot"
+
+        save_memory(response["memory"])
+        projects = response.get("projects")
+        if isinstance(projects, list):
+            for project in projects:
+                if not isinstance(project, dict):
+                    continue
+                name = str(project.get("name") or "").strip()
+                if not name:
+                    continue
+                update_project(
+                    name, status=project.get("status") or None,
+                    decisions=project.get("decisions") or [],
+                    blockers=project.get("blockers") or [],
+                    next_steps=project.get("next_steps") or [],
+                    notes=project.get("notes") or [],
+                )
+        return True, "personal and project memory synchronized"
+    except Exception as exc:
+        return False, f"{type(exc).__name__}: {str(exc)[:180]}"
+
+
 def _sync_loop() -> None:
     while not _sync_stop.is_set():
         try:
             from memory.config_manager import get_plugin_enabled
             if get_plugin_enabled("cloud_agent") and _cloud_configured():
                 sync_reminder_states()
+                if _pair_code():
+                    sync_memory_snapshot()
         except Exception:
             pass
         _sync_stop.wait(45.0)
@@ -431,7 +486,7 @@ PLUGIN_SETTINGS = {
     "title": "JARVIS cloud link",
     "fields": [
         {
-            "key": "pair_code", "label": "Legacy pairing code (optional)",
+            "key": "pair_code", "label": "Private JARVIS pair code (memory + reminders)",
             "type": "password", "placeholder": "jarvis://host:port/secret#certificate-fingerprint",
         },
         {
