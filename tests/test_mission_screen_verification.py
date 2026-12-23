@@ -68,3 +68,14 @@ def test_window_foreground_requires_at_least_one_expectation(tmp_path):
     with patch("core.screenview.look", return_value=view):
         with pytest.raises(MissionVerificationError, match="requires app_name"):
             MissionVerifier(tmp_path).verify("window_foreground")
+
+
+def test_mission_commander_prompt_requires_screen_postconditions():
+    from pathlib import Path
+
+    prompt = (Path(__file__).resolve().parents[1] /
+              "agents" / "mission_commander.md").read_text(encoding="utf-8")
+    assert "screen_contains" in prompt
+    assert "window_foreground" in prompt
+    assert "screen_observation permission" in prompt
+    assert "OCR guesses" in prompt
