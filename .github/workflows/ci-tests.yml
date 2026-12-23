@@ -23,7 +23,8 @@ jobs:
           cache: pip
       - name: Install test dependencies
         run: python -m pip install --upgrade pip pytest psutil requests paho-mqtt keyring playwright PyQt6
-      - name: Compile Python application modules
+      - name: Install Qt headless runtime libraries
+        run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libopengl0      - name: Compile Python application modules
         run: python -m compileall -q core actions gui visual_novo tests tools config dashboard _jarvis_agent_ui main.py scripts
       - name: Validate macOS installer shell syntax
         run: bash -n installer_macos/build.sh
