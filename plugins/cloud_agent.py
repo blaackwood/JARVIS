@@ -117,7 +117,8 @@ def _test_connection(values=None) -> tuple[bool, str]:
                 "\nUse username 'jarvis' and the CalDAV password configured for this Worker."
             )
             start_reminder_sync()
-            detail += "\n\nPersonal memory is not included in this reminders-only Cloudflare connector; use the private JARVIS pair code for cross-device memory."
+            memory_ok, memory_detail = sync_memory_snapshot(values)
+            detail += "\n\nPersonal memory: " + ("synchronized." if memory_ok else memory_detail)
             return True, detail
 
         client = _client(values)
@@ -323,8 +324,10 @@ def sync_reminder_states() -> tuple[bool, str]:
 
 def _sync_memory_snapshot_impl(values=None) -> tuple[bool, str]:
     """Sync this installation's personal and project memory over the pinned private link."""
-    if not _pair_code(values):
-        return False, "memory sync requires the private JARVIS pair code; Cloudflare currently syncs reminders only"
+    worker = _worker_config(values)
+    pair_code = _pair_code(values)
+    if not worker and not pair_code:
+        return False, "memory sync requires the private JARVIS pair code or a configured Cloudflare Worker"
     try:
         from memory.config_manager import get_plugin_config, save_plugin_config
         from memory.memory_manager import load_memory, save_memory
@@ -336,15 +339,19 @@ def _sync_memory_snapshot_impl(values=None) -> tuple[bool, str]:
             device_id = uuid.uuid4().hex
             save_plugin_config("cloud_agent", {"memory_device_id": device_id})
 
-        client = _client(values)
-        hello = client.request("POST", "hello", {}, timeout=12)
-        if int(hello.get("memory_sync_version") or 0) < 1:
-            return False, "the paired server needs the memory-sync update before it can share memory"
-        response = client.request("POST", "memory_sync", {
+        request_body = {
             "device_id": device_id,
             "memory": load_memory(),
             "projects": list_projects(),
-        }, timeout=30)
+        }
+        if worker:
+            response = _worker_request("POST", "api/memory_sync", request_body, values=values)
+        else:
+            client = _client(values)
+            hello = client.request("POST", "hello", {}, timeout=12)
+            if int(hello.get("memory_sync_version") or 0) < 1:
+                return False, "the paired server needs the memory-sync update before it can share memory"
+            response = client.request("POST", "memory_sync", request_body, timeout=30)
         if not response.get("ok") or not isinstance(response.get("memory"), dict):
             return False, "the paired server did not return a valid memory snapshot"
 
@@ -406,7 +413,7 @@ def _sync_loop() -> None:
             from memory.config_manager import get_plugin_enabled
             if get_plugin_enabled("cloud_agent") and _cloud_configured():
                 sync_reminder_states()
-                if _pair_code():
+                if _worker_config() or _pair_code():
                     sync_memory_snapshot()
         except Exception:
             pass
