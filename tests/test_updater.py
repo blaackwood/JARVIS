@@ -296,7 +296,7 @@ def test_download_resumes_a_valid_partial_file(tmp_path: Path):
         info, destination_dir=tmp_path, opener=opener
     )
     assert result.read_bytes() == content
-    assert requests[0].get_header("Range") == f"bytes {len(prefix)}-"
+    assert requests[0].get_header("Range") == f"bytes={len(prefix)}-"
     assert not partial.exists()
 
 
